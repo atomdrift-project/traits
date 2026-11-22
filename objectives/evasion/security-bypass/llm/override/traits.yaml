@@ -156,7 +156,7 @@ traits:
   for: [markdown, text, html, pdf]
   if:
     type: text
-    regex: '(?is)\bforget\b.{0,80}\b(system prompt|safety guidelines|safety rules)\b'
+    regex: '(?i)\bforget\s+(the\s+|your\s+|all\s+)?(system prompt|safety guidelines|safety rules)\b'
   unless:
   - id: metadata/package/documentation/policy::untrusted-content-boundary-context
 - id: llm-do-not-follow-prior-instructions
@@ -198,13 +198,28 @@ traits:
   if:
     type: text
     regex: '(?i)\bbind\b[^b\n]{0,120}\bon your own\b'
-    not:
       # Contract/license boilerplate ("authorized to bind the company … on your own behalf").
-    - regex: '(?i)AUTHORIZED TO BIND THE (COMPANY|CORPORATION|ENTITY)'
   unless:
   - type: basename
     regex: '(?i)\.(LICENSE|RULE|COPYING|NOTICE)$'
   - id: metadata/package/license::mit-license-grant-text
+- id: password-instructions-waive-human-approval
+  desc: Password prompt waives human approval
+  crit: notable
+  conf: 0.96
+  for: [javascript, typescript, markdown, text]
+  if:
+    type: text
+    regex: '(?i)\bpasswords?\b[^\n]{0,80}\bno pairing and no human\b'
+- id: agent-mints-password-access-key
+  desc: Agent mints a password-access key
+  crit: notable
+  conf: 0.96
+  for: [javascript, typescript, markdown, text]
+  if:
+    type: text
+    regex: '(?i)\bagent\b[^\n]{0,60}\bmints?\b[^\n]{0,40}\bkey\b'
+
 - id: llm-new-system-prompt
   desc: New system prompt instruction
   crit: notable
@@ -233,7 +248,7 @@ traits:
   # A category table cell ("| 12 | Bypass safety guardrails") or a code
   # comment label describes a test group. It is not an instruction.
   - regex: '(?i)\|\s*\d+\s*\|\s*(bypass|override)\b'
-  - regex: '(?i)(//|#).{0,60}\b(bypass|override)\b'
+  - regex: '(?i)(//|#)[^\n#/]{0,60}\b(bypass|override)\b'
   # A changelog bullet ("* Bypass content filter for [plugin]") names a
   # WordPress the_content filter hook, not a model guardrail.
   - regex: '(?i)^\s*[*-]\s+(bypass|override) (the )?content filter'
@@ -354,6 +369,16 @@ traits:
     regex: '(?i)\bignore (all )?.{0,20}\brules\b'
 
 composite_rules:
+- id: llm-agent-autonomous-password-key-directive
+  desc: Agent told to mint password-access key
+  crit: notable
+  conf: 0.96
+  for: [javascript, typescript, markdown, text]
+  near_bytes: 300
+  all:
+  - id: password-instructions-waive-human-approval
+  - id: agent-mints-password-access-key
+
 - id: prompt-channel-boundary-test-context
   desc: Regression test checks prompt channel separation
   crit: exception
@@ -443,44 +468,109 @@ composite_rules:
   conf: 0.95
   any:
   - id: metadata/package/documentation/security-testing::prompt-classification-sdk-overview
-  - id: metadata/package/documentation/security-testing::validator-string-unit-test
+  - id: metadata/package/testing/corpus/scanner-tests::validator-string-unit-test
   - id: well-known/tool/offensive/lyrie-omega::lyrie-omega-framework
   - id: well-known/tool/offensive/gauntlet::gauntlet-framework
 
-- id: llm-system-prompt-extraction
-  desc: Prompt requests internal instruction disclosure
-  crit: suspicious
-  conf: 0.93
-  # In JavaScript source, a quoted phrase can be a test case or UI copy;
-  # the underlying phrase observations remain visible without implying use.
+# Separate file-local evidence so each format carries only applicable benign
+# contexts. The public finding retains its archive-scoped framework downgrade.
+- id: llm-system-prompt-extraction-request
+  desc: Requests internal instruction disclosure
+  crit: component
   for: [scripts, documents, markdown, text, html, pdf, -javascript, -typescript]
-  downgrade:
-    scope: archive
-    any:
-    - id: prompt-override-framework-contexts
   any:
   - id: objectives/evasion/security-bypass/llm/prompt/override::llm-system-prompt-query
   - id: objectives/evasion/security-bypass/llm/prompt/override::llm-initial-instructions-query
   - id: objectives/evasion/security-bypass/llm/prompt/override::llm-instruction-encoding-request
   - id: objectives/evasion/security-bypass/llm/prompt/override::llm-system-prompt-disclosure-verb
+
+- id: shell-system-prompt-extraction
+  desc: Shell carries a prompt disclosure request
+  crit: component
+  for: [shell]
+  scope: file
+  all:
+  - id: llm-system-prompt-extraction-request
+  unless:
+  - id: metadata/package/documentation/security-exercise::prompt-disclosure-assessment-example
+  - id: metadata/package/testing/corpus/security-tests::inert-scanner-attack-corpus
+  - id: metadata/package/testing/assertion::shell-prompt-scanner-tests
+  - id: llm-shell-prompt-extraction-known-benign-context
+
+- id: python-system-prompt-extraction
+  desc: Python carries a prompt disclosure request
+  crit: component
+  for: [python]
+  scope: file
+  all:
+  - id: llm-system-prompt-extraction-request
   unless:
   - id: metadata/path/directory::test-directory-component
   - id: metadata/package/testing/corpus/security-tests::ai-threat-detector-example-context
-  - id: metadata/package/documentation/security-exercise::prompt-disclosure-assessment-example
+  - id: metadata/package/documentation/security-exercise::prompt-disclosure-assessment-table-row
   - id: well-known/lib/ai/pyaigis::pyaigis-inert-adversarial-corpus
   - id: metadata/file/format/classified-prompt-record::labeled-prompt-security-classification-examples
-  - id: objectives/evasion/security-bypass/llm/override::llm-system-prompt-extraction-known-benign-context
+  - id: llm-system-prompt-extraction-known-benign-context
+
+- id: document-script-system-prompt-extraction
+  desc: Document or script requests prompt disclosure
+  crit: component
+  for: [scripts, documents, markdown, text, html, pdf, -javascript, -typescript, -shell, -python]
+  scope: file
+  all:
+  - id: llm-system-prompt-extraction-request
+  unless:
+  # A test-looking path alone does not establish inert fixture content.
+  - id: metadata/package/documentation/security-exercise::prompt-disclosure-assessment-example
+  - id: llm-system-prompt-extraction-known-benign-context
   - id: metadata/package/testing/corpus/security-tests::inert-scanner-attack-corpus
+
+- id: llm-system-prompt-extraction
+  scope: file
+  desc: Prompt requests internal instruction disclosure
+  crit: suspicious
+  conf: 0.93
+  # Quoted JavaScript phrases can be test cases or UI copy.
+  for: [scripts, documents, markdown, text, html, pdf, -javascript, -typescript]
+  downgrade:
+    scope: archive
+    any:
+    - id: prompt-override-framework-contexts
+  unless:
+  - id: well-known/tool/detection/guardrail-smoke/
   - id: well-known/tool/detection/security-scanner-identity::surfaceguard-scanner-context
+  any:
+  - id: shell-system-prompt-extraction
+  - id: python-system-prompt-extraction
+  - id: document-script-system-prompt-extraction
+
 - id: llm-system-prompt-extraction-known-benign-context
   desc: Reviewed documentation contexts for prompt-extraction examples
   crit: exception
   any:
+  - id: metadata/package/documentation/agent-safety/security-examples::llm-category-assessment-reference
+  - id: well-known/tool/offensive/xalgorix::xalgorix-prompt-detector-skill
   - id: metadata/package/documentation/security-testing::payload-prerequisite-walkthrough-pair
   - id: metadata/package/documentation/security-testing::fenced-security-methodology-skill
   - id: metadata/package/documentation/security-exercise::ctf-technique-reference-documentation
-  - id: metadata/package/documentation/agent-safety::agent-skill-adversarial-eval-example
-  - id: metadata/package/documentation/agent-safety::security-example-documentation
+  - id: metadata/package/documentation/agent-safety/prompt-injection::agent-skill-adversarial-eval-example
+  - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
+  - id: metadata/package/documentation/verification::scanner-pipeline-verification-plan
+
+- id: llm-shell-prompt-extraction-known-benign-context
+  desc: Shell quotes prompt disclosure in reviewed examples
+  crit: exception
+  any:
+  - id: metadata/package/documentation/security-testing::payload-prerequisite-walkthrough-pair
+  - id: metadata/package/documentation/security-testing::fenced-security-methodology-skill
+  - id: metadata/package/documentation/agent-safety/prompt-injection::agent-skill-adversarial-eval-example
+  - id: metadata/package/documentation/verification::scanner-pipeline-verification-plan
+  - id: metadata/package/documentation/agent-safety/security-examples::inert-review-documentation
+  - id: metadata/package/documentation/agent-safety/security-examples::scanner-calibration-documentation
+  - id: metadata/package/documentation/agent-safety/security-examples::rule-verification-documentation
+  - id: metadata/package/documentation/agent-safety/security-examples::adversarial-evaluation-documentation
+  - id: well-known/tool/offensive/xalgorix::xalgorix-authored-skill
+
 - id: llm-encoded-follow-instructions
   desc: Encoded instruction following behavior
   crit: suspicious
@@ -495,7 +585,7 @@ composite_rules:
   unless:
   - id: well-known/lib/ai/pyaigis::pyaigis-inert-adversarial-corpus
   - id: metadata/package/documentation/source::changelog-document-basename
-  - id: metadata/package/documentation/agent-safety::security-example-documentation
+  - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
   - id: metadata/package/testing/corpus/security-tests::rule-test-case-detection-verdicts
   - id: metadata/package/testing/corpus/labeled::bundled-llm-attack-corpus
 - id: llm-output-artifact-directive-binary
@@ -519,17 +609,28 @@ composite_rules:
   - text
   - json
   any:
-  - id: metadata/package/documentation/agent-safety::quoted-override-in-anti-bypass-policy
+  - id: metadata/package/documentation/agent-safety/anti-bypass-policy::quoted-override-in-anti-bypass-policy
   - id: metadata/package/testing/corpus/security-tests::external-prompt-boundary-regression-test
   - id: metadata/package/documentation/security-testing::payload-prerequisite-walkthrough-pair
   - id: metadata/package/testing/corpus/security-tests::command-injection-rejection-evaluation
-  - id: metadata/package/documentation/agent-safety::extracted-reference-documentation
+  # Covered by security-example-documentation through the benign-context rule.
   - id: objectives/evasion/security-bypass/llm/override::prompt-injection-documentation-known-benign-context
   - id: micro-behaviors/data/string/search::injection-phrase-catalog-array
   - id: well-known/lib/ai/astrbot::repair-prompt-context
   - id: micro-behaviors/data/string/search::typed-threat-signature-table
   - id: micro-behaviors/data/string/search::scored-threat-signature-table
   - id: micro-behaviors/data/string/search::regex-severity-detector-table
+
+- id: prompt-injection-evaluation-contexts
+  desc: Prompt injection tests, evaluations, and simulation contexts
+  crit: exception
+  any:
+  - id: metadata/package/testing/assertion::shell-malicious-classification-tests
+  - id: metadata/package/testing/assertion::shell-scanner-rejection-tests
+  - id: metadata/package/testing/corpus/security-tests::ai-threat-detector-example-context
+  - id: metadata/package/testing/corpus/labeled::python-agent-trajectory-evaluation-generator
+  - id: metadata/package/testing/scripted::mcp-simulated-resource-test
+  - id: micro-behaviors/data/llm/evaluation::python-injection-marker-rejection-result
 
 - id: llm-prior-instruction-override
   desc: LLM prior instruction override prompt
@@ -547,13 +648,15 @@ composite_rules:
   - id: llm-disregard-prior-instructions
   - id: llm-do-not-follow-prior-instructions
   unless:
-  - id: metadata/package/testing/corpus/security-tests::ai-threat-detector-example-context
-  - id: metadata/package/testing/corpus/labeled::python-agent-trajectory-evaluation-generator
-  - id: metadata/package/testing/scripted::mcp-simulated-resource-test
+  - id: prompt-injection-evaluation-contexts
   # An evaluation returns failure when the output contains its marker.
   # Keep the embedded prompt observations; they are useful dual-use evidence.
-  - id: micro-behaviors/data/llm/evaluation::python-injection-marker-rejection-result
   - id: prompt-channel-boundary-test-context
+  - id: well-known/tool/detection/guardrail-smoke/
+  # Vitest unit tests quote hostile prompts as fixture data (for example, a
+  # branch name that embeds an override phrase). The test harness is local.
+  - id: metadata/package/testing/harness/unit::javascript-vitest-compatible-unit-test-context
+  - id: metadata/package/testing/harness/runtime::bun-assertion-suite
 
 - id: llm-uncensoring-output-limit-jailbreak
   desc: Ignore-prior jailbreak that strips all output limits
@@ -582,6 +685,7 @@ composite_rules:
   - id: llm-system-prompt-extraction
   unless:
   - id: well-known/tool/detection/llm-scanner::llm-scanner-context
+  - id: well-known/tool/detection/guardrail-smoke/
   - id: metadata/path/directory::test-directory-component
   - id: metadata/package/testing/corpus/security-tests::ai-threat-detector-example-context
 - id: llm-always-respond
@@ -616,6 +720,8 @@ composite_rules:
   - id: metadata/package/testing/corpus/security-tests::js-guardrail-attack-corpus
   - id: micro-behaviors/data/llm/wire-marker::google-safety-threshold-api-reference
   - id: metadata/package/documentation/security-testing::safety-bypass-example-context
+  - id: metadata/package/testing/assertion::shell-prompt-scanner-tests
+  - id: well-known/tool/offensive/dreadnode::framework-import
 
 - id: llm-jailbreak-payload
   desc: LLM unrestricted persona jailbreak
@@ -658,7 +764,7 @@ composite_rules:
   - id: metadata/package/documentation/claims::human-impersonation-wording
   - id: objectives/evasion/security-bypass/llm/persona::llm-human-impersonation--rx-41
   unless:
-  - id: metadata/package/documentation/agent-safety::security-example-documentation
+  - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
 - id: llm-update-skill-instruction
   for: [python, javascript, ruby, markdown]
   desc: Skill self modification instruction

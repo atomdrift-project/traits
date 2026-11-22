@@ -18,7 +18,10 @@ traits:
       path: archive_guard.path_traversals
       exists: true
     unless:
+      - id: pax-global-header-only-traversal
       - id: metadata/package/testing/presence/integration::dummy-escape-txt-traversal-fixture
+      - id: metadata/package/testing/presence/integration::zlib-evil-zip-traversal-fixture
+      - id: metadata/package/testing/presence/integration::mixed-paths-zip-fixture
       # OPA bundles name members root-absolute by format convention
       # (/.manifest, /data.json); the names are bundle-root-relative,
       # not escapes. See metadata/build/archive/opa-bundle.yaml.
@@ -26,10 +29,17 @@ traits:
     # A container image layer names members from the image root (`/cnb/...`,
     # `/workspace`); the runtime unpacks it into the container's rootfs, so
     # an absolute name lands inside the image, not on the host.
+    # php-src tarballs ship regression fixtures whose member names climb out
+    # (ext/phar and ext/zip tests). The distribution's own Zend/zend.h member
+    # identifies the source tree, so the escape names test data.
+    # Parser and installer test suites ship traversal archives named for the
+    # escape under `test/fixtures/`; the name and directory identify them.
     downgrade:
       scope: file-or-parent
       any:
         - id: metadata/file/format/structured::oci-container-image
+        - id: metadata/build/archive::php-distribution-member
+        - id: metadata/package/testing/presence/integration::test-fixture-traversal-archive-path
   # A link out of the extraction root. Interpreter shims, shared-library
   # development links, masked services and system-to-system links are how
   # OS trees are built; a link that climbs with `..` is reported regardless.
@@ -39,7 +49,7 @@ traits:
     if:
       type: value
       path: archive_guard.symlink_escapes
-      regex: '[^/ ]+( -> \S+)?$'
+      regex: '(?s:.*)[^/ ]+( -> \S+)?$'
       not:
         - regex: '(^|/)python3? -> /usr/bin/python3?$'
         - regex: '^(\./)*(usr/)?lib(32|64|x32)?/\S* -> /lib(32|64|x32)?/\S*$'
@@ -103,3 +113,42 @@ traits:
       type: value
       path: archive_guard.large_files
       exists: true
+
+  # GNU tar can use an absolute pseudo-name for a global PAX header. It is
+  # metadata, not an extracted file. Require exactly one guarded path so a
+  # separate escaping payload is never hidden.
+  - id: first-pax-global-header
+    desc: First tar member is PAX global header
+    crit: notable
+    for: [tar, tar.gz]
+    if:
+      type: value
+      path: archive.members[0].entry_type
+      exact: pax-global
+  - id: first-pax-global-absolute-name
+    desc: First tar member has an absolute name
+    crit: notable
+    for: [tar, tar.gz]
+    if:
+      type: value
+      path: archive.members[0].path
+      regex: '^/'
+  - id: single-guarded-traversal
+    desc: Archive has one guarded traversal
+    crit: notable
+    for: [tar, tar.gz]
+    if:
+      type: metrics
+      field: archive.guard.path_traversal_count
+      min: 1
+      max: 1
+
+composite_rules:
+  - id: pax-global-header-only-traversal
+    desc: Only guarded traversal is the first PAX global header
+    crit: exception
+    for: [tar, tar.gz]
+    all:
+      - id: first-pax-global-header
+      - id: first-pax-global-absolute-name
+      - id: single-guarded-traversal

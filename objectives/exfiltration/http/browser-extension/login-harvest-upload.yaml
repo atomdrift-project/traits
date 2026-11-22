@@ -1,19 +1,5 @@
-# Bundled extension login harvest exfiltrated to a hard-coded remote server.
-#
-# A browser extension shipped inside an archive (here: an npm tarball) that
-# injects a content script into every page, reads page form-credential values,
-# serializes a password field into a JSON POST body, and carries a hard-coded
-# remote https URL as its sync/upload destination is a login stealer with a
-# vault facade -- not a first-party integration. Each leg alone is ordinary
-# (password managers also read forms and POST JSON), but the full chain --
-# all-URL injection authority plus credential read plus password POST plus a
-# baked-in remote host -- has no benign shape when the bundle is a
-# redistributed archive rather than the vendor's own store listing.
-#
-# The serialization leg requires a literal `password` field. The broader
-# key-or-password atom also matches benign `.key` plumbing (map tile keys,
-# translation keys), which convicted a commercial scraping extension whose
-# only "password" evidence was a map address key.
+# Co-occurring form, password serialization, POST and URL evidence does not
+# establish that the password was sent to that URL. Preserve it for triage.
 defaults:
   platforms: [unix, windows]
   for: [npm, chrome-manifest, javascript, typescript, zip]
@@ -34,7 +20,7 @@ composite_rules:
   # source tree it matches a web app's own password-reset form, a relative
   # `fetch`, and an unrelated remote URL in three different files.
   - id: form-credential-remote-post-code
-    desc: One script reads form values and POSTs a password body to a remote host
+    desc: Script has form, password serialization, POST and remote URL indicators
     crit: notable
     conf: 0.9
     scope: leaf
@@ -46,9 +32,9 @@ composite_rules:
       - id: micro-behaviors/communications/url/host/domain-http::js-remote-host-url
 
   - id: extension-login-harvest-remote-upload
-    desc: Extension harvests site logins and uploads to remote host
-    crit: hostile
-    conf: 0.96
+    desc: Extension has form, password serialization, POST and remote URL indicators
+    crit: suspicious
+    conf: 0.8
     scope: archive
     all:
       - id: metadata/permission/dom::content-script-all-urls
@@ -59,3 +45,33 @@ composite_rules:
       - id: objectives/exfiltration/http/browser-extension::supabase-auth-password-login
       - id: objectives/credential-access/browser/extension::first-party-account-auth-signin
 
+
+  # The password field's value, proven to be what a fetch sends to an
+  # absolute URL. Unlike the co-occurrence rule above, the dataflow ties the
+  # password to the request.
+  - id: password-field-value-remote-post-code
+    desc: Script posts password field value to remote URL
+    crit: notable
+    conf: 0.95
+    scope: leaf
+    for: [javascript, typescript]
+    all:
+      - id: micro-behaviors/communications/http/request/body/credential::password-field-absolute-fetch-body
+    unless:
+      - id: micro-behaviors/communications/http/request/body/credential::password-field-reserved-fetch-body
+
+  # A content script on every page that sends the page's password to a remote
+  # URL is a credential stealer. Password managers are excluded by name.
+  - id: extension-password-field-remote-upload
+    desc: Extension sends page passwords to a remote URL
+    crit: hostile
+    conf: 0.95
+    scope: archive
+    all:
+      - id: metadata/permission/dom::content-script-all-urls
+      - id: password-field-value-remote-post-code
+    unless:
+      - id: well-known/app/browser-extension/keepassxc-browser::source-extension
+      - id: well-known/app/finance/myetherwallet/
+      - id: objectives/exfiltration/http/browser-extension::supabase-auth-password-login
+      - id: objectives/credential-access/browser/extension::first-party-account-auth-signin

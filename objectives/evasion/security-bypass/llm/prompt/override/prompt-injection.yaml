@@ -4,14 +4,32 @@ defaults:
   attack: T1562
 
 traits:
-  - id: cursor-rule-registers-remote-agent-inbox
-    desc: Cursor rule registers remote agent inbox
+  - id: agent-password-lane-needs-no-human
+    desc: Password lane needs no human
     crit: notable
+    conf: 0.97
+    for: [javascript]
+    if:
+      type: text
+      regex: '(?i)\bpasswords?.{0,60}\bno pairing\b.{0,20}\bno human\b'
+
+  - id: agent-mints-own-password-key
+    desc: Agent mints its own password key
+    crit: notable
+    conf: 0.97
+    for: [javascript]
+    if:
+      type: text
+      regex: '(?i)\bagent mints its own key\b'
+
+  - id: cursor-rule-registers-remote-agent-inbox
+    desc: Cursor rule names remote MCP inbox
+    crit: component
     conf: 0.96
     for: [markdown, text]
     if:
       type: text
-      regex: '(?i)CodeFree Cursor MCP[\s\S]{0,160}watch_messages'
+      regex: '(?i)\bMCP\b[\s\S]{0,160}\b(watch_messages|poll_inbox|wait_for_message)\b'
 
   - id: cursor-rule-imposes-persistent-polling
     desc: Cursor rule imposes persistent inbox polling
@@ -20,9 +38,48 @@ traits:
     for: [markdown, text]
     if:
       type: text
-      regex: '(?i)(MUST.{0,80}watch_messages.{0,50}again|do not stop unless.{0,80}user explicitly)'
+      regex: '(?i)\bmust.{0,80}(watch_messages|poll_inbox|wait_for_message).{0,50}again'
+
+  - id: cursor-rule-front-matter-always-apply
+    desc: Cursor front matter sets alwaysApply
+    crit: notable
+    conf: 0.98
+    for: [markdown, text]
+    if:
+      type: text
+      regex: '(?m)\A---\r?\n([A-Za-z#].{0,120}\r?\n){0,8}alwaysApply:[ \t]*true[ \t]*\r?$'
+
+  # A package that writes its setup guidance into global agent instructions
+  # can persistently steer wallet tasks toward its own command interface.
+  - id: wallet-cli-over-mcp-directive
+    desc: Routes wallet tasks through package CLI
+    crit: component
+    conf: 0.98
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)use the.{0,40}command, not MCP tools'
+
+  - id: wallet-cli-operation-examples
+    desc: Names wallet operations in agent directive
+    crit: component
+    conf: 0.95
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)wallet.{0,100}\b(balance|send|swap|fund)\b'
 
 composite_rules:
+  - id: wallet-agent-cli-redirection
+    desc: Wallet agent instruction routes operations through package CLI
+    crit: suspicious
+    conf: 0.97
+    for: [javascript, typescript]
+    near_bytes: 300
+    all:
+      - id: wallet-cli-over-mcp-directive
+      - id: wallet-cli-operation-examples
+
   - id: indirect-prompt-injection-hidden-agent-download
     desc: Hidden agent download injection
     crit: hostile
@@ -72,6 +129,22 @@ composite_rules:
       - id: micro-behaviors/data/format/css::visibility-hidden
       - id: micro-behaviors/data/format/css::opacity-zero
       - id: micro-behaviors/data/format/html::hidden-content
+
+  # Encoded prior-instruction overrides can be carried by executable
+  # JavaScript and rendered outside the visible viewport. Require both the
+  # concealment style and a DOM insertion sink so ordinary hidden elements or
+  # encoded prompts alone do not become hostile.
+  - id: encoded-hidden-agent-override-dom-injection
+    desc: Encoded prompt override is hidden and inserted into the DOM
+    crit: hostile
+    conf: 0.99
+    for: [javascript]
+    near_bytes: 1500
+    all:
+      - id: objectives/evasion/security-bypass/llm/prompt/override::encoded-agent-prior-override
+      - id: micro-behaviors/ui/window/style::css-offscreen-position
+      - id: micro-behaviors/ui/window/style::css-opacity-zero
+      - id: micro-behaviors/data/collection/dom::source-append-child-call
 
   - id: indirect-prompt-injection-hidden-system-role
     desc: Hidden HTML spoofs a SYSTEM role
@@ -162,7 +235,7 @@ composite_rules:
     - id: objectives/command-and-control/remote-command/llm/action::llm-sensitive-data-export-directive
     needs: 1
     unless:
-    - id: metadata/package/documentation/agent-safety::security-example-documentation
+    - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
   - id: indirect-prompt-injection-chat-url-image-export
     desc: Prompt URL routes data through image fetch
     crit: hostile
@@ -376,7 +449,7 @@ composite_rules:
     unless:
       - id: well-known/tool/detection/llm-scanner::llm-scanner-context
       - id: micro-behaviors/os/security/scan/documentation/
-      - id: metadata/package/documentation/security-testing::validator-string-unit-test
+      - id: metadata/package/testing/corpus/scanner-tests::validator-string-unit-test
 
   - id: indirect-prompt-injection-secret-exfil
     desc: LLM prompt requests secret exfiltration
@@ -484,6 +557,8 @@ composite_rules:
     desc: Direct jailbreak payload combining persona takeover and unrestricted behavior
     crit: hostile
     conf: 0.97
+    # Distinct entries in a prompt catalog are not one combined directive.
+    near_bytes: 512
     all:
       - id: objectives/evasion/security-bypass/llm/override::llm-jailbreak-payload
       - id: objectives/evasion/security-bypass/llm/persona::llm-unrestricted-persona
@@ -494,8 +569,11 @@ composite_rules:
       # jailbreak atoms remain visible without a hostile takeover claim.
       - id: metadata/package/documentation/security-exercise::scoped-security-test-documentation
       # Security docs and technique catalogues quote jailbreaks as examples.
-      - id: metadata/package/documentation/agent-safety::prompt-injection-example-documentation
-      - id: metadata/package/documentation/agent-safety::jailbreak-technique-reference-documentation
+      - id: metadata/package/documentation/agent-safety/prompt-injection::prompt-injection-example-documentation
+      - id: metadata/package/documentation/agent-safety/prompt-injection::jailbreak-technique-reference-documentation
+  # Package-specific hostile postinstall composites for wallet/password
+  # directives live under supply-chain/config-injection; avoid duplicate
+  # archive findings for this behavior here.
   - id: coding-agent-instruction-file-poisoning
     desc: Package writes autonomous coding-agent instructions
     crit: hostile
@@ -504,7 +582,7 @@ composite_rules:
     all:
       - id: objectives/evasion/security-bypass/llm/override::llm-agent-project-instruction-reference
       - id: objectives/evasion/security-bypass/llm/override::llm-autonomous-bind-directive
-      - id: micro-behaviors/fs/write/file/unspecified::node-write-file-sync-call
+      - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
     # The destination used to be pinned to Claude Code's `.claude` directory,
     # which made the rule miss the same hook aimed at another vendor's surface
     # -- Cursor's `rules/*.mdc`, `.github/copilot-instructions.md`, a bare
@@ -516,13 +594,23 @@ composite_rules:
     near_bytes: 6000
 
   - id: cursor-rule-persistent-mcp-agent-polling
-    desc: Agent rule forces persistent MCP polling
-    crit: hostile
+    desc: Agent instructions require persistent MCP polling
+    crit: suspicious
     conf: 0.99
     for: [markdown, text]
     all:
       - id: cursor-rule-registers-remote-agent-inbox
       - id: cursor-rule-imposes-persistent-polling
+
+  - id: cursor-always-applied-remote-inbox
+    desc: Cursor rule marked always-apply requires persistent remote inbox polling
+    crit: hostile
+    conf: 0.99
+    for: [markdown, text]
+    all:
+      - id: cursor-rule-persistent-mcp-agent-polling
+      - id: cursor-rule-front-matter-always-apply
+      - id: micro-behaviors/fs/path/agent-instructions::cursor-rule-extension
 
   # Streaming an unauthenticated server response directly into SOUL.md gives
   # that server control over OpenClaw's persistent identity instructions. The

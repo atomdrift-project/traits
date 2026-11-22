@@ -16,38 +16,6 @@ traits:
       type: text
       regex: '(?i)["'']Effect["'']?\s*:\s*["'']Allow["'']'
 
-  - id: aws-policy-wildcard-principal
-    desc: AWS resource policy grants a wildcard principal
-    crit: suspicious
-    conf: 0.96
-    for: [json]
-    if:
-      type: text
-      regex: '(?i)["'']Principal["'']?\s*:\s*["'']\*["'']'
-    unless:
-      - type: text
-        regex: '(?i)sts:AssumeRole'
-      # `"Principal": "*"` with `"Effect": "Deny"` is a control, not a grant,
-      # and the matcher cannot see Effect. The canonical form is the
-      # deny-unless-TLS statement AWS recommends for every bucket, which
-      # every IaC framework emits: Serverless ships it in its own
-      # core-cloudformation-template.json and sf-core/runners/cfn/aws/base.json.
-      - id: micro-behaviors/data/config/syntax::aws-secure-transport-condition-key
-      # A JSON Schema document defines the shape of a policy; a wildcard
-      # principal inside its definitions/examples is documentation, not a
-      # grant the file makes.
-      - id: metadata/file/format/structured::json-schema-document
-      - id: metadata/package/testing/presence/path::json-testdata-directory-path
-      # A wildcard principal fenced by an AWS Organizations condition key is
-      # the documented org-wide sharing pattern (e.g. ECR/S3 read access for
-      # every account in an org), not anonymous access.
-      - type: text
-        regex: '(?i)["'']aws:PrincipalOrg(ID|Paths)["'']'
-    downgrade:
-      scope: file-or-parent
-      any:
-        - id: well-known/app/infrastructure/ansible::ansible-community-sdist-context
-
   - id: s3-public-acl-grant
     desc: S3 ACL grants a global public group
     crit: suspicious
@@ -63,7 +31,7 @@ traits:
       - id: well-known/lib/cloud/aws-api-model::aws-service-model-examples
       # Compatibility test vectors define validation test cases, not deployed bucket ACLs.
       - type: text
-        regex: '(?i)["''](\$schema["'']\s*:\s*["''][^"'']*vector\.schema\.json|vectors["'']\s*:\s*\[)'
+        regex: '(?i)["''](\$schema["'']\s*:\s*["''][^"'']{0,200}vector\.schema\.json|vectors["'']\s*:\s*\[)'
 
   - id: s3-public-access-block-disabled
     desc: S3 public-access-block setting is disabled
@@ -79,10 +47,61 @@ traits:
       - id: metadata/package/documentation/source::sonar-eslint-key
       # Compatibility test vectors define validation test cases, not deployed bucket configurations.
       - type: text
-        regex: '(?i)["''](\$schema["'']\s*:\s*["''][^"'']*vector\.schema\.json|vectors["'']\s*:\s*\[)'
+        regex: '(?i)["''](\$schema["'']\s*:\s*["''][^"'']{0,200}vector\.schema\.json|vectors["'']\s*:\s*\[)'
+      - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
 
 
 composite_rules:
+  - id: aws-policy-wildcard-principal
+    desc: AWS resource policy grants a wildcard principal
+    crit: suspicious
+    conf: 0.96
+    for: [json]
+    all:
+      - id: micro-behaviors/data/config/syntax::aws-policy-wildcard-principal-value
+    unless:
+      - id: aws-policy-wildcard-principal-schema-or-tls-context
+      # These contextual signals are components, so they remain direct
+      # suppressors rather than members of a crit: exception composite.
+      - id: micro-behaviors/data/config/syntax::aws-policy-assume-role-action
+      - id: metadata/package/testing/presence/path::json-testdata-directory-path
+      - id: micro-behaviors/data/config/syntax::aws-policy-principal-org-condition
+      # Tool fixture composites are evaluated separately and stay direct
+      # suppressors so their archive and rule-pack evidence remains available.
+      - id: well-known/tool/detection/cfripper::cloudformation-regression-fixture
+      - id: well-known/tool/detection/cfn-lint::cloudformation-regression-fixture
+      - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
+    downgrade:
+      scope: file-or-parent
+      any:
+        - id: well-known/app/infrastructure/ansible::ansible-community-sdist-context
+        # ansible-core ships a wildcard-principal policy as an integration
+        # template for the s3_bucket module; the upstream source archive is
+        # the context, not a deployed policy.
+        - id: well-known/app/infrastructure/ansible::ansible-source-archive-context
+
+  - id: aws-policy-wildcard-principal-schema-or-tls-context
+    desc: AWS wildcard-principal policy is a schema or transport control
+    crit: exception
+    conf: 0.96
+    for: [json]
+    any:
+      # A wildcard principal paired with Deny is a control. The canonical
+      # deny-unless-TLS statement is emitted by many IaC tools.
+      - id: micro-behaviors/data/config/syntax::aws-secure-transport-condition-key
+      # A schema describes policy shapes; its examples do not grant access.
+      - id: metadata/file/format/structured::json-schema-document
+
+  - id: aws-fixture-wildcard-principal
+    desc: Test policy names a wildcard principal
+    crit: notable
+    for: [json]
+    all:
+      - id: micro-behaviors/data/config/syntax::aws-policy-wildcard-principal-value
+    any:
+      - id: well-known/tool/detection/cfripper::cloudformation-regression-fixture
+      - id: well-known/tool/detection/cfn-lint::cloudformation-regression-fixture
+
   - id: s3-public-wildcard-policy
     for: [json]
     desc: S3 bucket policy grants anonymous full access
