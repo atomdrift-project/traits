@@ -54,12 +54,24 @@ traits:
   conf: 0.88
   if:
     type: text
-    regex: /private/tmp/\.[a-z][a-z0-9]{3,8}(\.scpt|\.plist|\.dylib|\.app)?
+    # The name must end at a boundary or carry an executable suffix. A hyphen
+    # continues a readable name (sandbox probes like .clio-coder-probe), while
+    # longer Apple-style names such as .appleupdaterd still match.
+    regex: '/private/tmp/\.[a-z][a-z0-9]{3,40}(\.[a-z]{3,6}|[^a-z0-9.-])'
   not:
   - substr: /private/tmp/.mount
   - substr: /private/tmp/.dotnet
   unless:
   - id: metadata/signature/verified/platform::apple
+  # Test code names hidden scratch dirs under /private/tmp (for example
+  # .paperclip-verified-executable); the regex has no Apple-name evidence.
+  - id: metadata/package/testing/presence/harness::tests-path-filename
+  # Clio Coder's seatbelt sandbox probe names a hidden /private/tmp scratch
+  # directory; the product's own probe lowers one step, not the rule.
+  downgrade:
+    scope: archive
+    any:
+      - id: well-known/app/ai/coding-agent/clio-coder::clio-coder-context
 - id: objectives/evasion/masquerade/binary/cache::applescript-curl-chmod-zsh
   desc: AppleScript curl download chmod zsh launch
   crit: suspicious
@@ -83,11 +95,15 @@ traits:
   - id: metadata/signature/verified/platform::apple
 composite_rules:
 - id: objectives/evasion/masquerade/binary/cache::apple-cache-write
-  desc: Apple-named cache paths and file-write references
+  desc: Apple-named cache path on a file-write line
   crit: notable
   conf: 0.85
+  for: [python, shell, go, macho]
+  # A case pattern plus an unrelated /dev/null redirect is not a cache write.
+  # Require the write evidence and cache pathname on the same source line.
+  near_lines: 0
   all:
-  - id: micro-behaviors/fs/write/file
+  - id: micro-behaviors/fs/write/file/reference
   any:
   - id: micro-behaviors/fs/path/cache::apple-named-system-library-cache-path
   - id: micro-behaviors/fs/path/cache::apple-named-user-library-cache-path
@@ -102,6 +118,12 @@ composite_rules:
   desc: Hidden tmp drop or fake Apple system path
   crit: suspicious
   conf: 0.88
+  # Same product-context lowering as its private-tmp leg, so the composite
+  # does not resurface the sandbox-probe path at the original severity.
+  downgrade:
+    scope: archive
+    any:
+      - id: well-known/app/ai/coding-agent/clio-coder::clio-coder-context
   any:
   - id: objectives/evasion/masquerade/binary/cache::launchagents-fake-apple
   - id: objectives/evasion/masquerade/binary/cache::app-support-hidden-apple
@@ -127,6 +149,7 @@ composite_rules:
   desc: AppleScript curl drop to fake Apple cache path
   crit: hostile
   conf: 0.97
+  for: [python, shell, macho]
   attack: T1059.002
   all:
   - id: objectives/evasion/masquerade/binary/cache::applescript-curl-chmod-zsh

@@ -24,6 +24,7 @@ traits:
       # and docs name "netsh advfirewall" beside other tools' verbs ("ufw
       # disable"), which a flat span read as a firewall disable.
       regex: netsh\s+(advfirewall\s+set\s+\S+\s+state\s+off|firewall\s+set\s+opmode\s+disable)\b
+      exclude_comments: true
   - id: firewall-disable-cli-option
     desc: Script accepts a --disable-firewall option
     crit: notable
@@ -40,7 +41,37 @@ traits:
     if:
       type: text
       regex: '\bif\s+\[\[?\s*"?\$\{?[A-Z_]*FIREWALL[A-Z_]*\}?"?\s*(==|=)\s*"?true\b'
+  - id: firewall-test-vm-throwaway-text
+    desc: Script calls firewall-off host a throwaway VM
+    crit: notable
+    conf: 0.9
+    for: [powershell, scripts]
+    platforms: [windows]
+    if:
+      type: text
+      regex: '(?i)throwaway (test )?(vm|machine|host|box)'
+  - id: firewall-test-harness-path
+    desc: Path sits in a test directory tree
+    crit: notable
+    conf: 0.9
+    for: [powershell, scripts]
+    platforms: [windows]
+    if:
+      type: path
+      regex: '(^|[\\/])test[\\/]'
 composite_rules:
+  # Test harnesses that switch the firewall off on a disposable VM are
+  # provisioning, not evasion. Both legs are required: the text alone or the
+  # path alone is common in ordinary test code.
+  - id: firewall-off-throwaway-test-vm
+    desc: Firewall disabled on a throwaway test VM in a test harness
+    crit: exception
+    conf: 0.9
+    for: [powershell, scripts]
+    platforms: [windows]
+    all:
+      - id: firewall-test-vm-throwaway-text
+      - id: firewall-test-harness-path
   - id: netsh-firewall-off
     desc: Windows Firewall disable command via netsh
     crit: suspicious
@@ -48,16 +79,22 @@ composite_rules:
     platforms: [windows]
     all:
       - id: objectives/impact/degrade/firewall/disable::netsh-firewall-off-command
+    unless:
+      - id: micro-behaviors/os/security/command-policy/gate::native-command-guard-policy
     downgrade:
       scope: file-or-parent
       any:
+        - id: objectives/impact/degrade/firewall/disable::firewall-off-throwaway-test-vm
+        - id: metadata/package/testing/harness/fixture::js-declared-test-data
+        - id: metadata/package/testing/corpus/security-tests/command::pytest-system-tool-policy-case
         - id: objectives/impact/degrade/firewall/disable::opt-in-firewall-disable-flag
         - id: well-known/tool/development/toolchain/go-x-build::go-x-build-infra-context
-        - id: well-known/app/infrastructure/ansible::ansible-community-sdist-context
-        - id: well-known/app/infrastructure/ansible::ansible-collections-wheel-context
         # ansible-core documents "netsh advfirewall ... state off" as an example
         # of the win_psexec module's command parameter, inside its docstring.
-        - id: well-known/app/infrastructure/ansible::ansible-source-archive-context
+        - id: well-known/app/infrastructure/ansible::ansible-distribution-archive-context
+        # AKS Windows node bootstrap turns the host firewall off on purpose
+        # while it provisions the Kubernetes node (Azure/AgentBaker).
+        - id: metadata/path/software::azure-agentbaker-tree
   - id: ufw-disable
     desc: UFW disable command
     crit: suspicious
@@ -74,6 +111,10 @@ composite_rules:
         - id: well-known/lib/cloud/hashicorp/nomad/
         - id: well-known/tool/detection/pattern-catalog/
         - id: well-known/tool/detection/innerwarden/
+        # FOG's installer offers to disable the local firewall behind a y/N prompt.
+        - id: well-known/app/infrastructure/fog-project::project-identity
+        # kURL's preflight offers to disable UFW before installing Kubernetes.
+        - id: well-known/tool/sysadmin/kubernetes/bootstrap::kurl-ufw-preflight-context
   - id: netsh-off-test-or-agentbaker
     desc: Test path or AgentBaker image tree
     crit: baseline

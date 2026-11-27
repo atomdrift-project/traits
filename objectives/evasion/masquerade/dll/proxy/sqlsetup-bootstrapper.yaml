@@ -1,0 +1,90 @@
+defaults:
+  platforms: [windows]
+  for: [pe, dll]
+  attack: T1574.002,T1036.005
+traits:
+  # Export names of the SQL Server setup bootstrapper, one atom per name. They
+  # are fragments; the composite counts how many distinct names a file carries.
+  - id: sqlsetup-bootstrapper-export-enforce-prereqs
+    desc: EnforceSetupPreReqs bootstrapper export name
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      word: EnforceSetupPreReqs
+  - id: sqlsetup-bootstrapper-export-launch-local
+    desc: LaunchLocalSetup bootstrapper export name
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      word: LaunchLocalSetup
+  - id: sqlsetup-bootstrapper-export-launch-managed
+    desc: LaunchManagedSetup bootstrapper export name
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      word: LaunchManagedSetup
+  - id: sqlsetup-bootstrapper-export-cleanup
+    desc: ExecuteNativeSetupCleanUp export name
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      word: ExecuteNativeSetupCleanUp
+  # Word-wise XOR of an in-memory buffer with a fixed 32-bit key. The facade
+  # uses it to decrypt sibling "redist" files before writing a temp installer.
+  - id: sqlsetup-bootstrapper-dword-xor-key-loop
+    desc: Dword XOR decrypt loop with fixed key
+    crit: component
+    conf: 0.8
+    if:
+      type: hex
+      section: text
+      pattern: '81 34 ?? 91 3F C4 6B'
+composite_rules:
+  # A DLL that repeats several bootstrapper export names is implementing that
+  # component's interface, not calling it. Three distinct names is the bar.
+  - id: sqlsetup-bootstrapper-export-set
+    desc: Repeats SQL setup bootstrapper export names
+    crit: notable
+    conf: 0.9
+    needs: 3
+    any:
+      - id: sqlsetup-bootstrapper-export-enforce-prereqs
+      - id: sqlsetup-bootstrapper-export-launch-local
+      - id: sqlsetup-bootstrapper-export-launch-managed
+      - id: sqlsetup-bootstrapper-export-cleanup
+  # An unsigned DLL that implements the Microsoft SQL bootstrapper interface,
+  # and toggles page protection, can be sideloaded by the signed setup host in
+  # place of the real component. The rule claims the impersonation; it does not
+  # prove the replacement's launch target.
+  - id: unsigned-sqlsetup-bootstrapper-proxy
+    desc: Unsigned DLL implements SQL setup bootstrapper exports with page protection
+    crit: hostile
+    conf: 0.9
+    all:
+      - id: objectives/evasion/masquerade/dll/proxy::sqlsetup-bootstrapper-export-set
+      - id: metadata/signature/absent::unsigned-missing-signature-record
+      - id: micro-behaviors/mem/protect/modify/api-reference::virtual-protect-import
+  # Same impersonation, shown by behavior instead of page protection: the
+  # facade reads its own path, writes a temp file and spawns a process from
+  # an exported setup entry point. The replacement payload is not proven.
+  - id: unsigned-sqlsetup-bootstrapper-temp-launcher
+    desc: Unsigned SQL setup bootstrapper stages temp file and spawns process
+    crit: hostile
+    conf: 0.9
+    all:
+      - id: objectives/evasion/masquerade/dll/proxy::sqlsetup-bootstrapper-export-set
+      - id: metadata/signature/absent::unsigned-missing-signature-record
+      - id: micro-behaviors/fs/temp/file::get-temp-file-name
+      - id: micro-behaviors/process/create/native-symbol::create-process-w
+      - id: micro-behaviors/process/info/current::self-process-or-module-query
+  - id: sqlsetup-bootstrapper-decrypting-launcher
+    desc: SQL setup bootstrapper facade decrypts and launches temp file
+    crit: hostile
+    conf: 0.92
+    all:
+      - id: objectives/evasion/masquerade/dll/proxy::unsigned-sqlsetup-bootstrapper-temp-launcher
+      - id: objectives/evasion/masquerade/dll/proxy::sqlsetup-bootstrapper-dword-xor-key-loop

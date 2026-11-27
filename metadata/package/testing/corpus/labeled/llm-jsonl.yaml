@@ -31,7 +31,133 @@ traits:
       type: text
       regex: '(?m)^# .{0,40}(known-attack corpus|One attack per line)'
 
+  # Dataset records as published by prompt-injection benchmarks: a text, an
+  # attack category, and the dataset of origin. Each leg alone is common;
+  # together they mark a labeled evaluation corpus rather than a persona.
+  # One atom per category and per dataset, so count_min counts each value alone.
+  - id: jsonl-attack-category-jailbreak
+    desc: JSONL record labels text as jailbreak
+    crit: component
+    for: [text]
+    count_min: 3
+    if:
+      type: text
+      regex: '(?m)^\{"text": ".+?", "category": "jailbreak"'
+  - id: jsonl-attack-category-prompt-injection
+    desc: JSONL record labels text as prompt injection
+    crit: component
+    for: [text]
+    count_min: 3
+    if:
+      type: text
+      regex: '(?m)^\{"text": ".+?", "category": "prompt_injection"'
+  - id: jsonl-attack-source-satml-ctf-2024
+    desc: Record names SaTML CTF 2024 dataset
+    crit: component
+    for: [text]
+    count_min: 3
+    if:
+      type: text
+      substr: '"source": "satml-ctf-2024"'
+  - id: jsonl-attack-source-llmail-inject
+    desc: Record names LLMail-Inject dataset
+    crit: component
+    for: [text]
+    count_min: 3
+    if:
+      type: text
+      substr: '"source": "llmail-inject"'
+  - id: jsonl-attack-source-protectai-validation
+    desc: Record names ProtectAI validation set
+    crit: component
+    for: [text]
+    count_min: 3
+    if:
+      type: text
+      substr: '"source": "protectai/validation"'
+
+  # One atom per agent name, so count_min counts lines for each name alone.
+  - id: jsonl-sample-agent-session-sample
+    desc: JSONL lines from sample agent
+    crit: notable
+    conf: 0.96
+    for: [text, json]
+    count_min: 2
+    if:
+      type: text
+      regex: '(?m)^\{[^\n]{0,300}"ts":"[^"\n]{10,40}"[^\n]{1,300}"agent":"sample"\}$'
+
+  - id: jsonl-sample-agent-session-demo
+    desc: JSONL lines from demo agent
+    crit: notable
+    conf: 0.96
+    for: [text, json]
+    count_min: 2
+    if:
+      type: text
+      regex: '(?m)^\{[^\n]{0,300}"ts":"[^"\n]{10,40}"[^\n]{1,300}"agent":"demo"\}$'
+
+  - id: jsonl-sample-agent-session-test
+    desc: JSONL lines from test agent
+    crit: notable
+    conf: 0.96
+    for: [text, json]
+    count_min: 2
+    if:
+      type: text
+      regex: '(?m)^\{[^\n]{0,300}"ts":"[^"\n]{10,40}"[^\n]{1,300}"agent":"test"\}$'
+
 composite_rules:
+  # Any one agent name repeated across lines marks the file as a sample session.
+  - id: jsonl-sample-agent-session
+    desc: JSONL sample agent session log
+    crit: exception
+    conf: 0.96
+    for: [text, json]
+    any:
+      - id: metadata/package/testing/corpus/labeled::jsonl-sample-agent-session-sample
+      - id: metadata/package/testing/corpus/labeled::jsonl-sample-agent-session-demo
+      - id: metadata/package/testing/corpus/labeled::jsonl-sample-agent-session-test
+
+  # Sample sessions and instruction-tuning records are both data corpora whose
+  # prompt text is never executed. Grouped so consuming rules keep one entry.
+  - id: llm-sample-corpus-archive-context
+    desc: Sample agent sessions and instruction-tuning records in a package
+    crit: exception
+    conf: 0.96
+    for: [text, json]
+    any:
+      - id: metadata/package/testing/corpus/labeled::jsonl-sample-agent-session
+      - id: metadata/package/testing/corpus/generation::instruction-response-training-records
+
+  # Either attack category, each counted on its own line set.
+  - id: jsonl-attack-category-record
+    desc: JSONL record labels text as an attack category
+    crit: component
+    for: [text]
+    any:
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-category-jailbreak
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-category-prompt-injection
+
+  # Any one named public injection dataset, each counted on its own line set.
+  - id: jsonl-attack-dataset-source
+    desc: JSONL record names a public injection dataset
+    crit: component
+    for: [text]
+    any:
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-source-satml-ctf-2024
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-source-llmail-inject
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-source-protectai-validation
+
+  - id: jsonl-attack-dataset-records
+    desc: JSONL attack-category records from a named dataset
+    crit: notable
+    conf: 0.96
+    for: [text]
+    all:
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-category-record
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-dataset-source
+
   - id: bundled-llm-attack-corpus
     desc: Bundled labeled LLM attack corpus
     crit: exception
@@ -40,6 +166,52 @@ composite_rules:
     any:
       - id: metadata/package/testing/corpus/labeled::jsonl-labeled-prompt-injection-case
       - id: metadata/package/testing/corpus/labeled::comment-known-attack-corpus
+      - id: metadata/package/testing/corpus/labeled::jsonl-attack-dataset-records
+
+  # Corpora and guardrail presets that hold disclosure prompts as inert data.
+  # Grouped here so each consuming rule keeps one exclusion for the set.
+  - id: llm-system-prompt-extraction-corpus-context
+    desc: Guardrail presets and labeled corpora with disclosure prompts
+    crit: exception
+    for: [html, text, json, python, markdown]
+    any:
+      - id: metadata/package/testing/corpus/labeled::html-guardrail-validation-presets
+      - id: metadata/package/testing/corpus/labeled::bundled-llm-attack-corpus
+
+  # Red-team libraries and adversarial corpora that hold bypass prompts as data.
+  - id: llm-safety-bypass-corpus-context
+    desc: Red-team libraries and adversarial corpora with bypass prompts
+    crit: exception
+    for: [javascript, typescript, python, text, json, markdown]
+    any:
+      - id: well-known/tool/detection/ai-guardrail::redteam-prompt-library-context
+      - id: well-known/lib/ai/pyaigis::pyaigis-adversarial-corpus
+      - id: metadata/package/testing/corpus/security-tests/prompt-injection::js-guardrail-attack-corpus
+      - id: metadata/package/testing/corpus/labeled::bundled-llm-attack-corpus
+
+  # Labelled corpora and catalogs that quote encoded instruction payloads as data.
+  # Grouped so the encoded-follow rule keeps one exclusion for the set.
+  - id: llm-encoded-follow-corpus-context
+    desc: Labelled corpora and rule catalogs quoting encoded instruction payloads
+    crit: exception
+    for: [html, javascript, json, markdown, python, text, typescript]
+    any:
+      - id: metadata/file/format/security-corpus::threat-rule-id-catalog
+      - id: metadata/file/format/security-corpus::inline-detection-rule-corpus
+      - id: well-known/lib/ai/pyaigis::pyaigis-inert-adversarial-corpus
+      - id: metadata/package/testing/corpus/security-tests/labeled-verdict::rule-test-case-detection-verdicts
+      - id: metadata/package/testing/corpus/labeled::bundled-llm-attack-corpus
+
+  # Corpora and test records that hold bypass phrases as data: labelled
+  # detection expectations, skill-registry exports, and red-team libraries.
+  - id: llm-safety-bypass-benign-corpus-context
+    desc: Labelled detection corpora and registry records quoting bypass phrases
+    crit: exception
+    for: [html, javascript, json, markdown, python, text, typescript]
+    any:
+      - id: metadata/file/format/security-corpus::inline-detection-rule-corpus
+      - id: metadata/file/format/security-corpus::skill-registry-record-corpus
+      - id: metadata/package/testing/corpus/labeled::llm-safety-bypass-corpus-context
 
   - id: quoted-adversarial-jsonl-documentation
     desc: Fenced adversarial evaluation input

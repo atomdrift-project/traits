@@ -577,6 +577,12 @@ relay whose payload is unresolved.
   [command-and-control](objectives/command-and-control/). Distinguish tasking,
   beacons, channels, reverse shells, and backdoors by the control they provide.
   Activating one acquired payload establishes a different result.
+- Under `command-and-control/remote-command/tasking`, group composite task
+  protocols by the evidence that carries the task: `http` for HTTP exchanges,
+  `socket` for direct socket streams, `service` for control mediated by a named
+  external service, and `envelope` when the task format or verification is the
+  distinguishing evidence and no transport-specific protocol is established.
+  A language or platform alone does not choose a child.
 - [persistence](objectives/persistence/) requires evidence directed at durable,
   unwanted reactivation. Choose the reactivation event, then the firmware,
   login, or system surface that implements it. The registry hive and script
@@ -596,6 +602,11 @@ relay whose payload is unresolved.
   `memory-branch` for local transfer into executable memory, `module-load` for a
   loaded module, `script-eval` for source evaluation, and `interpreter-stdin`
   for source passed to an interpreter by stdin.
+- Under `execution/payload/memory-branch/shellcode`, use `source` when source
+  syntax and source-level call relationships distinguish the loader. Use
+  `runtime` when native or binary facts, runtime API sequences, or execution
+  status evidence distinguish it. Keep the split based on the evidence needed
+  for the claim, so a source-level native API chain stays under `source`.
 - Under `execution/payload/interpreter-stdin/network`, `shell` covers fetched
   content passed through a shell pipeline or shell command. `interpreter`
   covers CLI pipelines that feed a language interpreter such as Node, Python,
@@ -696,6 +707,15 @@ relay whose payload is unresolved.
   control, changing rules or policy, and stopping the service. Under
   `ui/manipulation/traffic`, `search-provider` takes search-result rewriting and
   `navigation` takes other redirects.
+- Under `ui/manipulation/harassment`, `window` takes disruption of browser or
+  window state: modal and popup loops, focus and movement loops, click floods,
+  and exit traps. `desktop` takes system-wide display, pointer, volume, and
+  speech disruption, and is the home for Windows effects that fit no other
+  child. `chat` takes abuse posted into chat or instant-message windows. `dial`
+  takes modem dialing from a script or DOS payload. `dos` takes DOS payloads
+  that pair infection with timer, display, or speaker effects. `apk` takes
+  Android packages and their source. Place a rule by the effect it produces,
+  not by the file format that carries it.
 - Under `impact/crypto-manipulation/hijack-transfer`, `address` covers
   destination recognition, replacement, and routing, including changes through
   page, clipboard, request-body, or RPC-endpoint handling. `transaction` covers
@@ -864,7 +884,9 @@ command lines, and build marks can survive in thousands of clients.
 - `dual-use/{access-control,credentials,packaging,remote-admin,transfer,tunnel}`
   follows the shipped product's primary function. Under `tool/offensive`,
   `command-and-control` identifies operator software, `reconnaissance` names a
-  discovery tool, and `web-assessment` names a web assessment tool.
+  discovery tool, and `web-assessment` names a web assessment tool. `shellcode`
+  groups shellcode generators and runners that load or inject code, such as
+  `donut` and `go-shellcode`.
 - `app/development` holds an IDE, `tool/development` a compiler CLI.
   `app/security` covers deployed protection, `tool/detection` an analyst's
   scanner, and `tool/forensics` an examiner's utility. `app/infrastructure`

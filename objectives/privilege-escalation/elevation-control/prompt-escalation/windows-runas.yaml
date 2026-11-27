@@ -11,22 +11,58 @@ traits:
     if:
       type: text
       substr: Riavvio con diritti di amministratore
-  - id: go-default-uac-relaunch-function
-    desc: Go default UAC relaunch function
+  - id: go-default-uac-relaunch-function-text
+    desc: Go default UAC relaunch function text
     crit: notable
     conf: 0.97
     if:
       type: text
       substr: /uac.RunDefaultUAC
-  - id: go-runas-admin-function
-    desc: Go run-as-administrator function
+  - id: go-default-uac-relaunch-function-symbol
+    desc: Go default UAC relaunch symbol
+    crit: notable
+    conf: 0.97
+    if:
+      type: symbol
+      regex: /uac\.RunDefaultUAC(\.|$)
+  - id: go-runas-admin-function-text
+    desc: Go run-as-administrator function text
     crit: notable
     conf: 0.97
     if:
       type: text
       substr: /uac.runAsAdmin
+  - id: go-runas-admin-function-symbol
+    desc: Go run-as-administrator symbol
+    crit: notable
+    conf: 0.97
+    if:
+      type: symbol
+      regex: /uac\.runAsAdmin(\.|$)
+  - id: runas-verb-pe-string
+    desc: Windows PE runas elevation verb string
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)^[^a-z0-9_]?runas$'
 
 composite_rules:
+  - id: go-default-uac-relaunch-function
+    desc: Go default UAC relaunch function
+    crit: notable
+    conf: 0.97
+    any:
+      - id: go-default-uac-relaunch-function-text
+      - id: go-default-uac-relaunch-function-symbol
+
+  - id: go-runas-admin-function
+    desc: Go run-as-administrator function
+    crit: notable
+    conf: 0.97
+    any:
+      - id: go-runas-admin-function-text
+      - id: go-runas-admin-function-symbol
   - id: windows-runas-admin-relaunch
     desc: Windows runas admin relaunch
     crit: suspicious
@@ -39,6 +75,111 @@ composite_rules:
     any:
       - id: micro-behaviors/os/privilege/token/use::open-process-token
       - id: micro-behaviors/os/privilege/token/use::get-token-information
+
+  # Vendor tools whose documented function is a token-checked runas relaunch.
+  # NirSoft AdvancedRun: its "runas" strings are INI keys, and its token and
+  # remote-thread imports are its documented function, not an attack chain.
+  # Multipass PE: Qt's detached-elevated-process helper is the runas path.
+  # Stock NSIS UAC.dll: the installer's elevation helper; its token checks and
+  # runas relaunch are the plugin's documented function.
+  - id: runas-vendor-tool-relaunch-context
+    desc: Vendor tool whose documented function is a runas relaunch
+    crit: exception
+    conf: 0.95
+    any:
+      - id: well-known/tool/sysadmin/nirsoft::advancedrun-build-identity
+      - id: well-known/app/infrastructure/multipass::multipass-pe-component
+      - id: metadata/installer/plugin::nsis-uac-plugin
+
+  # Tencent installer identity. The setup EXE is verified by Tencent; the
+  # engine files Tencent Video builds' signer as unverified, so the version
+  # and PDB build identity covers those when the verified signer stays silent.
+  - id: runas-tencent-installer-relaunch-context
+    desc: Tencent installer or Tencent Video build that relaunches with runas
+    crit: exception
+    conf: 0.95
+    any:
+      - id: metadata/signature/verified/signer::tencent-technology-shenzhen-company-limited
+      - id: well-known/app/media/tencent-video::tencent-video-build-identity
+
+  - id: native-token-checked-runas-relaunch
+    desc: Checks process token and relaunches elevated with runas
+    crit: suspicious
+    conf: 0.93
+    scope: file
+    all:
+      - id: runas-verb-pe-string
+      - id: micro-behaviors/os/handler/open::win-shellexecute
+      - id: micro-behaviors/os/privilege/token/use::open-process-token-any
+      - id: micro-behaviors/os/privilege/token/use::get-token-information-any
+    any:
+      - id: micro-behaviors/process/info/current::get-module-filename-wide
+      - id: micro-behaviors/process/info/current::get-module-filename-ansi
+    unless:
+      - id: metadata/vendor/identity::microsoft-corp-versioninfo
+      - id: metadata/signature/verified/
+      - id: metadata/lang/compiled::autoit-compiled-script
+      - id: runas-vendor-tool-relaunch-context
+    # Vendor installer plugins are unsigned DLLs extracted into $PLUGINSDIR by a
+    # signed setup EXE. file-or-parent lets the verified vendor parent supply
+    # the installer identity. The entries below now also match when the parent
+    # carries them, so a child of a recognized installer demotes one step.
+    downgrade:
+      scope: file-or-parent
+      any:
+        - id: well-known/lib/platform/advanced-installer::advanced-installer-helper-context
+        - id: metadata/installer/product/
+        # Roblox Studio's installer checks elevation and retries with runas
+        # (its own FLog strings: "Installer runs as administrator",
+        # "retriedWithElevation"). Demote rather than suppress, so the
+        # relaunch stays reportable and runas-relaunch-with-process-injection
+        # can still cite it.
+        - id: well-known/game/roblox::roblox-studio-installer-identity
+        # Tencent's installer helper and Tencent Video's NSIS helper and
+        # uninstaller relaunch with runas or open. Demoted, not suppressed, so
+        # an injection-capable relaunch still reports.
+        - id: runas-tencent-installer-relaunch-context
+        # Stock NSIS exehead (Nullsoft.NSIS.exehead, requireAdministrator): its
+        # elevation relaunch is the installer runtime's own, not a payload's.
+        - id: metadata/installer/builder/nsis::nsis-manifest-exehead
+
+  - id: admin-sid-checked-runas-relaunch
+    desc: Checks admin SID and relaunches elevated with runas
+    crit: suspicious
+    conf: 0.92
+    scope: file
+    all:
+      - id: runas-verb-pe-string
+      - id: micro-behaviors/os/handler/open::win-shellexecute
+      - id: micro-behaviors/os/privilege/check::admin-sid-check
+    any:
+      - id: micro-behaviors/process/info/current::get-module-filename-wide
+      - id: micro-behaviors/process/info/current::get-module-filename-ansi
+    unless:
+      - id: metadata/vendor/identity::microsoft-corp-versioninfo
+      - id: metadata/signature/verified/
+      - id: metadata/lang/compiled::autoit-compiled-script
+      - id: well-known/tool/sysadmin/nirsoft::advancedrun-build-identity
+    downgrade:
+      any:
+        - id: well-known/lib/platform/advanced-installer::advanced-installer-helper-context
+        - id: metadata/installer/product/
+
+  - id: runas-relaunch-with-process-injection
+    desc: Runas elevation relaunch with remote process injection
+    crit: hostile
+    conf: 0.96
+    attack: T1548.002,T1055
+    all:
+      - id: native-token-checked-runas-relaunch
+    # Remote-target injection only. An inline hook stub written inside the
+    # relaunching process is local code patching and does not cross into
+    # another process, so it cannot support the remote-injection claim.
+    any:
+      - id: micro-behaviors/process/inject/remote-thread/
+      - id: micro-behaviors/process/inject/apc::apc-remote-write-load-api-profile
+      - id: micro-behaviors/process/inject/hollowing/
+    needs: 1
 
   - id: runas-relaunch-with-persistent-task
     desc: Runas relaunch with persistent task
@@ -83,6 +224,9 @@ composite_rules:
       - id: micro-behaviors/fs/path/device/storage::windows-physicaldrive-path
       - id: micro-behaviors/process/create/cmdlet::powershell-uac-start-process-any
       - id: micro-behaviors/process/create/subprocess/configure::go-exec-command-any
+    downgrade:
+      any:
+        - id: metadata/package/testing/compiled::go-compiled-test-binary
 
   - id: physical-drive-gated-runas-archive-dropper
     desc: Raw-drive path with RunAs ZIP dropper

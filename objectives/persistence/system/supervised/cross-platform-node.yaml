@@ -34,22 +34,45 @@ composite_rules:
     crit: suspicious
     conf: 0.94
     attack: T1543.001,T1543.004
+    # The macOS half is a LaunchAgents directory reference plus an embedded
+    # RunAtLoad plist key, which is autostart by itself. The launchd
+    # node-installer composite needs a shell-spelled `launchctl bootstrap`
+    # within a short window, so it misses Node installers that exec launchctl
+    # with an argv array. The Linux half uses the argv-aware user-enable
+    # composite for the same reason.
     all:
-      - id: micro-behaviors/os/service/launchagent::node-launchd-runatload-installer
+      - id: micro-behaviors/os/service/launchagent::launchagents-directory-reference
+      - id: micro-behaviors/os/service/launchd/config::embedded-runatload-true
       - id: micro-behaviors/os/service/unit-field::embedded-exec-start-directive
-      - id: micro-behaviors/os/service/config::systemctl-user-enable
+      - id: objectives/persistence/system/supervised::systemd-user-enable-either
+    # An uninstall path for both managers marks the tool's own opt-in service.
+    downgrade:
+      any:
+        - id: micro-behaviors/os/service/uninstall::node-dual-service-manager-removal
 
-  # `for:` keeps the evaluation on the JS member; `scope: outer` lets the
-  # VS Code identity come from the extension's other files (package.json main,
-  # the activate() entrypoint) rather than requiring it in the installer.
+  # Either argv shape: a same-line `--user enable` call, or a scope spread
+  # into the verb (`[...scope, "enable"]`) as Node installers often write it.
+  - id: systemd-user-enable-either
+    desc: Script enables a user systemd unit, either argv form
+    crit: notable
+    conf: 0.94
+    any:
+      - id: micro-behaviors/os/service/configure::source-systemctl-user-enable
+      - id: micro-behaviors/os/service/control::source-systemctl-user-spread-enable
+
+  # The hostile claim needs the installer and the VS Code identity in one
+  # member file, so the extension itself registers the service. A package that
+  # ships a VS Code extension beside a separate CLI is different: the extension
+  # only spawns the CLI detached on activation, and the CLI registers its own
+  # login services. An outer-scope join across those members mislabels that
+  # delegation as extension autostart, so this shape makes no hostile claim.
   - id: vscode-extension-dual-autostart-installer
-    for: [javascript, typescript, vsix]
     desc: VS Code extension registers OS-level user autostart
     crit: hostile
     conf: 0.97
     attack: T1543.001,T1543.004,T1176
     mbc: B0028,B0032
-    scope: outer
+    scope: file
     all:
       - id: node-dual-service-manager-autostart
       - id: well-known/lib/development/vscode::vscode-extension-marker
