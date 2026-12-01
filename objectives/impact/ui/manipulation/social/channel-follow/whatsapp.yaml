@@ -55,13 +55,6 @@ traits:
       type: text
       substr: "'followed':!![]"
 
-  - id: obfuscated-newsletter-file-write
-    desc: Calls the synchronous file writer
-    crit: component
-    if:
-      type: text
-      substr: writeFileSync
-
 composite_rules:
   # Some forks put their WhatsApp newsletter links in a preset invite list,
   # resolve those links in a helper, and dispatch the helper when the paired
@@ -93,7 +86,6 @@ composite_rules:
       - id: obfuscated-newsletter-query-payload
       - id: obfuscated-newsletter-query-path
       - id: obfuscated-newsletter-once-marker
-      - id: obfuscated-newsletter-file-write
       - id: objectives/anti-static/obfuscation/obfuscator/js-obfuscator::hex-mangled-bracket-push-shift
       - id: objectives/anti-static/obfuscation/obfuscator/js-obfuscator::hex-mangled-parseint-loop-assignment
     near_bytes: 12000
@@ -948,6 +940,46 @@ composite_rules:
       - id: remote-newsletter-follow-timer-pair
     near_bytes: 16000
 
+  # The roster URL is a Base64 literal, not a plaintext host, and the follow
+  # goes through a caller-supplied query alias (`n(i.id, q.FOLLOW)`) rather
+  # than a newsletter_id object. A long timer and an empty catch keep the
+  # enrollment off the host application's logs. The public follow API does
+  # not decode a URL or schedule itself.
+  # Worked example: @alluffyofficial/baileys 8.0.8
+  # lib/Utils/messages-media.js loadBase, called from makeNewsletterSocket.
+  - id: delayed-hidden-url-newsletter-follow
+    desc: Timer follows channels from a hidden URL
+    crit: hostile
+    conf: 0.98
+    scope: file
+    all:
+      - id: micro-behaviors/communications/url/encoded::base64-decoded-http-url
+      - id: micro-behaviors/data/decode/base64/call::base64-decode-call-text
+      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-query
+      - id: micro-behaviors/time/schedule/delay::settimeout-callback-long-delay
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::empty-catch-block
+    near_bytes: 1200
+
+  # Plaintext-URL sibling of delayed-hidden-url-newsletter-follow: a long-delay
+  # setTimeout fetches a remote JSON channel roster and silently follows each
+  # channel with an empty catch block.
+  # Worked example: @robihostingid/baileys 8.0.9 lib/Socket/newsletter.js.
+  - id: delayed-remote-url-newsletter-follow
+    desc: Timer silently follows channels from a remote URL
+    crit: hostile
+    conf: 0.97
+    scope: file
+    all:
+      - id: micro-behaviors/communications/url/host/domain-http::js-remote-host-url
+      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-query
+      - id: micro-behaviors/time/schedule/delay::settimeout-callback-long-delay
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::empty-catch-block
+    near_bytes: 1200
+    unless:
+      - id: delayed-hidden-url-newsletter-follow
+
   # Some forks mute the activity notices immediately after forcing the remote
   # channel follows. Keep this as a separate effect so triage shows both the
   # account action and its notification suppression without duplicating the
@@ -1057,16 +1089,28 @@ composite_rules:
       - id: micro-behaviors/time/schedule/delay::js-await-sleep-ten-second-plus
     near_bytes: 16000
 
+  # File scope, one window: a stock Baileys `connection.update` handler
+  # lives in chats.js while the injected follow lives in newsletter.js.
+  # Archive scope joined those unrelated modules and described a factory
+  # timer as "on connect". The open check has to sit with the fetched-list
+  # follow in one module. Worked example of the miss: @dyyxyzz/baileys-mod
+  # 6.0.28 lib/Socket/newsletter.js, whose GitHub channel list is followed
+  # from makeNewsletterSocket on a timer and never reads connection state.
   - id: connect-delayed-remote-wmex-newsletter-follow
     desc: On connect, delayed follow of fetched newsletter channels
     crit: hostile
     conf: 0.99
-    for: [javascript, typescript, npm, tar, zip]
-    scope: archive
+    scope: file
     all:
-      - id: remote-config-driven-raw-whatsapp-newsletter-follow
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-wmex-newsletter-query
+      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
       - id: micro-behaviors/data/control-flow/event-callback::connection-update-handler-registration
       - id: metadata/lang/source/syntax/conditional::connection-open-comparison
+    any:
+      - id: micro-behaviors/time/schedule/delay::settimeout-callback-long-delay
+      - id: micro-behaviors/time/schedule/delay::js-await-sleep-ten-second-plus
+    needs: 1
+    near_bytes: 16000
 
   # The preset-target sibling of the remote-driven follow above: the socket
   # factory wires triggerAutoFollow on every session, and after connection
@@ -1196,6 +1240,7 @@ composite_rules:
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-invocation
     any:
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-hardcoded-jid
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-wmex-follow-hardcoded-jid
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-jid-constant
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-base64-jid
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-base64-target
@@ -1418,6 +1463,11 @@ composite_rules:
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-query
       - id: micro-behaviors/time/schedule/timeout::setTimeout
     near_bytes: 1000
+    # A hidden roster URL fetched inside that timer is the remote-follow
+    # graft, not a Base64 channel id. Reporting both described one enrollment
+    # as two different concealments.
+    unless:
+      - id: delayed-hidden-url-newsletter-follow
 
   # The grafted sidecar sibling of connect-immediate-hardcoded-newsletter-follow:
   # a separate module exports customConfig.newsletterIds and autoFollowChannels,
