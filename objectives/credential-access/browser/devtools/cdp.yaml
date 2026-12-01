@@ -4,6 +4,22 @@ defaults:
   for: [scripts, binaries, source]
   attack: T1555.003
 
+traits:
+  - id: trustoken-session-cookie-filter
+    for: [javascript, typescript]
+    desc: Filters cookie reads to Trustoken session
+    crit: notable
+    if:
+      type: text
+      regex: 'c\.name\s*===\s*[\"]session[\"][\s\S]{1,120}includes\([\"]trustoken'
+  - id: trustoken-throwaway-profile
+    for: [javascript, typescript]
+    desc: Creates a temporary Trustoken login profile
+    crit: notable
+    if:
+      type: text
+      substr: 'trustoken-profile-${Date.now()'
+
 # Chromium's remote debugging interface can expose browser session material
 # without opening the on-disk cookie database. These are technique-level
 # joins, independent of a malware family, language, or C2 address.
@@ -69,6 +85,19 @@ composite_rules:
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
     near_bytes: 1600
 
+  # Bundled Puppeteer implementations contain the launch flags, debugger
+  # discovery, and Storage.getCookies API implementation together. Those
+  # library definitions do not show that the application calls the API.
+  - id: puppeteer-cookie-api-implementation
+    desc: Bundled Puppeteer cookie API implementation
+    crit: exception
+    for: [javascript, typescript]
+    near_lines: 85
+    all:
+      - id: well-known/lib/platform/browser-automation/automation-context::puppeteer-utility-world-name
+      - id: well-known/lib/platform/browser-automation/automation-context::puppeteer-cdp-preload-script-class
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
+
   # A script that launches its own debuggable browser profile, finds the
   # endpoint by HTTP discovery on a dynamic port, and then takes the whole-jar
   # read. The loopback trait above needs a literal websocket URL, so a client
@@ -77,15 +106,34 @@ composite_rules:
   # suspicious: consensual sign-in tools use the same shape for their own account.
   - id: chromium-cdp-http-cookie-jar-read
     for: [python, javascript, typescript, ruby, powershell, go]
-    desc: Debug-port browser launch reads the whole cookie jar
+    desc: CDP browser endpoint reads whole cookie jar
     crit: suspicious
     conf: 0.9
     all:
       - id: micro-behaviors/os/application/config::chromium-remote-debugging-port
       - id: micro-behaviors/os/application/config::chromium-user-data-dir
       - id: micro-behaviors/communications/http/devtools/client::cdp-http-json-version
+    any:
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
-    near_lines: 60
+    # Minified bundles can put unrelated APIs tens of kilobytes apart on one
+    # line. Bound the byte distance as well as the evidence itself.
+    near_bytes: 4000
+    unless:
+      - id: puppeteer-cookie-api-implementation
+      - id: trustoken-isolated-login-cookie-import
+
+  # A consented sign-in flow can use the same unfiltered CDP API on its own
+  # throwaway profile. It selects only the service's session cookie for the
+  # immediately following OAuth exchange, rather than importing a user's
+  # existing browser sessions.
+  - id: trustoken-isolated-login-cookie-import
+    desc: Imports a Trustoken session from its login profile
+    crit: exception
+    for: [javascript, typescript]
+    all:
+      - id: trustoken-session-cookie-filter
+      - id: trustoken-throwaway-profile
 
   # Stealers that cannot reach a live browser relaunch a real profile with
   # --remote-debugging-port/--user-data-dir (native flag bytes) and then take

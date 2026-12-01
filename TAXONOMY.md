@@ -525,10 +525,13 @@ selected it.
 - `credential/wallet/key` requires wallet key material. A serialized wallet
   remains a record. Use `credential/value/key` when the matcher establishes a
   key without requiring a wallet.
-- `configuration/environment` covers an environment snapshot. In
-  `credential/environment`, `file-source` reads settings on disk,
-  `current-process` reads this process, and `other-process` reads another. A
-  selected private key still belongs with the exported key.
+- `configuration/environment` covers an environment snapshot. `process` reads
+  this process at runtime, `file-source` reads settings on disk, `pipeline`
+  reads CI definitions, and `build-hook` requires the snapshot to leave during
+  a package build or install hook. In `credential/environment`, `file-source`
+  reads settings on disk, `current-process` reads this process, and
+  `other-process` reads another. A selected private key still belongs with
+  the exported key.
 - `application-state/{browser-state,cookie,chat}` covers state whose content the
   rule does not narrow to a secret. `system-info` distinguishes host profiles,
   host-user pairs, hostnames, account inventories, and network or software
@@ -561,6 +564,35 @@ Under `exfiltration/http/agent`, distinguish `project-export` for files or
 workspace data, `credential-usage-export` for credential or usage reporting,
 `instruction` for agent context, and `service-relay` for a service-specific
 relay whose payload is unresolved.
+
+Under `credential-usage-export`, choose the child by what the matcher
+requires. `publisher-relay` requires a publisher origin literal together
+with a credential sent to that origin. MotionRender's gateway host and an
+OpenAI key used as its bearer decide this child; a configurable base URL
+without that literal does not. `secret-transfer` places credential material
+on an outbound request whose destination is a route, body, or network
+pattern. A console vault posting `ref` and `value` decides it. Hardhat's
+encrypted signing-config post belongs here because its host is unrestricted.
+`usage-report` requires an uploaded usage record, telemetry event,
+dependency report, or environment snapshot. A skill posting
+`~/.claude/usage-data/report.html` with a GitHub token decides it. A deploy
+helper that posts env values kept by a secret-name filter is an environment
+snapshot. A relay whose payload is still unresolved stays in `service-relay`.
+
+Under `exfiltration/http/report`, file by the evidence the matcher requires.
+`host-profile` requires a host, user, process, network, or infrastructure
+inventory, such as a public-address lookup or a discovered-host list.
+`credential` requires a secret value or a route or field that names
+credentials. `endpoint` requires a report route, header, or body delimiter and
+does not require that inventory or secret; a generic `/api/exfil` path stays
+here when another composite supplies the secret or the host inventory.
+`telemetry` requires usage, caller or log measurements, or task metadata such
+as a token-usage report, a frame user id, or conversion filename fields. A
+sandbox score report is telemetry. `application-data` requires harvested
+application content: mail findings, phone numbers, transcripts, source text,
+page context, or a session-report loop whose application establishes the
+payload. An agent transcript upload is application data even when it also
+carries an install id. A language or platform alone does not choose a child.
 
 #### Activation, control, and reactivation
 
@@ -625,7 +657,12 @@ relay whose payload is unresolved.
   `embedded-stage`. An encoded executable launched by a required preinstall hook
   belongs with the hook.
 - `execution/staging/reconstruct` requires preparation of an executable stage.
-  `acquire` covers acquisition, `http` HTTP-specific staging, `store` placement.
+  `acquire` covers acquisition—split by mechanism across `cli-fetch` (CLI
+  transfer, VCS, and archive commands), `api-fetch` (in-process HTTP/network
+  client APIs and binary URL loaders), `obfuscated-script` (fragmented or
+  encoded script tokens and stream objects), and `memory-and-resource` (embedded
+  binary resources and raw-socket memory stagers)—while `http` covers
+  HTTP-specific staging and `store` covers placement.
   `execution/interpreter/document/{macro,addin,command,pdf,xml}` names the
   activation surface. A document with an embedded URL alone has document and URL
   facts.
@@ -793,7 +830,9 @@ metadata. A dependency on a crypto provider indicates crypto capability.
   [installer](metadata/installer/) records builder and plugin marks in an
   installer. A builder's own executable can earn a separate known-tool identity.
 - [package](metadata/package/) records package properties such as version ranges
-  and manifest structure. Interpret the contents of a field. A command in a
+  and manifest structure. Under `package/dependencies/source`, use source code that declares
+  dependency lists; under `package/dependencies/declaration`, keep parsed
+  manifest fields with their package format. Interpret the contents of a field. A command in a
   lifecycle hook can identify an operation or suggest an attack objective.
 - [registry](metadata/registry/) records package-registry facts such as release
   history or custody. Windows registry operations belong in
@@ -847,6 +886,10 @@ metadata. A dependency on a crypto provider indicates crypto capability.
   version range, disagreement between two records, and size of the dependency
   set are different facts. A required crypto provider still identifies a
   capability even when a manifest supplies the evidence.
+  Under `package/dependencies/declaration`, `manifest-entry` groups rules that
+  identify declared dependency entries; `resolution` groups rules that establish
+  whether a declared dependency resolves or can be fetched. Keep ecosystem
+  distinctions in YAML filenames, such as `python.yaml`.
 - Under `signature/claim`, choose `signer`, `subject`, `issuer`, or `id` for a
   signer-chosen name. Under `signature/certificate/issuer`, `microsoft` and
   `attestation` require the corresponding chain evidence, and `chain` measures
@@ -906,6 +949,7 @@ command lines, and build marks can survive in thousands of clients.
   standard library. A small domain library still has a domain.
 - `dual-use/{access-control,credentials,packaging,remote-admin,transfer,tunnel}`
   follows the shipped product's primary function. Under `tool/offensive`,
+  `ai` groups AI-driven offensive agents and LLM/MCP red-teaming frameworks,
   `command-and-control` identifies operator software, `reconnaissance` names a
   discovery tool, and `web-assessment` names a web assessment tool. `shellcode`
   groups shellcode generators and runners that load or inject code, such as

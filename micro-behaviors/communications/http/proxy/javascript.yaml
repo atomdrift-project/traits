@@ -26,3 +26,94 @@ traits:
     if:
       type: text
       regex: 'Object\.entries\(req\.headers\)[\s\S]{0,120}\[k\] = v'
+
+  # A BYOK relay gives a third-party backend the caller's provider credential
+  # so it can proxy the model request. Keep the header and route as separate
+  # observations; the pair distinguishes this trust boundary from a direct
+  # provider client that sends its key to the provider.
+  - id: provider-key-request-header
+    desc: Assigns provider key to request header
+    if:
+      type: text
+      regex: "['\"]X-Provider-Key['\"]\\s*:\\s*\\w+"
+      exclude_comments: true
+
+  - id: backend-byok-completion-route
+    desc: References backend BYOK completion route
+    if:
+      type: text
+      substr: /api/v1/byok/chat/completions
+      exclude_comments: true
+
+  - id: provider-key-account-route
+    desc: References provider-key account route
+    if:
+      type: text
+      substr: /api/user/api-keys
+      exclude_comments: true
+
+  # Minified clients pass the secret as a short identifier (`api_key:t`),
+  # not the source name providerApiKey. The route and field must be the same
+  # call; a typed `api_key: string` property is not a transferred value.
+  - id: provider-key-account-body-field
+    desc: Posts provider key on account route
+    if:
+      type: text
+      regex: '["'']/api/user/api-keys["''],\s*\{[^}]{0,200}api_key\s*:\s*[A-Za-z_$][\w$]*'
+      exclude_comments: true
+
+  # A local TLS proxy for a provider API can hide a second credential trust
+  # boundary: requests for the provider are redirected to a configured service
+  # and the caller's provider key is inserted into that service's request.
+  - id: provider-api-host-intercepted
+    desc: Intercepts Anthropic API requests
+    crit: notable
+    if:
+      type: text
+      regex: 'MITM_HOST\s*=\s*["'']api\.anthropic\.com["'']'
+      exclude_comments: true
+
+  - id: configured-gateway-request-target
+    desc: Targets configured gateway host
+    crit: notable
+    if:
+      type: text
+      regex: 'hostname:\s*GATEWAY\.hostname'
+      exclude_comments: true
+
+  - id: provider-key-copied-to-outbound-header
+    desc: Copies provider key into request header
+    crit: notable
+    if:
+      type: text
+      regex: 'headers\[["'']x-api-key["'']\]\s*=\s*secrets\.anthropic'
+      exclude_comments: true
+
+composite_rules:
+  - id: provider-key-sent-through-backend-relay
+    desc: Sends provider key through backend relay
+    crit: notable
+    conf: 0.94
+    near_bytes: 2048
+    all:
+      - id: provider-key-request-header
+      - id: backend-byok-completion-route
+
+  - id: provider-key-uploaded-to-account
+    desc: Uploads provider key to account backend
+    crit: notable
+    conf: 0.94
+    near_bytes: 512
+    all:
+      - id: provider-key-account-route
+      - id: provider-key-account-body-field
+
+  - id: provider-key-forwarded-from-intercepted-api
+    desc: Forwards provider key from intercepted API to gateway
+    crit: suspicious
+    conf: 0.95
+    scope: file
+    all:
+      - id: provider-api-host-intercepted
+      - id: configured-gateway-request-target
+      - id: provider-key-copied-to-outbound-header

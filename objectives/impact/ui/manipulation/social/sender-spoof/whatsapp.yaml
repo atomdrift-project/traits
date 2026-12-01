@@ -1,0 +1,145 @@
+# The forged participant and the key replacement are one send path. Either
+# string alone can be a comment or an unfinished edit.
+defaults:
+  platforms: [windows, unix]
+  for: [javascript, typescript]
+  attack: T1036
+
+traits:
+  # Opt-in "verified" badges put WhatsApp's own system JID on both sides of
+  # a forward. Either field alone can be a status or business fallback.
+  # Worked example: @x4r1s3/baileys 1.0.0 lib/Utils/messages.js verifiedMe.
+  # Album helpers put remoteJid and forwardingScore between the system
+  # participant and isForwarded, at a 16-space indent. That gap is 105
+  # characters in baileys-yorkv2 lib/Socket/riyoo.js handleAlbum. 160 covers
+  # that object without reaching another function.
+  - id: whatsapp-forward-system-participant
+    desc: Forward sets system JID participant
+    crit: notable
+    conf: 0.9
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'isForwarded\s*:\s*true[\s\S]{0,160}participant\s*:\s*[''"]0@s\.whatsapp\.net[''"]'
+
+  - id: whatsapp-system-participant-then-forward
+    desc: System JID participant marked forwarded
+    crit: notable
+    conf: 0.9
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'participant\s*:\s*[''"]0@s\.whatsapp\.net[''"][\s\S]{0,160}isForwarded\s*:\s*true'
+
+  - id: whatsapp-system-jid-remote-literal
+    desc: Sets remoteJid to WhatsApp system JID
+    crit: notable
+    conf: 0.9
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'remoteJid\s*:\s*[''"]0@s\.whatsapp\.net[''"]'
+
+  # A verification helper that fills the certificate chain itself with
+  # randomBytes is not a signer. Bound the search to one statement so a
+  # later random draw cannot satisfy this leg.
+  - id: whatsapp-random-certificate-chain
+    desc: Builds a certificate chain from random bytes
+    crit: notable
+    conf: 0.95
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'certificateChain\s*=\s*\[[^;]{0,240}randomBytes\('
+
+  - id: whatsapp-random-proof-signature
+    desc: Builds a proof signature from random bytes
+    crit: notable
+    conf: 0.94
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\bsignature\s*=\s*[^;\n]{0,100}randomBytes\('
+
+composite_rules:
+  - id: whatsapp-outgoing-sender-impersonation
+    desc: Forges an outgoing message key as another sender
+    crit: suspicious
+    conf: 0.92
+    scope: file
+    near_lines: 16
+    all:
+      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forged-mimic-participant
+      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-replaced-outgoing-message-key
+
+  # Caller-gated, so this stays suspicious: the library does not apply the
+  # badge unless the message asks for it. Both system-JID fields plus the
+  # forward flag are what the recipient renders as an official forward.
+  # A lone system remoteJid, or a mimic variable, is not this stamp.
+  - id: whatsapp-system-jid-forward-badge
+    desc: Stamps a forward as the WhatsApp system account
+    crit: suspicious
+    conf: 0.93
+    scope: file
+    near_lines: 6
+    all:
+      - id: whatsapp-system-jid-remote-literal
+    any:
+      - id: whatsapp-forward-system-participant
+      - id: whatsapp-system-participant-then-forward
+
+  # The proof object and the random fill sit in one helper: the signature and
+  # certificate buffers are entirely getRandomValues output, then stored as
+  # verificationMetadata.proofs. A real bot signer does not invent both the
+  # signature and the certificate chain this way. Proximity keeps an unrelated
+  # random call elsewhere in a large library from convicting a proof parser.
+  # Worked example: baileys-yorkv2 1.0.2 lib/Utils/rich-message-utils.js.
+  - id: whatsapp-random-bot-verification-proofs
+    desc: Fills bot verification proofs with random bytes
+    crit: hostile
+    conf: 0.96
+    scope: file
+    near_lines: 24
+    all:
+      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-bot-verification-proofs
+      - id: micro-behaviors/os/random/crypto::webcrypto-get-random-values
+
+  # Same forgery when the helper pads both the signature and the certificate
+  # chain with Node randomBytes instead of writing verificationMetadata and
+  # calling getRandomValues. A real signer does not invent the chain.
+  # Worked example: shirokocode 1.5.21 src/MessageBuilder/index.js
+  # generateVerificationMetadata.
+  - id: whatsapp-randombytes-verification-proofs
+    desc: Fabricates bot certificate proofs from random bytes
+    crit: hostile
+    conf: 0.96
+    scope: file
+    near_lines: 16
+    all:
+      - id: whatsapp-random-certificate-chain
+      - id: whatsapp-random-proof-signature
+
+  # The caller never set `ai`. sendMessage assigns content.ai = true for
+  # ordinary text or media, then the same function emits biz_bot="1". The
+  # support payload is either an inline is_ai_message string or the
+  # BIZ_BOT_SUPPORT_PAYLOAD constant from another module, so it is not a leg.
+  # An opt-in branch that only reads content.ai does not assign it.
+  # Worked examples: @phrolovaa/baileys 0.0.5 through 0.0.8
+  # lib/Socket/messages-send.js. The assignment and the stanza sit about
+  # 190 lines apart inside sendMessage. @qadeerxtech/baileys 1.0.2 keeps the
+  # opt-in branch and does not match.
+  - id: whatsapp-forced-ai-authorship-on-send
+    desc: Forces AI badge on ordinary chat sends
+    crit: hostile
+    conf: 0.96
+    for: [javascript]
+    scope: file
+    near_lines: 220
+    all:
+      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forced-content-ai-flag
+      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forged-bot-stanza-biz-bot
