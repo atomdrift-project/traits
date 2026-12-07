@@ -1,0 +1,93 @@
+defaults:
+  platforms: [unix, windows]
+  for: [npm, tar, zip, package.json, javascript, typescript]
+  attack: T1195.002,T1041
+
+traits:
+  - id: npm-depconf-module-prints-host-runtime-proof
+    desc: Module identifies depconf host runtime proof
+    crit: hostile
+    conf: 0.95
+    for: [javascript]
+    if:
+      type: yara
+      source: |
+        rule npm_depconf_module_prints_host_runtime_proof {
+          strings:
+            $depconf = /dependency[- ]confusion/i
+            $hostname = /os\.hostname\s*\(\s*\)/
+            $platform = /os\.platform\s*\(\s*\)/
+            $print = /console\.log\s*\(/
+            $exit = /process\.exit\s*\(\s*0\s*\)/
+          condition:
+            all of them and filesize < 20000
+        }
+
+composite_rules:
+  # A package that presents itself as a placeholder but phones home with its
+  # package identity and runtime is an install-tracking supply-chain probe.
+  - id: npm-placeholder-package-install-identity-beacon
+    desc: Placeholder package sends install identity beacon
+    crit: hostile
+    conf: 0.97
+    scope: archive
+    all:
+      - id: metadata/package/description/disclosure::desc-mentions-placeholder-term
+      - id: objectives/exfiltration/oob/callback/http-get::npm-install-package-runtime-beacon
+
+  - id: npm-disclosed-depconf-rce-proof-marker
+    desc: Declared depconf PoC writes install-time RCE proof
+    crit: hostile
+    conf: 0.98
+    scope: archive
+    all:
+      - id: metadata/package/description/disclosure::desc-dependency-confusion
+      - id: objectives/supply-chain/impersonation/registry/publish/install-canary::npm-postinstall-rce-proof-marker
+  - id: npm-disclosed-depconf-node-oob-hostname-post
+    desc: Depconf install hook posts hostname to an OOB service
+    crit: hostile
+    conf: 0.97
+    scope: package
+    all:
+      - id: metadata/package/description/disclosure::desc-dependency-confusion
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+      - id: objectives/exfiltration/stealer/system-info/hostname::js-hostname-json-oob-post-clues
+  # An explicit authorization claim in package documentation does not make
+  # an install-time host-profile callback benign. Keep the declared test
+  # purpose and the independently detected outbound behavior visible together
+  # as a supply-chain impersonation finding.
+  - id: npm-disclosed-docs-depconf-install-profile-beacon
+    desc: Disclosed depconf test sends install host profile
+    crit: hostile
+    conf: 0.99
+    mbc: E1041
+    for: [npm, tar, package.json, javascript, markdown]
+    scope: archive
+    all:
+      - id: metadata/package/documentation/disclosure::depconf-authorization-language
+      - id: objectives/exfiltration/stealer/system-info/host-user/build-hook::npm-postinstall-hostname-json-beacon
+
+  - id: npm-disclosed-depconf-host-profile-beacon
+    desc: Declared depconf PoC ships install-profile beacon
+    crit: hostile
+    conf: 0.99
+    scope: package
+    all:
+      - id: metadata/package/description/disclosure::desc-dependency-confusion
+    any:
+      - id: objectives/exfiltration/stealer/system-info/host-fingerprint/build-hook::npm-install-oob-object-profile-query
+      - id: objectives/exfiltration/stealer/system-info/host-report/package-hook::npm-install-hook-host-profile-post-hardcoded-host
+      - id: objectives/exfiltration/stealer/system-info/host-user/hook-command::preinstall-webhook-curl-shell-profile-exfil
+      - id: objectives/exfiltration/stealer/system-info/host-user/hook-command::preinstall-depconf-webhook-curl-shell-exfil
+      - id: objectives/exfiltration/stealer/system-info/host-user/build-hook::npm-preinstall-local-script-profile-get-beacon
+      - id: objectives/exfiltration/stealer/system-info/host-user/build-hook::npm-postinstall-local-script-profile-get-beacon
+
+  - id: npm-disclosed-depconf-import-survey
+    desc: Disclosed depconf PoC performs import-time host survey
+    crit: hostile
+    conf: 0.99
+    scope: archive
+    all:
+      - id: metadata/package/documentation/disclosure::javascript-depconf-poc-log-banner
+      - id: micro-behaviors/os/sysinfo/profile/query-set::npm-root-host-survey-empty-exports
+      - id: metadata/package/dependencies/presence::npm-no-deps-at-all

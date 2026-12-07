@@ -1,0 +1,98 @@
+defaults:
+  platforms: [windows, unix]
+  for: [javascript, typescript, powershell]
+traits:
+  - id: powershell-curl-temp-batch-invocation
+    desc: Downloads and invokes identical TEMP batch path
+    crit: notable
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule powershell_curl_same_temp_batch {
+          strings:
+            $download = /\bcurl(\.exe)?[^\r\n;]{0,180}-o[ \t]+\$env:TEMP\\{1,2}[\w.-]{1,64}\.(cmd|bat)/ nocase
+            $invoke = /;[ \t]*&[ \t]+\$env:TEMP\\{1,2}[\w.-]{1,64}\.(cmd|bat)/ nocase
+            $path = /\$env:TEMP\\{1,2}[\w.-]{1,64}\.(cmd|bat)/ nocase
+          condition:
+            $download and $invoke and
+            for any d in (1..#download) : (
+              for any e in (1..#invoke) : (
+                @invoke[e] == @download[d]+!download[d] and
+                for any a in (1..#path) : (
+                  @path[a] >= @download[d] and @path[a]+!path[a] == @invoke[e] and
+                  for any b in (1..#path) : (
+                    @path[b] >= @invoke[e] and @path[b]+!path[b] == @invoke[e]+!invoke[e] and
+                    !path[a] == !path[b] and
+                    for all k in (0..!path[a]-1) : (
+                      (uint8(@path[a]+k) | 32) == (uint8(@path[b]+k) | 32)
+                    )
+                  )
+                )
+              )
+            )
+        }
+
+  - id: cmd-curl-temp-batch-invocation
+    desc: Downloads and invokes quoted TEMP batch path
+    crit: notable
+    conf: 0.99
+    for: [javascript, typescript, batch]
+    size_max: 262144
+    if:
+      type: yara
+      source: |
+        rule cmd_curl_same_temp_batch {
+          strings:
+            $download = /\bcurl(\.exe)?[^\r\n;&]{0,220}-o[ \t]+"%TEMP%\\{1,2}[\w.-]{1,64}\.(cmd|bat)"/ nocase
+            $invoke = /[ \t]*&&[ \t]*"%TEMP%\\{1,2}[\w.-]{1,64}\.(cmd|bat)"/ nocase
+            $path = /%TEMP%\\{1,2}[\w.-]{1,64}\.(cmd|bat)/ nocase
+          condition:
+            filesize <= 262144 and $download and $invoke and
+            for any d in (1..#download) : (
+              for any e in (1..#invoke) : (
+                @invoke[e] == @download[d]+!download[d] and
+                for any a in (1..#path) : (
+                  @path[a] >= @download[d] and @path[a]+!path[a]+1 == @invoke[e] and
+                  for any b in (1..#path) : (
+                    @path[b] >= @invoke[e] and @path[b]+!path[b]+1 == @invoke[e]+!invoke[e] and
+                    !path[a] == !path[b] and
+                    for all k in (0..!path[a]-1) : (
+                      (uint8(@path[a]+k) | 32) == (uint8(@path[b]+k) | 32)
+                    )
+                  )
+                )
+              )
+            )
+        }
+
+  - id: powershell-temp-batch-variable-invocation
+    desc: Curl output variable invokes TEMP batch
+    crit: notable
+    conf: 0.99
+    size_max: 262144
+    if:
+      type: yara
+      source: |
+        rule powershell_same_temp_batch_variable {
+          strings:
+            $command = /\$\w{1,32}="\$env:TEMP\\{1,2}[\w.-]{1,64}\.(cmd|bat)";[ \t]*&[ \t]+curl(\.exe)?[^\r\n;]{0,220}-o[ \t]+\$\w{1,32};[ \t]*&[ \t]+\$\w{1,32}/ nocase
+            $assign = /\$\w{1,32}="\$env:/ nocase
+            $output = /-o[ \t]+\$\w{1,32};/ nocase
+          condition:
+            for any c in (1..#command) : (
+              for any a in (1..#assign) : (
+                @assign[a] == @command[c] and
+                // n covers "$name"; assignment, -o target and invocation must agree
+                with n = !assign[a] - 7 : (
+                  for any o in (1..#output) : (
+                    @output[o] > @command[c] and @output[o] < @command[c] + !command[c] and
+                    for all k in (0..n - 1) : (
+                      (uint8(@assign[a] + k) | 32) == (uint8(@output[o] + !output[o] - 1 - n + k) | 32) and
+                      (uint8(@assign[a] + k) | 32) == (uint8(@command[c] + !command[c] - n + k) | 32)
+                    )
+                  )
+                )
+              )
+            )
+        }

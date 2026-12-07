@@ -5,14 +5,98 @@ defaults:
   - unix
   - windows
 
+traits:
+  - id: go-instruction-fetch-call
+    desc: Calls instruction fetching helper
+    crit: notable
+    if:
+      type: tree-sitter
+      language: go
+      query: |
+        (call_expression function: (identifier) @name
+          (#eq? @name "fetchInstruction"))
+  - id: go-result-submit-call
+    desc: Calls command result submission helper
+    crit: notable
+    if:
+      type: tree-sitter
+      language: go
+      query: |
+        (call_expression function: (identifier) @name
+          (#eq? @name "submitResult"))
+  # A bare .Command/.Payload selector is incomplete instruction-protocol
+  # evidence: exec.Command and cobra.Command in ordinary Go programs match the
+  # same shape. Standalone they assert nothing; fetchInstruction/submitResult
+  # legs in the composites below supply the protocol context.
+  - id: go-instruction-command-reference
+    desc: References instruction command field
+    crit: component
+    if:
+      type: tree-sitter
+      language: go
+      query: |
+        (selector_expression operand: (identifier) @object field: (field_identifier) @field
+          (#eq? @field "Command"))
+  - id: go-instruction-payload-reference
+    desc: References instruction payload field
+    crit: component
+    if:
+      type: tree-sitter
+      language: go
+      query: |
+        (selector_expression operand: (identifier) @object field: (field_identifier) @field
+          (#eq? @field "Payload"))
 composite_rules:
+  - id: go-http-instruction-and-result-loop
+    desc: HTTP instruction and command result loop
+    crit: suspicious
+    conf: 0.96
+    attack: T1071.001
+    all:
+      - id: go-instruction-fetch-call
+      - id: go-result-submit-call
+      - id: go-instruction-command-reference
+      - id: micro-behaviors/communications/http/get/library-call::go-http-get-request-construction
+      - id: micro-behaviors/data/parse/json::go-json-new-decoder
   - id: go-http-json-run-shell-indicators
     desc: HTTP, JSON and shell constructor calls coexist
     crit: notable
     conf: 0.9
     all:
-      - id: micro-behaviors/communications/http/get::go-http-get-request-construction
+      - id: micro-behaviors/communications/http/get/library-call::go-http-get-request-construction
       - id: micro-behaviors/data/parse/json::go-json-new-decoder
       - id: metadata/lang/source/syntax/match-arm::go-switch-run-arm
       - id: metadata/lang/source/syntax/call/construction::go-shell-command-constructor
       - id: metadata/lang/source/syntax/call/argument-identifier::go-do-single-identifier-argument
+  - id: go-http-shell-command-agent
+    desc: HTTP task loop includes shell execution
+    crit: hostile
+    conf: 0.98
+    attack: T1071.001,T1059.004
+    scope: file
+    all:
+      - id: go-http-instruction-and-result-loop
+      - id: metadata/lang/source/syntax/call/construction::go-field-prefix-shell-script
+  - id: go-http-payload-shell-command-agent
+    desc: HTTP payload loop executes a shell command
+    crit: hostile
+    conf: 0.98
+    attack: T1071.001,T1059.004
+    scope: file
+    all:
+      - id: go-instruction-fetch-call
+      - id: go-result-submit-call
+      - id: go-instruction-payload-reference
+      - id: micro-behaviors/communications/http/get/library-call::go-http-get-request-construction
+      - id: micro-behaviors/data/parse/json::go-json-new-decoder
+      - id: metadata/lang/source/syntax/call/construction::go-field-prefix-shell-script
+  - id: go-http-prefixed-shell-command-agent
+    desc: HTTP command is prefixed before shell execution
+    crit: hostile
+    conf: 0.96
+    attack: T1071.001,T1059.004
+    scope: file
+    all:
+      - id: go-http-instruction-and-result-loop
+      - id: objectives/command-and-control/backdoor/control/build-agent::go-http-shell-task-indicators
+      - id: metadata/lang/source/syntax/call/construction::go-echo-prefixed-command-field

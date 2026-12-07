@@ -6,6 +6,41 @@ defaults:
   for: [javascript, typescript, python, pe, elf, macho, batch]
   attack: T1555.003
 traits:
+  - id: javascript-discord-desktop-leveldb-path
+    desc: Resolves Discord desktop Local Storage LevelDB
+    crit: suspicious
+    conf: 0.97
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)discordBasePaths[\s\S]{0,900}Local Storage.{0,80}leveldb'
+  - id: javascript-discord-token-shape-validation
+    desc: Parses Discord token using encoded user ID
+    crit: suspicious
+    conf: 0.97
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)split\(\s*[''" ]*\.[''" ]*\s*\)[\s\S]{0,600}base64[\s\S]{0,600}\\d\{17,19\}'
+  # A bare sendMessage is also WebSocket, extension and i18n API surface;
+  # the Telegram claim lives in javascript-token-telegram-message.
+  - id: javascript-telegram-bot-sendmessage-call
+    desc: References a sendMessage method name
+    crit: component
+    conf: 0.96
+    for: [javascript, typescript]
+    if:
+      type: text
+      substr: sendMessage
+  - id: javascript-token-template-content
+    desc: Interpolates token into a named field
+    crit: component
+    attack: none
+    conf: 0.96
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)\b(text|message|content|authorization)[''"]?\s*[:=]\s*`[^`]{0,160}\$\{token\}'
   - id: token-log-directory-marker
     desc: Browser or Discord token log marker
     crit: suspicious
@@ -255,6 +290,39 @@ traits:
       type: text
       substr: 'json:"mfa_enabled"'
 composite_rules:
+  - id: javascript-token-sendmessage-pair
+    desc: Token variable beside a sendMessage call
+    crit: component
+    conf: 0.9
+    for: [javascript, typescript]
+    near_bytes: 1200
+    all:
+      - id: javascript-telegram-bot-sendmessage-call
+      - id: javascript-token-template-content
+  # Telegram must be named somewhere in the file: paseo's agent tests pair
+  # a WebSocket sendMessage with token text and never touch Telegram.
+  - id: javascript-token-telegram-message
+    desc: Sends a token variable through a Telegram bot
+    crit: notable
+    conf: 0.97
+    for: [javascript, typescript]
+    all:
+      - id: javascript-token-sendmessage-pair
+    any:
+      - id: micro-behaviors/communications/http/services/telegram/endpoint::telegram-api-host
+      - id: micro-behaviors/communications/http/services/telegram/library::node-telegram-bot-api-package
+      - id: micro-behaviors/communications/http/services/telegram/library::node-telegram-bot-constructor
+  - id: javascript-discord-leveldb-token-telegram-theft
+    desc: Reads Discord desktop tokens and exfiltrates them through Telegram
+    crit: hostile
+    conf: 0.99
+    for: [zip, javascript, typescript]
+    scope: package
+    attack: T1555.003,T1528,T1041
+    all:
+      - id: javascript-discord-desktop-leveldb-path
+      - id: javascript-discord-token-shape-validation
+      - id: javascript-token-telegram-message
   - id: literal-pattern
     desc: Discord token in code
     crit: suspicious
@@ -319,7 +387,7 @@ composite_rules:
     for: [python]
     near_bytes: 800
     all:
-      - id: metadata/import/package::python-discord-client-library
+      - id: metadata/import/package/pypi-package::python-discord-client-library
     any:
       - id: metadata/lang/source/naming/declaration::token-parameter-declaration
       - id: metadata/lang/source/syntax/assignment/name::token-tuple-argument
@@ -609,13 +677,14 @@ composite_rules:
       # stealer does not carry; the submission target is the app itself.
       - id: discord-self-token-local-gateway-consent
   - id: discord-electron-token-interception
-    desc: Discord Electron token interception
+    desc: Discord token getter with debugger or account API access
     crit: hostile
     conf: 0.97
     mbc: B0030
     for: [javascript, typescript]
     all:
       - id: well-known/app/communication/discord::discord-webpack-chunk-global-context
+      - id: micro-behaviors/data/property/access::token-getter-call
     any:
       - id: micro-behaviors/process/attach/debugger::electron-webcontents-debugger-attachment
       - id: micro-behaviors/communications/http/services/discord::discord-api-users-me-url
@@ -683,7 +752,7 @@ composite_rules:
       - id: python-discord-login-token-hook
       - id: python-discord-token-socket-send
   - id: native-discord-local-token-harvester
-    desc: Native Discord token harvester decrypts local Chromium state
+    desc: Discord encrypted-token and local decryption clues
     crit: hostile
     conf: 0.99
     mbc: B0030
@@ -721,7 +790,7 @@ composite_rules:
     scope: archive
     all:
       - id: micro-behaviors/data/db/read/key-value::browser-storage-token-key-read
-      - id: metadata/permission/host::host-permission-discord
+      - id: metadata/permission/host/social-messaging::host-permission-discord
       - id: metadata/permission/manifest::permission-scripting
       - id: micro-behaviors/process/inject/webextension::webextension-scripting-execute
     unless:
@@ -741,9 +810,9 @@ composite_rules:
     all:
       - id: micro-behaviors/communications/http/token-auth::discord-users-me-auth-get
       - id: micro-behaviors/data/format/credentials::user-token-config-field
-      - id: micro-behaviors/communications/http/get::axios-get-call
+      - id: micro-behaviors/communications/http/get/script-client::axios-get-call
     any:
-      - id: objectives/exfiltration/stealer/credential/value/token::discord-user-token-webhook-exfil
+      - id: objectives/exfiltration/stealer/credential/value/discord::discord-user-token-webhook-exfil
       - id: objectives/exfiltration/messaging/discord::discord-token-webhook-payload-field
     needs: 1
   - id: js-discord-token-browser-upload
@@ -816,3 +885,15 @@ composite_rules:
       - id: micro-behaviors/data/format/discord-token::discord-token-regex-source-variants
       - id: micro-behaviors/communications/http/services/discord::discord-api-users-me-url
       - id: micro-behaviors/communications/http/request/client/call::js-fetch-call
+  # A user token sent in a gateway IDENTIFY is a self-bot session. Disclosed
+  # presence features do this on purpose, so this stays suspicious; the
+  # token-exfiltration composites above carry the hostile conviction.
+  - id: discord-user-token-gateway-session
+    desc: Client code opens Discord gateway with a user token
+    crit: suspicious
+    conf: 0.9
+    attack: T1528
+    for: [javascript, typescript]
+    all:
+      - id: micro-behaviors/communications/websocket/endpoints::discord-gateway-ws-endpoint
+      - id: micro-behaviors/communications/websocket/client::discord-gateway-user-token-identify

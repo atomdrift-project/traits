@@ -1,0 +1,156 @@
+defaults:
+  platforms: [unix, windows]
+  for: [javascript]
+  attack: T1041,T1082,T1033
+
+traits:
+  - id: node-profile-network-query
+    desc: Queries Node network interfaces
+    crit: notable
+    attack: none
+    if:
+      type: symbol
+      kind: call
+      regex: '^[A-Za-z_$][\w$]*\.networkInterfaces$'
+
+  - id: node-profile-numeric-callback
+    desc: HTTP IPv4 URL with interpolated port
+    crit: notable
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'http://[0-9]{1,3}(\.[0-9]{1,3}){3}:\$\{'
+
+  - id: node-profile-fetch-url
+    desc: Fetches a URL variable
+    crit: notable
+    attack: none
+    if:
+      type: symbol
+      kind: call
+      exact: fetch
+      arg: {index: 0, kind: identifier, name: url}
+
+  - id: node-profile-serialize-payload
+    desc: Serializes a payload variable
+    crit: notable
+    attack: none
+    if:
+      type: symbol
+      kind: call
+      regex: '^(JSON\.stringify|URLSearchParams)$'
+      arg: {index: 0, kind: identifier, name: payload}
+
+  - id: node-host-user-json-https-post
+    desc: Posts host and user identity in JSON
+    crit: suspicious
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule node_host_user_json_https_post {
+          strings:
+            $host = /(?:hostname|host)\s*:\s*[^,]{0,120}hostname\s*\(\s*\)/
+            $user = /(?:username|whoami|user)\s*:\s*[^,]{0,120}(?:process\.env\.(?:USER|USERNAME)|os\.userInfo\s*\(\s*\)\.username)/
+            $http = /require\s*\(\s*['"](?:node:)?https?['"]\s*\)/
+            $url = /https?:\/\/[^"'\s]{1,180}/
+            $json = /JSON\s*\.\s*stringify\s*\(/
+            $request = /[A-Za-z_$][\w$]*\s*\.\s*request\s*\(/
+            $post = /method\s*:\s*['"]POST['"]/
+            $write = /[A-Za-z_$][\w$]*\s*\.\s*write\s*\(\s*[A-Za-z_$][\w$]*\s*\)/
+            $end = /[A-Za-z_$][\w$]*\s*\.\s*end\s*\(\s*\)/
+          condition:
+            all of ($host, $user, $http, $url, $json, $request, $post, $write, $end) and filesize < 8192
+        }
+
+  - id: node-host-user-post-disables-tls-verification
+    desc: Posts host identity with TLS checks disabled
+    crit: hostile
+    conf: 0.99
+    if:
+      type: yara
+      source: |
+        rule node_host_user_post_disables_tls_verification {
+          strings:
+            $host = /(?:hostname|host)\s*:\s*[^,]{0,120}hostname\s*\(\s*\)/
+            $user = /(?:username|whoami|user)\s*:\s*[^,]{0,120}(?:process\.env\.(?:USER|USERNAME)|os\.userInfo\s*\(\s*\)\.username)/
+            $callback = /https?:\/\/\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}/
+            $json = /JSON\s*\.\s*stringify\s*\(/
+            $request = /[A-Za-z_$][\w$]*\s*\.\s*request\s*\(/
+            $post = /method\s*:\s*['"]POST['"]/
+            $write = /[A-Za-z_$][\w$]*\s*\.\s*write\s*\(\s*[A-Za-z_$][\w$]*\s*\)/
+            $end = /[A-Za-z_$][\w$]*\s*\.\s*end\s*\(\s*\)/
+            $tls = /rejectUnauthorized\s*:\s*false/
+          condition:
+            all of them and filesize < 8192
+        }
+
+  # Identity commands count only in command position: a quote, parenthesis,
+  # or shell separator immediately before the command and a command-ending
+  # character after it. URL members (`o.hostname`), object keys
+  # (`{ hostname, port }` destructuring), and `git ls-files` then no longer
+  # read as shell identity collection, while `exec('whoami')`,
+  # `execFile('ls', ...)`, and `"a=$(hostname;pwd;whoami;)"` still do.
+  # A single exec call whose literal command is an identity tool
+  # (`execSync('uname -a')`, `exec("ipconfig")`) also counts on its own.
+  - id: node-shell-host-profile-post-attempt
+    desc: Attempts to post shell-collected host identity
+    crit: notable
+    conf: 0.96
+    if:
+      type: yara
+      source: |
+        rule node_shell_host_profile_post_attempt {
+          strings:
+            $shell_id = /(?:execSync|execFileSync|exec|execFile)\s*\(\s*['"`](?:whoami|hostname|uname|id|ipconfig|ifconfig|systeminfo)\b/
+            $child = /child_process|execSync\s*\(/
+            $who = /(["'`(&;|]|[&;|]\s)whoami[,&;|)\s`]/
+            $host = /(["'`(&;|]|[&;|]\s)hostname[,&;|)\s`]/
+            $cwd = /(["'`(&;|]|[&;|]\s)pwd[,&;|)\s`]/
+            $files = /(["'`(&;|]|[&;|]\s)ls[,&;|)\s`]/
+            // A bare /etc/hosts path is a read-allowlist entry, not collection;
+            // only a shell command that reads it counts as identity collection.
+            $shell_hosts = /(?:cat|head|tail|less|more)\s+\/etc\/hosts\b/
+            $send = /(?:https?|axios|got)\.(?:post|request)\s*\(|method\s*:\s*["'`]POST["'`]/i
+            $body = /(?:JSON\.stringify\s*\(|content\s*:|payload\s*:)/
+          condition:
+            ($shell_id or $shell_hosts or ($child and 2 of ($who, $host, $cwd, $files))) and
+            $send and $body and filesize < 50000
+        }
+
+composite_rules:
+  - id: node-profile-public-ip-service
+    desc: References a public IP discovery service
+    crit: notable
+    attack: none
+    any:
+      - id: micro-behaviors/communications/http/ip-discovery::ipify-api
+      - id: micro-behaviors/communications/http/ip-discovery::ipinfo-io
+      - id: micro-behaviors/communications/http/ip-discovery::icanhazip
+
+  - id: node-profile-local-queries
+    desc: Queries multiple local host identity fields
+    crit: notable
+    attack: none
+    near_bytes: 4096
+    needs: 2
+    any:
+      - id: micro-behaviors/os/sysinfo/hostname/query::node-os-alias-hostname-call
+      - id: micro-behaviors/process/identity/query/principal::node-os-alias-userinfo-call
+      - id: node-profile-network-query
+      - id: micro-behaviors/fs/directory/cwd::process-cwd-call
+
+  # Independent bundled libraries must not join into a supposed upload.
+  # Parsed calls exclude documentation and regex samples from collection.
+  - id: node-public-ip-host-profile-fetch-to-ip
+    desc: Host queries near numeric-IP payload request
+    crit: suspicious
+    conf: 0.95
+    near_bytes: 8192
+    all:
+      - id: node-profile-public-ip-service
+      - id: node-profile-local-queries
+      - id: node-profile-numeric-callback
+      - id: node-profile-fetch-url
+      - id: node-profile-serialize-payload

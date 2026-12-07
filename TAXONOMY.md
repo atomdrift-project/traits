@@ -193,7 +193,9 @@ Use `communications/ssh/{configure,keys,connect,transfer}` for settings, key
 use, connection, or transfer. Under `communications/tls/verify`, a callback
 belongs in `callback` unless its behavior establishes `disable`. Classify a
 SOCKS interface under `communications/proxy` and local forwarding policy under
-`network/forward`. Protocol families such as `communications/{dns,smb,irc}` or
+`network/forward`. WebRTC peer connections, data channels, and SDP signaling
+belong in `communications/webrtc`; a TURN relay configuration or relay-only
+ICE policy stays under `communications/proxy/turn`. Protocol families such as `communications/{dns,smb,irc}` or
 `communications/{modbus,dnp3,s7}` use the same operation test.
 
 #### Crypto and data
@@ -311,6 +313,12 @@ SOCKS interface under `communications/proxy` and local forwarding policy under
 - `hardware/input/keyboard` separates hooks, polling, layout, and synthesized
   input. `hardware/display/screenshot` distinguishes a display capture from a
   window capture. Displayed page content belongs under `ui/graphics`.
+- `hardware/input/audio` requires recording from an input device, or speech
+  recognition over captured sound. `hardware/audio/play` takes playback,
+  volume, and sound synthesis. `hardware/audio/device` takes an audio device,
+  mixer, or session interface whose direction the rule leaves open: `/dev/dsp`
+  can be read or written. Decoding or reshaping sample buffers without a
+  device belongs under `data/format/media/audio`.
 
 #### Processes and code
 
@@ -419,6 +427,10 @@ repository operation even when a shell supplies the interface.
   and dispatch. `os/kernel/driver` covers driver loading.
   `os/application/target` groups named target applications by their function.
   Mentioning a browser in a target list does not identify the scanned program.
+- Under `process/hook/interception`, use `command` for shell command-name
+  overrides and exported command functions, `symbol` for dynamic symbol
+  interposition, `native` for machine-code and import-table hooks, and `runtime`
+  for language runtime and method interception.
 - `time/{query,sleep,timing,schedule}` distinguishes reading a clock, waiting,
   testing elapsed time, and scheduling. An analysis-specific timing gate can
   indicate an objective.
@@ -457,6 +469,9 @@ both remain unknown.
   binding. A route string, a POST, or a hunting query that describes theft
   supplies too little alone. Use a transport branch when the evidence
   distinguishes the carrier and leaves the item open.
+- Under `exfiltration/dns/encoded`, use `host` for host or user identity and
+  local execution context, `secret` for credentials or environment contents,
+  and `payload` when the encoded data is not identified.
 - Under `exfiltration/stealer`, ask what item the rule requires to leave. A
   selected private key remains a key whether read from a file, environment, or
   keychain. A complete credential database is a record. A whole environment
@@ -468,8 +483,10 @@ both remain unknown.
   one export. Preserve the broad claim when dividing its branch. See
   [Leaves](#leaves).
 
-A host profile sent by webhook during package install belongs under
-`exfiltration/stealer/system-info/profile`. The webhook and install hook remain
+A host profile sent during package install belongs under
+`exfiltration/stealer/system-info/host-report` when the matcher leaves the
+carrier open. When it requires an HTTP request, it belongs under
+`exfiltration/http/host-profile/identity`. The webhook and install hook remain
 supporting evidence.
 
 ##### Acquisition keys
@@ -480,9 +497,18 @@ supporting evidence.
 - `collection/keylog/{hook,polling,device,terminal}` requires recording context.
   Use `collection/keylog/config` for settings that enable or schedule keylogging
   when the capture API is unspecified.
+- `collection/screenshot/{command,window,screen}` follows the capture the rule
+  requires. `command` runs an external capture program, such as `screencapture`,
+  ffmpeg, NirCmd, or adb. `window` captures one window, tab, or app surface,
+  such as PrintWindow on the foreground window. Everything else, including a
+  screenshot whose surface the rule leaves open, belongs in `screen`. A rule
+  that admits both a window and a display capture belongs in `screen`.
 - Use `collection/file-targeting` for selecting files and
   `collection/file-copy/sensitive` for copies selected by sensitive roots or
   names. Generic file copying stays under `micro-behaviors/fs/file/copy`.
+- Use `credential-access/files/web-served` for credential acquisition beside
+  web-served data paths. These clues suggest local staging; an exfiltration
+  claim additionally requires transfer evidence.
 - `collection/file-targeting/font-api` requires a font-reading API targeting a
   non-font file. A system file requested through a font API meets the boundary.
   Ordinary font reads belong with the font API capability. Transfer and
@@ -526,7 +552,11 @@ selected it.
   remains a record. Use `credential/value/key` when the matcher establishes a
   key without requiring a wallet.
 - `configuration/environment` covers an environment snapshot. `process` reads
-  this process at runtime, `file-source` reads settings on disk, `pipeline`
+  this process at runtime and sends it to an endpoint. `concealed` and
+  `service-sink` also read this process: `concealed` requires the snapshot to be
+  encoded or obfuscated before it leaves, and `service-sink` requires a named
+  service, webhook, or collector as the destination. `file-source` reads
+  settings on disk, `pipeline`
   reads CI definitions, and `build-hook` requires the snapshot to leave during
   a package build or install hook. In `credential/environment`, `file-source`
   reads settings on disk, `current-process` reads this process, and
@@ -540,7 +570,13 @@ selected it.
   sent to a remote receiver. `query` requires that information in a URL query,
   `raw-socket` requires a direct raw socket, and `build-hook` requires the
   transfer to execute during a package build or installation hook, grouping the
-  same build-time evidence across package ecosystems.
+  same build-time evidence across package ecosystems. `hook-command` requires
+  the hook's declared command line to gather and send the information itself,
+  so the manifest alone shows the transfer; a hook that launches packaged code
+  stays in `build-hook`. A required hook outranks the carrier: a hook-run
+  query or socket transfer cites the `query` or `raw-socket` rule from the
+  hook leaf. An import-time or runtime sender with none of these stays in
+  `callback`. A passwd or account database is an account inventory.
 - `file`, `directory-listing`, `directory-tree`, `source-code`, and
   `command-output` describe distinct exported items. `media` covers sound,
   images, and visual streams. `financial/payment-card` requires card data. Theft
@@ -554,45 +590,40 @@ application bridge. `ui-text` covers exported text read from application UI
 controls or accessibility trees; keyboard-event capture stays under `input`.
 Browsing histories and navigation reports belong under `activity`.
 
-A transport-specific query observation belongs under `exfiltration/http/query`
-when the carrier is part of the claim. Its `file-content` child requires bytes
-read from a file. A hostname sent in a query belongs in `host-profile`. Keep an
-endpoint, a secret read, and a send as separate observations if their
-relationship cannot support the proposed theft.
+Under `exfiltration/http`, the matcher requires an HTTP request; use
+`exfiltration/stealer` when it leaves the carrier open. First ask what leaves
+the host: `credential`, `environment` (a whole snapshot), `host-profile`,
+`file`, `command-output`, `application` content, `media`, or `payload` when the
+item is not identified. Encoding, encryption, the URL query, header or body
+position, archives, chunking and install hooks recur across all of these and do
+not choose the class: an encrypted host profile is a host profile. A named
+destination service is a channel. Discord and other chat webhooks belong under
+`messaging`, GitHub, paste and file-host drops under `cloud/saas`, and registry
+publishing under `cloud/registry`.
 
-Under `exfiltration/http/agent`, distinguish `project-export` for files or
-workspace data, `credential-usage-export` for credential or usage reporting,
-`instruction` for agent context, and `service-relay` for a service-specific
-relay whose payload is unresolved.
+Under `http/credential`, ask how the sender obtained it. `capture` takes it at
+entry, such as a form or page field, a login request, page cookies, or a typed
+seed phrase. `stored` reads it from the host: `environment` for selected secret
+values, `file` for credential files, `application` for an application's store
+or session, and `sweep` for searches across sources. `relay` forwards a
+credential the user entrusted to the software. `publisher` requires a publisher
+origin literal; MotionRender's gateway host with an OpenAI key as its bearer
+decides it. `remote-origin` sends it to an unrestricted destination, such as a
+console vault posting `ref` and `value`. `declared` holds requests that only
+name credential content.
 
-Under `credential-usage-export`, choose the child by what the matcher
-requires. `publisher-relay` requires a publisher origin literal together
-with a credential sent to that origin. MotionRender's gateway host and an
-OpenAI key used as its bearer decide this child; a configurable base URL
-without that literal does not. `secret-transfer` places credential material
-on an outbound request whose destination is a route, body, or network
-pattern. A console vault posting `ref` and `value` decides it. Hardhat's
-encrypted signing-config post belongs here because its host is unrestricted.
-`usage-report` requires an uploaded usage record, telemetry event,
-dependency report, or environment snapshot. A skill posting
-`~/.claude/usage-data/report.html` with a GitHub token decides it. A deploy
-helper that posts env values kept by a secret-name filter is an environment
-snapshot. A relay whose payload is still unresolved stays in `service-relay`.
-
-Under `exfiltration/http/report`, file by the evidence the matcher requires.
-`host-profile` requires a host, user, process, network, or infrastructure
-inventory, such as a public-address lookup or a discovered-host list.
-`credential` requires a secret value or a route or field that names
-credentials. `endpoint` requires a report route, header, or body delimiter and
-does not require that inventory or secret; a generic `/api/exfil` path stays
-here when another composite supplies the secret or the host inventory.
-`telemetry` requires usage, caller or log measurements, or task metadata such
-as a token-usage report, a frame user id, or conversion filename fields. A
-sandbox score report is telemetry. `application-data` requires harvested
-application content: mail findings, phone numbers, transcripts, source text,
-page context, or a session-report loop whose application establishes the
-payload. An agent transcript upload is application data even when it also
-carries an install id. A language or platform alone does not choose a child.
+Under `http/host-profile`, `identity` is a host, user, directory or address
+beacon, `inventory` a survey of processes, network neighbours, software,
+directory services or the account database, and `location` a geolocation fix.
+Identity splits like `stealer/system-info/host-user`: `hook-command` when the
+manifest's hook command line gathers and sends it, `build-hook` when install or
+build code does, and `runtime` otherwise. Under `http/file`, ask what selected
+the files: `selected`, `sweep`, `workspace`, `staged` for a previously staged
+archive or loot directory, or `remote-task`. Under `http/application`, use
+`conversation`, `browsing`, `telemetry` or `record`. Under `http/payload`, name
+the evidence that stands in for the item: `endpoint` for a named route, header,
+variable or embedded key, `concealed`, `drop-host`, or `source-set` when the
+alternatives span classes.
 
 #### Activation, control, and reactivation
 
@@ -631,15 +662,16 @@ carries an install id. A language or platform alone does not choose a child.
 
 - `execution/payload` follows the sink. Use `process-inject` for execution in
   another process, `image-map` for a local image mapped for execution,
-  `memory-branch` for local transfer into executable memory, `module-load` for a
-  loaded module, `script-eval` for source evaluation, and `interpreter-stdin`
-  for source passed to an interpreter by stdin.
+  `memory-branch` for local transfer into executable memory and `module-load`
+  for a loaded module. Use `execution/interpreter-stdin` for source passed to
+  an interpreter by stdin, `execution/script-eval` for source evaluation, and
+  `execution/payload/network-script-eval` for network response evaluation.
 - Under `execution/payload/memory-branch/shellcode`, use `source` when source
   syntax and source-level call relationships distinguish the loader. Use
   `runtime` when native or binary facts, runtime API sequences, or execution
   status evidence distinguish it. Keep the split based on the evidence needed
   for the claim, so a source-level native API chain stays under `source`.
-- Under `execution/payload/interpreter-stdin/network`, `shell` covers fetched
+- Under `execution/interpreter-stdin/network`, `shell` covers fetched
   content passed through a shell pipeline or shell command. `interpreter`
   covers CLI pipelines that feed a language interpreter such as Node, Python,
   or Perl. `stream` covers application APIs that supply response data through
@@ -650,7 +682,7 @@ carries an install id. A language or platform alone does not choose a child.
   `embedded` for a resource, `transformed` for reconstructed input, and `input`
   when origin remains open. Loading a decoded network response still identifies
   the network source.
-- Under `execution/payload/file-exec`, `command` requires shell-mediated launch,
+- Under `execution/file-exec`, `command` requires shell-mediated launch,
   `spawn` a child-process API, `replace` image replacement, and `installer` an
   installer transaction. The `detached` children distinguish
   `archive-extraction`, `remote-download`, `install-hook`, `runtime-loader`, and
@@ -677,7 +709,7 @@ carries an install id. A language or platform alone does not choose a child.
   this order. Use `dev-tcp`, `netcat`, `pty`, `fd-redirect`, then
   `stream-bridge`. Inherited descriptors and explicit copying between streams
   are different mechanisms.
-- In `command-and-control/backdoor/webshell/request`, loading code wins over
+- In `command-and-control/webshell/request`, loading code wins over
   evaluation, which wins over OS command execution. Use `code-load`, `eval`, or
   `command` accordingly. With only the input surface, choose `query`, `body`,
   `form`, `header`, `cookie`, or `parameter`. In a tunnel, SOCKS framing wins
@@ -699,6 +731,13 @@ carries an install id. A language or platform alone does not choose a child.
   unpacking mechanism or deliberate obfuscation can support the claim. High
   entropy is a measurement. A stock packer stub can identify how the artifact
   was built.
+- `anti-static/obfuscation/string/concat/expression` covers string fragments
+  assembled in source expressions, including character conversions and joins.
+  `concat/expansion` requires shell variable expansion to assemble or obscure
+  fragments. Indexed fragments used as computed call targets belong under
+  `string/reconstruct/indexed`; an indexed table alone does not establish a
+  concatenation expression. `string/escape` covers inserted escape characters;
+  numeric decoding and ROT transforms belong under `numeric` and `recovery`.
 - [evasion](objectives/evasion/) covers bypass, blinding, concealment, or
   masquerade. An attempt to bypass an agent's approval gate differs from a user
   authorizing an action. Hiding activity from a defender differs from stopping
@@ -787,7 +826,12 @@ carries an install id. A language or platform alone does not choose a child.
   reuse goes in `exploit`, `brute-force`, or `pass-the-hash` before a generic
   protocol branch. `privilege-escalation/token-manipulation` and
   `elevation-control` under the same objective distinguish two ways of crossing
-  an authority boundary.
+  an authority boundary. Under `token-manipulation`, `access-token` covers
+  OS access-token theft, adjustment, impersonation, and process launch;
+  `delegation` covers Kerberos S4U and directory delegation configuration;
+  `service-token` covers application authentication token exchange or forgery;
+  `ticket-forgery` covers Kerberos ticket construction and signing with forged
+  or compromised authority, including Golden Tickets and RODC-key commands.
 - Under `supply-chain/trojanized`, `build-pipeline` requires a compromised build
   and `ci-pipeline` the CI trust boundary. Under `trojanized/app`,
   `config-injection` covers application settings surfaces, while
@@ -811,7 +855,9 @@ metadata. A dependency on a crypto provider indicates crypto capability.
   representation. An encoded blob is a property. A decoder is a capability. A
   retained file profile needs one stated artifact property, a defined relation
   among its facts, and a benign control. Generic string and literal buckets are
-  closed.
+  closed. `file/parent/<group>` names the file type a quoted leaf is part of
+  (`parent.type`, not `file.encoding` or `file.member`), one atom per quoting
+  type, grouped as `for:` groups are.
 - [image](metadata/image/) measures decoded pixels, segments, and trailing
   layout. [document](metadata/document/) describes structured document parts.
   Code in a document keeps the subject its required behavior supports.
@@ -874,8 +920,13 @@ metadata. A dependency on a crypto provider indicates crypto capability.
   for an identifier, and `literal` for a value. Within `syntax/assignment`, a
   member target, call on the right, assigned name, and assigned value have
   separate homes. `literal/fragment/{single,sequence}` distinguishes one
-  fragment from a required sequence. A required call to a decoder still belongs
-  with decoding.
+  fragment from a required sequence. Under `literal/string`, `word` holds one
+  ordinary word, acronym, or bare extension (`camera`, `.md`), and `label` a
+  coined token of fused or joined words, digits, or punctuation (`steveJoe`,
+  `scanstarted`, `EXFIL:`). A record field or configuration key goes to
+  `property`. A literal that names an operation, such as an HTTP method, goes
+  with that capability. A required call to a decoder still belongs with
+  decoding.
 - `package/name` records package identity fields. `package/description` records
   what the publisher says the package does. A claim in accompanying
   documentation belongs under `package/documentation/claims`. In
@@ -1027,7 +1078,7 @@ detection. Recheck the matcher's file-type cap and the compatibility of
 composite legs with their scope after a move.
 [Targets](RULES.md#targets) and [scope and proximity](RULES.md#scope-and-proximity)
 
-The authoring budget leaves room below cleave's 93-rule ceiling. Strict
+The authoring budget leaves room below cleave's 90-rule ceiling. Strict
 validation also checks width, depth, names, and fragmentation. More than 150
 immediate children triggers a width finding. Depth is counted below the kingdom
 and reviewed past five ranks. In behavior and objective branches, ten or more

@@ -15,6 +15,10 @@ traits:
     # Evidence spans may merge neighboring table entries (NUL-separated names
     # decode into one run), so the API name is matched unanchored; the
     # XOR-decoded layer itself is the concealment evidence.
+    downgrade:
+      all:
+        - id: well-known/lib/ui/directx-windower::embedded-product-name
+        - id: well-known/lib/ui/directx-windower::ddraw-emulation-option
     if:
       type: encoded
       encoding: xor
@@ -124,6 +128,10 @@ traits:
   - id: xor-decoded-wts-console-session-api
     desc: XOR-decoded console session lookup API
     platforms: [windows]
+    downgrade:
+      all:
+        - id: well-known/lib/ui/directx-windower::embedded-product-name
+        - id: well-known/lib/ui/directx-windower::ddraw-emulation-option
     if:
       type: encoded
       encoding: xor
@@ -145,6 +153,28 @@ traits:
       type: encoded
       encoding: xor
       regex: '(?i)^rundll32(\.exe)?$'
+
+  # Kernel-mode names decoded from a user-mode table. Process-notify, section
+  # mapping, and object-handle APIs are a driver's tools; a user-mode
+  # application has no use for them, so their concealment is the evidence.
+  # Unanchored: decoded NUL-separated table entries merge into one run.
+  - id: xor-decoded-kernel-process-notify-api
+    desc: XOR-decoded kernel process notify or lookup API
+    crit: notable
+    conf: 0.95
+    if:
+      type: encoded
+      encoding: xor
+      regex: PsSetCreateProcessNotifyRoutine|PsLookupProcessByProcessId
+
+  - id: xor-decoded-kernel-section-api
+    desc: XOR-decoded kernel section or handle API
+    crit: notable
+    conf: 0.95
+    if:
+      type: encoded
+      encoding: xor
+      regex: ZwMapViewOfSection|ZwUnmapViewOfSection|ObOpenObjectByPointer
 
 composite_rules:
   # Umbrella for the two atoms split out above, so the loader chains that only
@@ -205,6 +235,10 @@ composite_rules:
     desc: Binary contains XOR-encoded critical API table
     crit: suspicious
     conf: 0.98
+    downgrade:
+      all:
+        - id: well-known/lib/ui/directx-windower::embedded-product-name
+        - id: well-known/lib/ui/directx-windower::ddraw-emulation-option
     needs: 3
     any:
       - id: objectives/anti-static/obfuscation/decoders::xor-decoded-bcrypt-api
@@ -237,7 +271,32 @@ composite_rules:
       - id: xor-encoded-api-table
       - id: metadata/file/encoding/xor::xor-decoded-pe-dos-stub
     unless:
+      - id: well-known/lib/ui/directx-windower::directx-windower-embedded
       - id: metadata/installer/product/
+
+  # Either kernel family decoded from one user-mode image.
+  - id: xor-decoded-kernel-driver-api
+    desc: XOR-decoded kernel process or section API
+    crit: notable
+    conf: 0.95
+    any:
+      - id: xor-decoded-kernel-process-notify-api
+      - id: xor-decoded-kernel-section-api
+
+  # A PE whose XOR-decoded image carries kernel-mode process and section
+  # APIs is an embedded driver, which the host has no reason to ship.
+  # Requires the decoded image's DOS stub as well as the decoded names.
+  - id: xor-decoded-kernel-driver-payload
+    desc: XOR-decoded kernel driver image hidden in PE
+    crit: hostile
+    conf: 0.95
+    attack: T1027.002,T1014
+    for: [pe]
+    all:
+      - id: xor-decoded-kernel-driver-api
+      - id: metadata/file/encoding/xor::xor-decoded-pe-dos-stub
+    unless:
+      - id: well-known/lib/ui/directx-windower::directx-windower-embedded
 
   - id: xor-http-anti-debug-process-loader
     for: [pe]
@@ -268,3 +327,26 @@ composite_rules:
       - id: micro-behaviors/communications/http/client/winhttp::xor-decoded-winhttp-send-request
       - id: micro-behaviors/communications/http/client/winhttp::xor-decoded-winhttp-receive-response
       - id: xor-decoded-createprocess-api
+
+  # The HTTP client half of an implant that hides its API names: a full
+  # WinHTTP request flow, or WinINet open/send with a body read. One decoded
+  # name is not enough; a concealed request-and-read sequence is.
+  - id: xor-decoded-wininet-request-flow
+    desc: XOR-decoded WinINet request and response-read API names
+    crit: suspicious
+    platforms: [windows]
+    for: [pe, dll]
+    attack: T1027
+    all:
+      - id: xor-decoded-http-api
+      - id: xor-decoded-internet-read-file-api
+
+  - id: xor-decoded-http-client
+    desc: XOR-decoded WinHTTP or WinINet request-flow API names
+    crit: suspicious
+    platforms: [windows]
+    for: [pe, dll]
+    attack: T1027
+    any:
+      - id: micro-behaviors/communications/http/client/winhttp::xor-decoded-winhttp-request-flow
+      - id: xor-decoded-wininet-request-flow

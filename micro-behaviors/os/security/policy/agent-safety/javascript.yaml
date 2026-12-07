@@ -1,0 +1,94 @@
+# Defensive agent runtimes keep sensitive developer paths in explicit deny
+# policies. Path names alone are still surfaced by their canonical traits; this
+# context only prevents a deny implementation from being called credential
+# collection.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  crit: notable
+  conf: 0.96
+
+traits:
+  - id: create-sensitive-path-policy-function
+    desc: Defines sensitive-path enforcement policy
+    if:
+      type: function
+      exact: createSensitivePathPolicy
+
+  - id: safety-denial-decision
+    desc: Returns a safety-motivated denial decision
+    if:
+      type: text
+      regex: 'action:\s*["'']deny["''][\s\S]{0,240}decisionReason:\s*["'']safety["'']'
+
+  # A path validator keeps its refused file names and extensions in constant
+  # arrays named for the refusal and reports a failed check as a result object.
+  # Both names and extensions are listed, so the arrays are the policy itself.
+  - id: js-blocked-name-constant-arrays
+    desc: Declares blocked file-name array
+    if:
+      type: text
+      regex: '(?i)\w*BLOCKED_[nf][a-z]{4}\b\s*(:[^=]{1,40})?=\s*\['
+
+  - id: js-blocked-extension-constant-arrays
+    desc: Declares blocked file-extension array
+    if:
+      type: text
+      regex: '(?i)\w*BLOCKED_EXTENSIONS\s*(:[^=]{1,40})?=\s*\['
+
+  - id: js-invalid-path-result-objects
+    desc: Returns repeated invalid-path result objects
+    count_min: 3
+    if:
+      type: text
+      regex: 'isValid\s*:\s*false'
+
+  # A shell-command risk classifier, as agent extensions ship to vet commands
+  # the model proposes. It tables the commands that print a file, so it can
+  # flag `cat ~/.aws/credentials`. A collector reads files itself and never
+  # lists pagers.
+  - id: js-pager-reader-command-table
+    desc: Tables file-printing pager commands
+    if:
+      type: text
+      regex: '["'']tail["''],\s*["'']less["''],\s*["'']more["'']'
+
+  # The same classifier matches reverse shells with a regex literal over both
+  # socket devices. A reverse shell spells one device path; only a detector
+  # escapes the slashes around a (tcp|udp) alternation.
+  - id: js-dev-socket-detection-regex
+    desc: Regex literal detecting /dev/tcp or /dev/udp
+    if:
+      type: text
+      substr: '\/dev\/(tcp|udp)\/'
+
+composite_rules:
+  - id: sensitive-path-deny-policy-context
+    desc: Defensive sensitive-path denial policy context
+    crit: exception
+    conf: 0.99
+    all:
+      - id: create-sensitive-path-policy-function
+      - id: safety-denial-decision
+
+  # The enforcement half of the arrays above: a validator that refuses blocked
+  # names is a guard, so quoting `.npmrc` or `.git` in its list is not a sweep.
+  - id: js-path-validator-blocklist-context
+    desc: JavaScript path validator refusing blocked file names
+    crit: exception
+    conf: 0.95
+    all:
+      - id: js-blocked-name-constant-arrays
+      - id: js-blocked-extension-constant-arrays
+      - id: js-invalid-path-result-objects
+
+  # Its sensitive-path table (~/.ssh, ~/.aws/credentials, .npmrc) sits beside
+  # these tables; quoting the paths to refuse them is not a credential sweep.
+  - id: js-shell-command-risk-classifier-context
+    desc: Shell-command risk classifier with sensitive-path tables
+    crit: exception
+    conf: 0.95
+    near_bytes: 4096
+    all:
+      - id: js-pager-reader-command-table
+      - id: js-dev-socket-detection-regex

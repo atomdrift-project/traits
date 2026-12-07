@@ -1,0 +1,297 @@
+# Encrypted 16-bit DOS .COM appending infectors decoded directly from the
+# virus stub's runtime key or stack-pointer coordinate, plus unencrypted
+# equivalents so both encrypted specimens and decrypted bodies are covered.
+defaults:
+  platforms: [windows, unix]
+  for: [dos_com, data]
+  attack: T1080
+  size_max: 65536
+
+traits:
+  # Instant Virus Production kit (IVP) appenders and look-alikes:
+  # CALL/POP/SUB BP finds the image, then immediately CALLs a tail routine
+  # (`LEA BX,[BP+start]; MOV CX,len; MOV DH,CS:[BP+key]; MOV AH,CS:[BX];
+  # XOR AH,DH; MOV CS:[BX],AH; INC BX; LOOP; RET`) that decrypts the body
+  # in place with a one-byte key stored inside the virus. The key changes on
+  # every infection (taken from INT 21h/2Ch seconds), so the body is matched
+  # after decrypting it with the stub's own key: a COM wildcard, FindFirst
+  # (AH=4Eh) and file write (AH=40h) prove it hunts and writes COM files.
+
+  - id: dos-bp-keyed-xor-com-appender
+    desc: Self-XOR virus body seeks and writes COMs
+    crit: hostile
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule dos_bp_keyed_xor_com_appender {
+          meta:
+            filetypes = "dos_com,data"
+          strings:
+            $base = { E8 00 00 5D 81 ED ?? ?? E8 ?? ?? }
+            $dec = { 8D (9E|B6|BE) ?? ?? B9 ?? ?? 2E 8A (B6|96|86|9E|BE|AE|A6) ?? ?? 2E 8A ?? 32 ?? 2E 88 ?? 4? E2 F5 C3 }
+          condition:
+            for any b in (1..#base) : (
+              for any d in (1..#dec) : (
+                ((@base[b] + 11 + uint16(@base[b] + 9)) & 0xFFFF) == @dec[d] and
+                @base[b] + 3 >= uint16(@base[b] + 6) and
+                for any k in (uint8(@base[b] + 3 - uint16(@base[b] + 6) + uint16(@dec[d] + 10))) : (
+                  for any s in (@base[b] + 3 - uint16(@base[b] + 6) + uint16(@dec[d] + 2)) : (
+                    s + uint16(@dec[d] + 5) <= filesize and
+                    for any j in (0 .. uint16(@dec[d] + 5) - 4) : (
+                      (uint32(s + j) ^ (k * 0x01010101)) & 0xDFDFFFFF == 0x4F432E2A
+                    ) and
+                    for any j in (0 .. uint16(@dec[d] + 5) - 2) : (
+                      (uint16(s + j) ^ (k * 0x0101)) == 0x4EB4
+                    ) and
+                    for any j in (0 .. uint16(@dec[d] + 5) - 2) : (
+                      (uint16(s + j) ^ (k * 0x0101)) == 0x40B4
+                    )
+                  )
+                )
+              )
+            )
+        }
+
+  # Wordvir.1391 and variants:
+  # The stub decodes the body in place with one constant key (`MOV BX, start;
+  # XOR [BX], key; INC BX; CMP BX, end; JB`). The region runs from COM address
+  # `start` to `end`, which are file offsets `start-0x100` and `end-0x100`.
+  # With the key applied, the body opens the target R/W (`AX=3D02h`), writes
+  # its bytes (`AH=40h`), and seeks to EOF (`AX=4202h`) before rewriting the
+  # entry. The body is matched only after decoding, so the stub alone is not
+  # the claim.
+
+  - id: dos-fixed-key-xor-com-appender
+    desc: Constant-key XOR COM body decodes to appender
+    crit: hostile
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule dos_fixed_key_xor_com_appender {
+          meta:
+            filetypes = "dos_com,data"
+          strings:
+            $stub = { BB ?? ?? 80 37 ?? 43 81 FB ?? ?? 72 }
+          condition:
+            for any i in (1..#stub) : (
+              @stub[i] + 12 <= filesize and
+              uint16(@stub[i] + 1) > 0x100 and
+              uint16(@stub[i] + 9) > uint16(@stub[i] + 1) and
+              uint16(@stub[i] + 9) - 0x100 <= filesize and
+              for any j in (uint16(@stub[i] + 1) - 0x100 .. uint16(@stub[i] + 9) - 0x103) : (
+                (uint8(j) ^ uint8(@stub[i] + 5)) == 0xB8 and
+                (uint8(j + 1) ^ uint8(@stub[i] + 5)) == 0x02 and
+                (uint8(j + 2) ^ uint8(@stub[i] + 5)) == 0x3D
+              ) and
+              for any j in (uint16(@stub[i] + 1) - 0x100 .. uint16(@stub[i] + 9) - 0x103) : (
+                (uint8(j) ^ uint8(@stub[i] + 5)) == 0xB4 and
+                (uint8(j + 1) ^ uint8(@stub[i] + 5)) == 0x40
+              ) and
+              for any j in (uint16(@stub[i] + 1) - 0x100 .. uint16(@stub[i] + 9) - 0x103) : (
+                (uint8(j) ^ uint8(@stub[i] + 5)) == 0xB8 and
+                (uint8(j + 1) ^ uint8(@stub[i] + 5)) == 0x02 and
+                (uint8(j + 2) ^ uint8(@stub[i] + 5)) == 0x42
+              )
+            )
+        }
+
+  - id: vienna-sub415-body-environment-findfirst
+    desc: SUB-hidden body reads PATH and searches
+    crit: notable
+    conf: 0.97
+    if:
+      type: yara
+      source: |
+        rule dos_vienna_sub415_env_find {
+          strings:
+            $stub = { B9 ?? ( 04 | 05 ) BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              uint16(@stub[i] + 1) == 0x415 and
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x75) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x8E) and
+              (((uint8(@stub[i] + 0x76) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x06) and
+              (((uint8(@stub[i] + 0x77) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x2C) and
+              (((uint8(@stub[i] + 0xEB) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xB4) and
+              (((uint8(@stub[i] + 0xEC) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x4E)
+            )
+        }
+
+  - id: vienna-sub415-body-attribute-open
+    desc: SUB-hidden body reads attributes, opens
+    crit: notable
+    conf: 0.97
+    if:
+      type: yara
+      source: |
+        rule dos_vienna_sub415_attr_open {
+          strings:
+            $stub = { B9 ?? ( 04 | 05 ) BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              uint16(@stub[i] + 1) == 0x415 and
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x150) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xB8) and
+              (((uint8(@stub[i] + 0x151) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00) and
+              (((uint8(@stub[i] + 0x152) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x43) and
+              (((uint8(@stub[i] + 0x168) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xB8) and
+              (((uint8(@stub[i] + 0x169) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x02) and
+              (((uint8(@stub[i] + 0x16A) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x3D)
+            )
+        }
+
+  - id: vienna-sub415-body-reencrypt-seek
+    desc: SUB-hidden body re-encrypts and seeks
+    crit: notable
+    conf: 0.97
+    if:
+      type: yara
+      source: |
+        rule dos_vienna_sub415_cipher_seek {
+          strings:
+            $stub = { B9 ?? ( 04 | 05 ) BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              uint16(@stub[i] + 1) == 0x415 and
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x1FF) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x8A) and
+              (((uint8(@stub[i] + 0x201) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x02) and
+              (((uint8(@stub[i] + 0x202) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xC4) and
+              (((uint8(@stub[i] + 0x218) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xB8) and
+              (((uint8(@stub[i] + 0x219) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00) and
+              (((uint8(@stub[i] + 0x21A) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x42)
+            )
+        }
+
+  - id: vienna-sub-body-environment-attribute
+    desc: SUB-hidden body reads PATH, attributes
+    crit: notable
+    conf: 0.97
+    if:
+      type: yara
+      source: |
+        rule dos_vienna_sub_env_attr {
+          strings:
+            $stub = { B9 ?? ( 04 | 05 ) BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x9E) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x8E) and
+              (((uint8(@stub[i] + 0x9F) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x06) and
+              (((uint8(@stub[i] + 0xA0) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x2C) and
+              (((uint8(@stub[i] + 0x179) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xB8) and
+              (((uint8(@stub[i] + 0x17A) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00) and
+              (((uint8(@stub[i] + 0x17B) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x43)
+            )
+        }
+
+  - id: vienna-sub-body-open-reencrypt
+    desc: SUB-hidden body opens and re-encrypts
+    crit: notable
+    conf: 0.97
+    if:
+      type: yara
+      source: |
+        rule dos_vienna_sub_open_cipher {
+          strings:
+            $stub = { B9 ?? ( 04 | 05 ) BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x191) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xB8) and
+              (((uint8(@stub[i] + 0x192) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x02) and
+              (((uint8(@stub[i] + 0x193) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x3D) and
+              (((uint8(@stub[i] + 0x228) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x8A) and
+              (((uint8(@stub[i] + 0x22A) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x02) and
+              (((uint8(@stub[i] + 0x22B) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xC4)
+            )
+        }
+
+  - id: vienna-sub-body-end-relative-seek
+    desc: SUB-hidden body seeks the host file
+    crit: notable
+    conf: 0.97
+    if:
+      type: yara
+      source: |
+        rule dos_vienna_sub_seek {
+          strings:
+            $stub = { B9 ?? ( 04 | 05 ) BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x241) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xB8) and
+              (((uint8(@stub[i] + 0x242) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00) and
+              (((uint8(@stub[i] + 0x243) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x42)
+            )
+        }
+
+  # Vienna.DearUser.1407 and variants:
+  # Searches the PSP environment block (`MOV ES, CS:[002Ch]`) for `PATH=`,
+  # strips Read-Only attributes (`AX=4300h/4301h`), opens `.COM` targets R/W
+  # (`AX=3D02h`), re-encrypts the body by byte-addition (`ADD AL, AH`), appends
+  # to EOF (`AH=40h`), seeks to BOF (`AX=4200h`), and writes the 3-byte `E9`
+  # entry jump.
+
+  - id: dos-vienna-additive-encrypted-path-appender
+    desc: Searches PATH and appends additive-encrypted COM
+    crit: hostile
+    conf: 0.99
+    if:
+      type: hex
+      pattern: B8 00 43 CD 21 B8 01 43 89 4C 08 83 E1 FE [8-20] B8 02 3D [120-165] B9 49 05 8A 05 02 C4 88 05 47 E2 F7
+
+composite_rules:
+  # RedBlood.1053 and variants:
+  # Seeks target .COM EOF (`MOV AX, 4202h; SUB CX, CX; CWD; INT 21h`), computes
+  # `E9 <disp16> 00` entry jump (`SUB AX, 3; MOV byte [BP+...], 0E9h`), samples
+  # a random initial key from PIT timer channel 0 (`IN AL, 40h`), copies the
+  # virus (`REP MOVSB`), and re-encrypts the body with an incrementing-AL byte
+  # XOR loop (`XOR [SI], AL; INC SI; INC AL; LOOP`).
+  - id: dos-pit-keyed-incrementing-xor-appender
+    desc: Builds PIT-keyed XOR COM infection payload
+    crit: hostile
+    conf: 0.99
+    all:
+      - id: micro-behaviors/data/encoding/xor/evolving-operand::dos-incrementing-byte-xor-si-loop
+    any:
+      - id: micro-behaviors/fs/write/file/binary::dos-pit-keyed-xor-appender-plain-code
+      - id: micro-behaviors/fs/write/file/binary::dos-incrementing-xor-pit-keyed-appender-body
+
+  # Duwende.724 and variants:
+  # The 734-byte variant uses a reordered SP-XOR decryptor.
+  # Reads the target .COM entry (`MOV AH, 3Fh`), checks whether the first byte
+  # is already `E9h` (`CMP AL, 0E9h`) so it can follow the first near jump and
+  # patch a second chained `E9` jump at the target's jump destination, and
+  # re-encrypts the virus in top-of-memory using a sliding word-XOR loop
+  # (`LODSW; XOR AX, BX; STOSW; INC BX; INC BX`) before appending.
+  - id: dos-chained-entry-jump-sp-xor-appender
+    desc: Chains COM jump and appends SP-XOR virus
+    crit: hostile
+    conf: 0.99
+    all:
+      - id: micro-behaviors/data/encoding/xor/evolving-operand::dos-sliding-word-xor-engine
+    any:
+      - id: micro-behaviors/fs/write/file/binary::dos-chained-jump-sp-xor-appender-plain-code
+      - id: micro-behaviors/fs/write/file/binary::dos-reordered-sp-xor-chained-appender-code
+      - id: micro-behaviors/fs/write/file/binary::dos-backward-sp-xor-chained-appender-code
+
+  - id: dos-vienna-sub415-hidden-path-appender
+    desc: Hidden 0x415-byte Vienna appender body
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: vienna-sub415-body-environment-findfirst
+      - id: vienna-sub415-body-attribute-open
+      - id: vienna-sub415-body-reencrypt-seek
+
+  - id: dos-vienna-sub-hidden-path-appender
+    desc: Hidden relocated Vienna appender body
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: vienna-sub-body-environment-attribute
+      - id: vienna-sub-body-open-reencrypt
+      - id: vienna-sub-body-end-relative-seek

@@ -30,7 +30,7 @@ def main():
     benign = {'inert-config.lua', 'vm-guest-config.lua', 'language-spec.lua'}
     require, forbid = {}, {}
     ransom = 'objectives/impact/ransom/encrypt/bulk-encryption::lua-ransom-file-rewrite'
-    archive = 'objectives/exfiltration/http/archive::lua-system-config-archive-upload'
+    archive = 'objectives/exfiltration/http/file/staged::lua-system-config-archive-upload'
     audit = 'objectives/evasion/security-bypass/disable-service::lua-disables-auditing-and-tpm'
     log = 'objectives/evasion/indicator-removal/log-removal::lua-unix-log-truncate'
     cron = 'objectives/persistence/system/cron/schedule::lua-covert-scheduled-fetch-shell'
@@ -38,7 +38,7 @@ def main():
     ssh = 'objectives/lateral-movement/brute-force/raw-ssh::lua-password-ssh-loop'
     key = 'objectives/lateral-movement/ssh/deploy-backdoor::lua-credential-loop-installs-ssh-key'
     upload = 'objectives/exfiltration/stealer/credential/raw-file::lua-secret-file-http-upload'
-    hidden = 'objectives/execution/payload/file-exec/command/hidden-window::lua-concealed-curl-batch-stage'
+    hidden = 'objectives/execution/file-exec/command/hidden-window::lua-concealed-curl-batch-stage'
     require.update({'ransom.lua': {ransom, archive}, 'solaris.lua': {audit, log, cron},
                     'dns-ssh.lua': {dns, ssh, key}, 'http-phish.lua': {upload}})
 

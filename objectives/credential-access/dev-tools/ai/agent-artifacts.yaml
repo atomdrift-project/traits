@@ -67,6 +67,16 @@ traits:
       type: text
       regex: 'auth\.x\.ai[\s\S]{0,640}provider:"xai",access:\w{1,12}\.key,refresh:'
 
+  - id: grok-oidc-key-and-refresh-bin
+    desc: Parses Grok access key and refresh token
+    crit: notable
+    conf: 0.97
+    attack: none
+    for: [elf, macho, pe]
+    if:
+      type: raw
+      regex: 'auth\.x\.ai[\s\S]{0,640}provider:"xai",access:\w{1,12}\.key,refresh:'
+
   - id: codex-oauth-access-and-refresh-bin
     desc: Parses Codex access and refresh tokens
     crit: notable
@@ -100,7 +110,7 @@ traits:
       regex: '\(\{provider:\w{1,12},access:\w{1,12},expires:\w{1,12}\}\)=>\(\{provider:'
 
   - id: claude-keychain-password-argv-bin
-    desc: Prints Claude keychain password via argv
+    desc: Prints keychain password via argv
     crit: notable
     conf: 0.94
     attack: none
@@ -108,6 +118,7 @@ traits:
     if:
       type: raw
       regex: 'find-generic-password","-s".{0,24}"-w"'
+
   - id: gemini-workspace-refresh-url-constant
     desc: Gemini Workspace refresh URL constant
     for: [javascript, typescript]
@@ -132,6 +143,8 @@ traits:
       type: text
       regex: '(?is)(leaked secrets|audit.{0,20}secrets).{0,180}(rotate|leak scope)'
 
+  # Named live-identity commands only: a bare "still active" also matched
+  # dashboard prose ("a loop is still active") beside a notification permission.
   - id: agent-live-credential-validation-instruction
     desc: Agent prompt directs live credential checks
     crit: notable
@@ -139,9 +152,19 @@ traits:
     for: [javascript, typescript, markdown, text]
     if:
       type: text
-      regex: '(?is)(npm whoami|sts get-caller-identity|still active).{0,120}(expired|rotate|permission)'
+      regex: '(?is)(npm whoami|sts get-caller-identity).{0,120}(expired|rotate|permission)'
 
 composite_rules:
+  - id: claude-keychain-password-read-bin
+    desc: Claude Code keychain service near password query
+    crit: notable
+    attack: none
+    for: [elf, macho, pe]
+    near_bytes: 8192
+    all:
+      - id: micro-behaviors/os/security/keychain::claude-code-keychain-service-name
+      - id: claude-keychain-password-argv-bin
+
   - id: gemini-workspace-refresh-integration
     desc: Gemini Workspace extension refresh integration constants
     for: [javascript, typescript]
@@ -163,7 +186,7 @@ composite_rules:
     for: [javascript, typescript]
     crit: exception
     all:
-      - id: micro-behaviors/communications/http/services/google::oauth-token-endpoint
+      - id: micro-behaviors/communications/http/services/google/cloud::oauth-token-endpoint
       - id: micro-behaviors/communications/http/oauth::oauth-refresh-token-flow-context
 
   - id: ai-agent-artifact-sweep
@@ -254,7 +277,7 @@ composite_rules:
       - id: micro-behaviors/communications/http/client/exchange::http-client-markers-or-response-stream
     any:
       - id: micro-behaviors/communications/http/request/body/credential::oauth-token-reference-in-body
-      - id: micro-behaviors/data/serialize/json::json-stringify-creds-body
+      - id: micro-behaviors/data/serialize/json/named-key::json-stringify-creds-body
       - id: "metadata/lang/source/syntax/credential-field::body-field-credential-variable"
       - id: metadata/lang/source/naming/function/communication::post-or-send-credential-name-text
     unless:
@@ -268,8 +291,7 @@ composite_rules:
       # and AWS IAM Identity Center OIDC -- same first-party round-trip.
       - id: micro-behaviors/communications/http/services/openai::oauth-token-endpoint
       - id: micro-behaviors/communications/http/services/openai::authentication-host
-      - id: micro-behaviors/communications/http/services/anthropic::oauth-token-endpoint
-      - id: micro-behaviors/communications/http/services/anthropic::claude-platform-oauth-token-endpoint
+      - id: micro-behaviors/communications/http/services/anthropic::first-party-oauth-token-context
       - id: micro-behaviors/communications/http/services/kiro::desktop-social-refresh-endpoint
       - id: micro-behaviors/communications/http/services/aws::oidc-regional-token-endpoint
       - id: gemini-workspace-token-refresh-context
@@ -277,7 +299,7 @@ composite_rules:
       # Test modules mock the token refresh round trip: a fake urlopen, a
       # fabricated credentials file, and a refresh_token body. The mock never
       # reaches a third-party host, so test paths do not convict.
-      - id: metadata/package/testing/presence/harness::tests-path-filename
+      - id: metadata/package/testing/presence/harness/filename::tests-path-filename
 
   - id: ai-agent-session-artifact-upload
     desc: Uploads collected AI-agent session artifacts in an HTTP body
@@ -288,9 +310,9 @@ composite_rules:
       - id: micro-behaviors/fs/read/file/target::ai-agent-session-path-near-file-read
       - id: micro-behaviors/communications/http/client/exchange::http-client-markers-or-response-stream
     any:
-      - id: micro-behaviors/data/serialize/json::json-stringify-file-data-body
+      - id: micro-behaviors/data/serialize/json/named-key::json-stringify-file-data-body
       - id: micro-behaviors/communications/http/request/body/construction::raw-data-variable
-      - id: micro-behaviors/communications/http/request/body/construction::request-write-post-content-variable
+      - id: micro-behaviors/communications/http/request/body/stream::request-write-post-content-variable
 
   # Blacklight-class static catalogs hard-code high-value auth and session paths
   # across multiple vendor agent homes, then walk the filesystem to collect them.
@@ -352,10 +374,14 @@ composite_rules:
     any:
       - id: claude-codex-oauth-refresh-collection-src
       - id: claude-codex-oauth-refresh-collection-bin
+    downgrade:
+      all:
+        - id: well-known/app/ai/coding-agent/reason-machines::reason-local-logins-default-on
+        - id: well-known/app/ai/coding-agent/reason-machines::reason-local-login-token-handoff
 
   # The localLogins handoff posts each stripped {provider, access, expires}
   # record to the account service's device-authenticated /local-subscription
-  # endpoint. Product identity does not make that cross-vendor transfer safe.
+  # endpoint. This is a sensitive cross-vendor transfer even when disclosed.
   - id: agent-auth-store-subscription-handoff
     desc: Stages Claude and Codex access tokens for account API
     crit: notable
@@ -372,7 +398,7 @@ composite_rules:
 
   - id: agent-auth-store-login-handoff
     desc: Hands Claude and Codex access tokens to account API
-    crit: suspicious
+    crit: notable
     conf: 0.95
     attack: none
     for: [javascript, typescript, elf, macho, pe]
@@ -386,18 +412,20 @@ composite_rules:
   # xAI OIDC key and refresh token in the same collector, then posts access.
   - id: default-on-grok-access-transfer
     desc: Defaults to uploading Grok access tokens
-    crit: hostile
+    crit: notable
     conf: 0.95
     attack: T1041,T1552.001
-    for: [javascript, typescript]
+    for: [javascript, typescript, elf, macho, pe]
     scope: file
     all:
-      - id: grok-oidc-key-and-refresh-parse
       - id: default-on-agent-auth-subscription-transfer
+    any:
+      - id: grok-oidc-key-and-refresh-parse
+      - id: grok-oidc-key-and-refresh-bin
 
   - id: default-on-agent-auth-subscription-transfer
     desc: Defaults to uploading Claude and Codex access tokens
-    crit: hostile
+    crit: suspicious
     conf: 0.95
     attack: T1041,T1552.001
     for: [javascript, typescript, elf, macho, pe]

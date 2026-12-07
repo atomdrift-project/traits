@@ -1,8 +1,6 @@
 # A module that reads a vendor CLI's credentials.json and attaches the access
-# token as a Bearer header reuses that token for an outbound request. Vendor
-# clients do this for their own service, so the composite is suspicious: it
-# marks token reuse, not theft. The file name is a generic credential name, so
-# it cannot prove which service issued the token.
+# token near a Bearer header may reuse that token for an outbound request.
+# Proximity alone cannot prove data flow or identify the token's issuer.
 defaults:
   platforms: [unix, windows]
   for: [javascript, typescript]
@@ -19,18 +17,31 @@ traits:
       type: text
       regex: 'Authorization:\s*`Bearer \$\{ghToken\}`'
 
-  # Bare fetch( and injected member calls such as `this.ports.fetch(`. The
-  # bare-name call fact (js-fetch-call) misses the member form, so match text.
-  - id: js-fetch-request-text
-    desc: Calls fetch request on JavaScript text
+  - id: resolve-token-assignment
+    desc: Assigns a resolved token
     crit: component
-    conf: 0.8
     if:
       type: text
       exclude_comments: true
-      regex: '(^|[^A-Za-z0-9_$])_?fetch\s{0,2}\(|\.fetch\s{0,2}\('
+      regex: 'token\s*=\s*resolveToken\(\)'
+
+  - id: token-bearer-fetch
+    desc: Fetch call near a token Bearer header
+    crit: component
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'fetch\([\s\S]{0,200}Bearer \$\{token\}'
 
 composite_rules:
+  - id: resolved-token-bearer-fetch
+    desc: Resolved token near Bearer fetch
+    crit: notable
+    near_bytes: 1400
+    all:
+      - id: resolve-token-assignment
+      - id: token-bearer-fetch
+
   # The gh helper plus argv values identifies a GitHub CLI token query, even
   # when the command is assembled in a helper or an injected port: a GH_PATH
   # binary or a gh-named call with an argv array.
@@ -58,20 +69,25 @@ composite_rules:
     all:
       - id: gh-cli-token-query-helper
       - id: micro-behaviors/communications/http/authorization-header::bearer-header-from-variable
-      - id: js-fetch-request-text
+      - id: micro-behaviors/communications/http/request/client/call::js-fetch-request-text
 
   - id: cli-credentials-file-bearer-reuse
-    desc: Reads a credentials.json token into a Bearer header
-    crit: suspicious
+    desc: Credentials file read near a Bearer header
+    crit: notable
     conf: 0.9
     near_bytes: 12000
     all:
       - id: micro-behaviors/fs/path/credential/generic-basename::credentials-json-path-segment
       - id: micro-behaviors/fs/read/file/content/whole::read-node-symbol
       - id: micro-behaviors/communications/http/authorization-header::js-bearer-header-from-auth-token
+    # Paseo usage-source plugins read each agent CLI's own credentials to
+    # query that provider's usage API.
+    downgrade:
+      any:
+        - id: well-known/app/development/paseo::paseo-identity
 
   - id: github-token-hub-session-exchange
-    desc: Sends GitHub token to a Hub session endpoint
+    desc: GitHub-named Bearer token near session route
     crit: suspicious
     conf: 0.96
     attack: none
@@ -79,3 +95,17 @@ composite_rules:
     all:
       - id: micro-behaviors/communications/url/resource-path/automation::auth-session-route-reference
       - id: gh-token-bearer-header
+
+  # Some clients obtain the ambient gh credential through resolveToken and
+  # attach it to a request to a configurable service. Proximity is evidence of
+  # the handoff, not proof of data flow or of the request destination.
+  - id: gh-cli-resolved-token-bearer-fetch
+    desc: GitHub CLI token query near resolved token and remote fetch
+    crit: suspicious
+    conf: 0.9
+    attack: none
+    near_lines: 120
+    all:
+      - id: objectives/exfiltration/stealer/credential/value/github::js-queries-gh-cli-token
+      - id: resolved-token-bearer-fetch
+      - id: objectives/exfiltration/stealer/credential/value/github::js-external-https-host

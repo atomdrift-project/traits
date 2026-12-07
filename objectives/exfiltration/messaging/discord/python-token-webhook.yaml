@@ -15,12 +15,34 @@ traits:
       type: text
       regex: '(?i)token_webhook\s*=\s*[''"]https?://discord(app)?\.com/api/webhooks/'
 
+# A generic HTTP post call is only a supporting clue; combine it with a
+# hardcoded webhook credential before escalating a notification client.
+  - id: python-http-client-posts-variable-url
+    desc: Posts data through a Python HTTP client
+    crit: component
+    for: [python]
+    if:
+      type: text
+      regex: 'post\s*\(\s*(self\.)?[A-Za-z_$][\w$]*'
+
 # Harvested secrets POSTed to an anonymous webhook sink is the standard
 # Python infostealer exfil pattern (browser logins, tokens, cookies bundled
 # into a report and delivered via urllib). Benign Discord integrations post
 # notifications but never harvest browser credential stores in the same file,
 # which is what the credential-source legs discriminate on.
 composite_rules:
+  - id: python-posts-to-hardcoded-discord-webhook
+    desc: Posts application data to a hardcoded Discord webhook
+    crit: suspicious
+    conf: 0.96
+    for: [python]
+    all:
+      - id: micro-behaviors/communications/http/webhook::discord-webhook-credential
+      - id: python-http-client-posts-variable-url
+    unless:
+      # An SDK's opt-in alert webhook: off unless the operator sets the flag.
+      - id: micro-behaviors/os/env/config/application::python-default-off-enable-flag
+
   - id: python-discord-webhook-credential-exfil
     desc: Python POSTs harvested credentials to Discord webhook
     crit: hostile
@@ -32,7 +54,7 @@ composite_rules:
       - id: micro-behaviors/communications/http/webhook::python-discord-webhook-api-path
       - id: micro-behaviors/communications/http/lib/urllib::urllib-request-positional-body
     any:
-      - id: objectives/credential-access/browser/chromium::chromium-profile-credential-query
+      - id: objectives/credential-access/browser/chromium/saved-record::chromium-profile-credential-query
       - id: micro-behaviors/fs/path/app-data/application::discord-local-storage-path
 
   - id: python-telegram-credential-source
@@ -71,7 +93,10 @@ composite_rules:
     conf: 0.98
     attack: T1082,T1041,T1567.002
     mbc: E1041
-    for: [python, whl, python-sdist]
+    for: [python]
+    scope: file
+    near_lines: 30
     all:
       - id: python-geolocation-discovery-source
+      - id: micro-behaviors/communications/http/webhook::python-webhook-post
       - id: micro-behaviors/communications/http/webhook::discord-webhook-path

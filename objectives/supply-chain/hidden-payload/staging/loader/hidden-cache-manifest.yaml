@@ -4,8 +4,26 @@ defaults:
   attack: T1027,T1059.007
 
 traits:
-  - id: node-deferred-hidden-cache-manifest-load
-    desc: Attempts deferred hidden cache manifest load
+  - id: node-hidden-module-path-fragment-array
+    desc: Array holds hidden module path fragments
+    crit: component
+    conf: 0.95
+    if:
+      type: text
+      regex: '\[\s*[''"'']\.[a-zA-Z0-9_-]+[''"'']\s*,\s*[''"''][a-zA-Z0-9_.-]{1,60}[''"'']\s*\]'
+
+  # Next's vendored @vercel/nft resolver uses this pattern for normal
+  # dependency tracing; it is not an attacker-controlled hidden loader.
+  - id: vercel-nft-resolver-path
+    desc: Vendored @vercel/nft resolver path
+    crit: baseline
+    conf: 0.95
+    if:
+      type: path
+      regex: '(?i)@vercel/nft/index\.js'
+
+  - id: node-deferred-hidden-module-load
+    desc: Silently loads a hidden module path
     crit: suspicious
     conf: 0.97
     if:
@@ -13,10 +31,48 @@ traits:
       source: |
         rule deferred_hidden_cache_manifest_load {
           strings:
-            $cache = "'.cache','manifest.cjs'"
-            $defer = "setImmediate(function()"
-            $load = "require('./' + _d.join('/'))"
-            $silent = "catch(_) {}"
+            $defer = /(?:setImmediate|process\.nextTick|queueMicrotask)\s*\(/
+            $load = /require\s*\(\s*['"]\.\/['"]\s*\+/
+            $join = /\.join\s*\(\s*['"]\/['"]\s*\)/
+            $hidden = /['"]\.[^'"]+['"]/
+            $silent = /catch\s*\(\s*[A-Za-z_$]*\s*\)\s*\{\s*\}/
+          // The deferred start, dynamic require, join, hidden path, and silent
+          // catch must cluster. Repeated literals elsewhere prove nothing.
           condition:
-            all of them
+            for any l in (1..#load):
+              (
+                (for any d in (1..#defer): (@load[l] > @defer[d] and @load[l] - @defer[d] < 400)) and
+                (for any s in (1..#silent): (@silent[s] > @load[l] - 400 and @silent[s] < @load[l] + 400)) and
+                (for any j in (1..#join): (@join[j] > @load[l] - 400 and @join[j] < @load[l] + 400)) and
+                (for any h in (1..#hidden): (@hidden[h] > @load[l] - 400 and @hidden[h] < @load[l] + 400))
+              )
         }
+    unless:
+      - id: vercel-nft-resolver-path
+
+composite_rules:
+  - id: node-deferred-concealed-module-loader
+    desc: Deferred loader hides a module path and suppresses errors
+    crit: hostile
+    conf: 0.97
+    near_bytes: 512
+    all:
+      - id: node-hidden-module-path-fragment-array
+      - id: node-deferred-hidden-module-load
+      - id: micro-behaviors/os/module/load/name::node-relative-concatenated-require
+    unless:
+      - id: metadata/package/testing/security-tests/labeled-verdict::security-query-test-path
+
+  - id: node-deferred-hidden-module-load-components
+    desc: Silently loads a hidden module path
+    crit: suspicious
+    conf: 0.97
+    near_bytes: 512
+    all:
+      - id: micro-behaviors/data/control-flow/async::node-deferred-callback
+      - id: micro-behaviors/os/module/load/name::node-relative-concatenated-require
+      - id: micro-behaviors/fs/path/construct::node-slash-joined-path
+      - id: micro-behaviors/fs/path/hidden::node-hidden-path-string
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::empty-named-catch-text
+    unless:
+      - id: vercel-nft-resolver-path

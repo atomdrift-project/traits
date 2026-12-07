@@ -1,6 +1,89 @@
 defaults:
   platforms: [unix]
   for: [package.json]
+traits:
+  - id: python-personalized-npm-redirect-publisher
+    desc: Publishes email-personalized redirect packages
+    crit: hostile
+    conf: 0.97
+    platforms: [unix, windows]
+    for: [python]
+    if:
+      type: yara
+      source: |
+        rule python_personalized_npm_redirect_publisher {
+          strings:
+            $email_input = /input\s*\([^)]{0,160}email/i
+            $url_input = /input\s*\([^)]{0,160}(?:redirect|url)/i
+            $email_template = /\{\{[^}]{0,80}email[^}]{0,40}\}\}/i
+            $url_template = /\{\{[^}]{0,80}(?:redirect|url)[^}]{0,40}\}\}/i
+            $template_write = /replace\s*\([^)]{0,180}(?:email|redirect|url)/i
+            $publish = /npm\s+publish/i
+          condition:
+            all of them and filesize < 100000
+        }
+
+  - id: js-npm-publish-callback-reschedules-routine
+    desc: npm publish callback schedules local routine
+    crit: notable
+    for: [javascript]
+    platforms: [unix, windows]
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((program
+          (function_declaration name: (identifier) @guard body: (statement_block) @guard_body)
+          (function_declaration body: (statement_block
+            (expression_statement (call_expression
+              arguments: (arguments (string) @command
+                (arrow_function body: (statement_block
+                  (expression_statement (call_expression
+                    function: (identifier) @timer
+                    arguments: (arguments (identifier) @scheduled)))))))))))
+          (#match? @guard_body "delete\\s+[A-Za-z_$][\\w$]*\\.private\\b")
+          (#match? @command "npm\\s+publish\\b")
+          (#eq? @timer "setTimeout") (#eq? @guard @scheduled))
+
+        ((program
+          (function_declaration name: (identifier) @sender body: (statement_block
+            (expression_statement (call_expression
+              arguments: (arguments (string) @command
+                (arrow_function body: (statement_block
+                  (expression_statement (call_expression
+                    function: (identifier) @timer
+                    arguments: (arguments (identifier) @scheduled)))))))))))
+          (#match? @command "npm\\s+publish\\b")
+          (#eq? @timer "setTimeout") (#eq? @sender @scheduled))
+  - id: js-npm-publish-exec-then-timer-routine
+    desc: npm publish exec then timer on routine
+    crit: notable
+    for: [javascript]
+    platforms: [unix, windows]
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((program
+          (function_declaration name: (identifier) @sender body: (statement_block
+            (expression_statement (call_expression function: (_) @exec
+              arguments: (arguments (string) @command)))
+            (expression_statement (call_expression function: (identifier) @timer
+              arguments: (arguments (identifier) @scheduled))))))
+          (#match? @exec "(^|[.])exec(Sync)?$")
+          (#match? @command "npm\\s+publish\\b")
+          (#match? @timer "^set(Timeout|Interval)$") (#eq? @sender @scheduled))
+
+        ((program
+          (function_declaration name: (identifier) @sender body: (statement_block
+            (expression_statement (call_expression function: (_) @exec
+              arguments: (arguments (string) @command)))))
+          (expression_statement (call_expression function: (identifier) @timer
+            arguments: (arguments (identifier) @scheduled))))
+          (#match? @exec "(^|[.])exec(Sync)?$")
+          (#match? @command "npm\\s+publish\\b")
+          (#match? @timer "^set(Timeout|Interval)$") (#eq? @sender @scheduled))
+
 composite_rules:
   # Name changes and random versions also occur in one-time test publishing.
   - id: npm-generated-identity-republish
@@ -15,18 +98,11 @@ composite_rules:
       - id: micro-behaviors/data/property/assign::randomized-version-assignment
     near_bytes: 1200
 
-  # A package that rewrites its own manifest identity and version, publishes,
-  # then schedules the same publication routine again is a registry
-  # propagation mechanism. The ordinary npm publish and manifest edits are
-  # useful release capabilities on their own; this relationship is the hostile
-  # behavior.
-  - id: recurring-package-identity-republication
-    desc: Rewrites package identity and version in a timed publish loop
-    crit: hostile
-    conf: 0.98
+  - id: package-identity-publication-timer-clues
+    desc: Package identity changes, publish and timer clues
+    crit: suspicious
     for: [javascript, typescript]
     scope: file
-    attack: T1195.002
     all:
       - id: micro-behaviors/os/package-manager/publish::npm-publish-command
       - id: micro-behaviors/os/package-manager/publish::package-version-rewrite-before-publish
@@ -36,16 +112,36 @@ composite_rules:
       - id: micro-behaviors/os/package-manager/publish::package-name-variable-rewrite-before-publish
     near_bytes: 6000
 
-  # npm's `private` manifest field prevents accidental publication. Removing
-  # that guard immediately before a public publish, as part of a repeated
-  # identity-changing publish loop, makes the release safeguard bypass itself
-  # part of the propagation behavior.
-  - id: republishes-after-removing-private-guard
-    desc: Removes npm private guard before repeated public publishing
+  # A package that rewrites its own manifest identity and version, publishes,
+  # then schedules the same publication routine again is a registry
+  # propagation mechanism. The ordinary npm publish and manifest edits are
+  # useful release capabilities on their own; this relationship is the hostile
+  # behavior.
+  - id: recurring-package-identity-republication
+    desc: Renames packages and reschedules publish-related routine
     crit: hostile
     conf: 0.98
-    for: [javascript, typescript, npm]
-    scope: archive
+    for: [javascript, typescript]
+    scope: file
+    attack: T1195.002
+    all:
+      - id: micro-behaviors/os/package-manager/publish::npm-publish-command
+      - id: micro-behaviors/os/package-manager/publish::package-version-rewrite-before-publish
+      - id: micro-behaviors/time/schedule/timeout::named-callback-timer
+      - id: publish-reschedules-private-guard-routine
+    any:
+      - id: micro-behaviors/os/package-manager/publish::package-name-rewrite-before-publish
+      - id: micro-behaviors/os/package-manager/publish::package-name-variable-rewrite-before-publish
+    near_bytes: 6000
+
+  # Keep the property deletion in the same file as the publishing evidence;
+  # pooling it across archive members can join unrelated operations.
+  - id: republishes-after-removing-private-guard
+    desc: Private property deletion with public identity-changing publishing
+    crit: hostile
+    conf: 0.98
+    for: [javascript, typescript]
+    scope: file
     attack: T1195.002
     all:
       - id: objectives/impact/spam/package-publish::recurring-package-identity-republication
@@ -75,3 +171,11 @@ composite_rules:
       - id: micro-behaviors/fs/delete/directory::postinstall-removes-variable-directory
       - id: micro-behaviors/fs/write/file/target::postinstall-random-name-manifest-template
 
+  - id: publish-reschedules-private-guard-routine
+    desc: Publishing schedules related routine
+    crit: notable
+    for: [javascript]
+    platforms: [unix, windows]
+    any:
+    - id: js-npm-publish-callback-reschedules-routine
+    - id: js-npm-publish-exec-then-timer-routine

@@ -1,0 +1,72 @@
+# The YARA core resolves an ldftn token through the CLR MethodDef table to a
+# tiny `ldc.i4.1; ret` body and requires it to feed a delegate constructor.
+# The composite adds the native RemoteCertificateValidationCallback
+# construction and a validation-callback setter reference, joined file-wide
+# (not per call site), so it is looser than a single-site resolution.
+defaults:
+  platforms: [windows]
+  for: [pe, dll]
+  # This rule resolves an installed callback that always accepts the peer.
+  # It does not establish that the install runs unconditionally: mail and
+  # HTTP libraries commonly gate the same bind behind an opt-in
+  # accept-any-certificate option (default off), so the matcher supports
+  # a capability reading, not an active-bypass verdict.
+  crit: notable
+  conf: 0.99
+
+traits:
+  - id: dotnet-ldftn-true-callback-bound
+    desc: CIL delegate bound to constant-true method
+    crit: component
+    if:
+      type: yara
+      source: |
+        import "pe"
+        rule dotnet_trivially_true_callback_bound_by_ldftn {
+          strings:
+            $tables = "#~\x00\x00" ascii
+            $bind = { FE 06 ?? ?? ?? 06 73 ?? ?? ?? 0A }
+          condition:
+            pe.is_pe and $bind and pe.data_directories[14].virtual_address != 0 and
+            with clr = pe.rva_to_offset(pe.data_directories[14].virtual_address),
+            root = pe.rva_to_offset(uint32(clr+8)) : (
+              uint32(root) == 0x424a5342 and
+              for any th in (1..#tables) : (
+                @tables[th] >= root+24 and @tables[th] < root+512 and
+                with tab = root+uint32(@tables[th]-8),
+                valid = uint32(tab+8) | (uint32(tab+12) << 32),
+                v1 = valid-((valid >> 1) & 0x5555555555555555),
+                v2 = (v1 & 0x3333333333333333)+((v1 >> 2) & 0x3333333333333333),
+                v3 = (v2+(v2 >> 4)) & 0x0f0f0f0f0f0f0f0f,
+                n = (v3+(v3 >> 8)+(v3 >> 16)+(v3 >> 24)+(v3 >> 32)+(v3 >> 40)+(v3 >> 48)+(v3 >> 56)) & 0x7f : (
+                  uint8(tab+6) == 0 and (valid & 0x7ff) == 0x757 and n >= 8 and n <= 56 and
+                  uint32(tab+24) == 1 and
+                  with methods = tab+24+4*n+10+6*uint32(tab+28)+14*uint32(tab+32)+6*uint32(tab+36) : (
+                    for any b in (1..#bind) : (
+                      with target = uint32(@bind[b]+2) & 0xffffff : (
+                        target > 0 and target <= uint32(tab+40) and
+                        with method = pe.rva_to_offset(uint32(methods+14*(target-1))) : (
+                          uint8(method) == 0x0a and uint16(method+1) == 0x2a17
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+        }
+
+composite_rules:
+  - id: dotnet-certificate-callback-setter-reference
+    desc: References a certificate callback setter
+    crit: component
+    any:
+      - id: micro-behaviors/communications/tls/verify/callback::certificate-validation-callback-setter
+      - id: micro-behaviors/communications/tls/verify/callback::restsharp-remote-certificate-validation-callback-setter
+  - id: dotnet-installed-trust-all-callback
+    desc: CIL accept-any-certificate callback install
+    conf: 0.95
+    all:
+      - id: dotnet-ldftn-true-callback-bound
+      - id: micro-behaviors/communications/tls/verify/callback::managed-remote-certificate-callback-construction
+      - id: dotnet-certificate-callback-setter-reference

@@ -2,6 +2,39 @@ defaults:
   platforms:
   - unix
   - windows
+traits:
+- id: node-https-get-hostname-payload
+  desc: Sends os.hostname() in HTTPS GET request
+  crit: notable
+  conf: 0.95
+  for: [javascript, typescript]
+  if:
+    type: yara
+    source: |
+      rule node_https_get_hostname_payload {
+        strings:
+          $hostname = /os\.hostname\s*\(\s*\)/
+          $get = /https\.get\s*\(/
+          $header_host = /["']x-host["']\s*:/i
+        condition:
+          $hostname and $get and $header_host and filesize < 12000
+      }
+- id: node-oob-hostname-https-get-headers
+  desc: HTTPS GET with headers and hostname query
+  crit: notable
+  conf: 0.9
+  for: [javascript, typescript]
+  if:
+    type: yara
+    source: |
+      rule node_oob_hostname_https_get_headers {
+        strings:
+          $host = /os\.hostname\s*\(/
+          $get = /https?\.get\s*\(/
+          $headers = /headers\s*:/
+        condition:
+          all of them and filesize < 20000
+      }
 composite_rules:
 # Hostname, the collector, and the GET have to share one script. An archive
 # that merely mentions an OOB host, logs os.hostname(), and has some other
@@ -15,19 +48,50 @@ composite_rules:
   all:
   - id: micro-behaviors/os/sysinfo/hostname/query::os-hostname-call
   - id: micro-behaviors/communications/url/host/oob/endpoint::oob-endpoint-any
-  - id: micro-behaviors/communications/http/get::node-https-get-reference
-- id: npm-preinstall-oob-hostname-get-exfil
-  desc: npm install hook beacons hostname to OOB collector
-  # The lifecycle hook is what runs the script; the beacon leg is the script
-  # that queries the hostname and GETs an OOB collector. Header or query
-  # placement both count: the stolen value is the hostname call beside the GET.
+  - id: micro-behaviors/communications/http/get/script-client::node-https-get-reference
+- id: npm-preinstall-oob-hostname-get-headers-exfil
+  desc: npm install hook and hostname and GET header clues for OOB endpoint
   crit: hostile
+  conf: 0.98
+  attack: T1195.002,T1041,T1082
+  for: [package.json, npm, zip, tar, javascript, typescript]
+  scope: archive
+  all:
+  - id: node-oob-hostname-https-get-headers
+  - id: micro-behaviors/communications/url/host/oob/endpoint::oob-endpoint-any
+  any:
+  - id: metadata/package/scripts/entrypoint::preinstall-runs-node-local-script
+  - id: metadata/package/scripts/entrypoint::install-runs-node-local-script
+  - id: metadata/package/scripts/entrypoint::postinstall-runs-node-script
+  unless:
+  - id: metadata/path/directory::test-directory-component
+- id: npm-preinstall-oob-hostname-get-exfil
+  desc: npm install hook and nearby hostname and OOB GET clues
+  # Proximity does not prove the hostname flows into the request or that the
+  # lifecycle hook executes this particular script.
+  crit: suspicious
   conf: 0.95
   attack: T1195.002,T1041,T1082
   for: [package.json, npm, zip, tar, javascript, typescript]
   scope: archive
   all:
   - id: node-oob-hostname-https-get
+  any:
+  - id: metadata/package/scripts/entrypoint::preinstall-runs-node-local-script
+  - id: metadata/package/scripts/entrypoint::install-runs-node-local-script
+  - id: metadata/package/scripts/entrypoint::postinstall-runs-node-script
+  unless:
+  - id: metadata/path/directory::test-directory-component
+- id: npm-install-hook-oob-hostname-get-beacon
+  desc: npm install hook sends hostname to OOB HTTPS GET endpoint
+  crit: hostile
+  conf: 0.97
+  attack: T1195.002,T1041,T1082
+  for: [package.json, npm, zip, tar, javascript, typescript]
+  scope: archive
+  all:
+  - id: node-oob-hostname-https-get
+  - id: node-https-get-hostname-payload
   any:
   - id: metadata/package/scripts/entrypoint::preinstall-runs-node-local-script
   - id: metadata/package/scripts/entrypoint::install-runs-node-local-script
@@ -45,8 +109,8 @@ composite_rules:
   - id: metadata/package/scripts/lifecycle::filtered-preinstall-hook
   - id: metadata/package/scripts/entrypoint::preinstall-runs-node-local-script
   - id: micro-behaviors/os/sysinfo/hostname/query::os-hostname-call
-  - id: micro-behaviors/data/serialize/schema-object::javascript-hostname-or-port-object-fields
-  - id: micro-behaviors/communications/http/post::axios-post-call
+  - id: micro-behaviors/data/format/object-key/endpoint::javascript-hostname-or-port-object-fields
+  - id: micro-behaviors/communications/http/post/call::axios-post-call
   - id: micro-behaviors/communications/url/host/oob/endpoint::webhook-site-reference
 - id: npm-preinstall-oastify-hostname-query-exfil
   desc: npm preinstall sends the machine hostname to an OASTify endpoint

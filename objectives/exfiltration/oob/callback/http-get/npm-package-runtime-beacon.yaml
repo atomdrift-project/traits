@@ -1,0 +1,75 @@
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript, npm, package.json, zip, tar]
+  attack: T1195.002,T1041,T1082
+
+traits:
+  - id: npm-postinstall-curl-ip-endpoint
+    desc: Postinstall curls a literal IP endpoint
+    crit: notable
+    conf: 0.95
+    for: [package.json]
+    if:
+      type: yara
+      source: |
+        rule npm_postinstall_curl_ip_endpoint {
+          strings:
+            $hook = /"postinstall"\s*:\s*"/i
+            $curl = /\b(?:curl|wget)\b[^"\n]{0,240}/i
+            $ip = /https?:\/\/(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]{1,5})?/i
+          condition:
+            all of them and filesize < 30000
+        }
+
+  - id: npm-package-runtime-identity-get
+    desc: Sends package identity and Node version
+    crit: notable
+    conf: 0.95
+    for: [javascript, typescript]
+    if:
+      type: yara
+      source: |
+        rule npm_package_runtime_identity_get {
+          strings:
+            $package = /require\s*\(\s*["']\.\/package\.json["']\s*\)\.name/
+            $runtime = /process\.(version|versions\.node)/
+            $encode = /encodeURIComponent\s*\(/
+            $request = /https?\.(get|request)\s*\(/
+            $query = /[?&](p|pkg|package|n|node|runtime)=/i
+          condition:
+            all of them and filesize < 20000
+        }
+
+composite_rules:
+  - id: npm-install-hook-curls-ip-endpoint
+    desc: Install hook curls a literal IP endpoint
+    crit: notable
+    conf: 0.96
+    scope: archive
+    for: [npm, package.json, javascript, zip, tar]
+    all:
+      - id: metadata/package/scripts/lifecycle::install-hooks
+      - id: npm-postinstall-curl-ip-endpoint
+
+  - id: npm-install-hook-contacts-public-ip
+    desc: Install hook makes an HTTP callback to a public IP
+    crit: hostile
+    conf: 0.96
+    # File scope: the hook basename and the callback must share one file. A
+    # package-level lifecycle leg joined unrelated monorepo members (see the
+    # npm postinstall stitch note), so the anchor is the hook file itself.
+    scope: file
+    for: [javascript]
+    all:
+      - id: metadata/package/files/lifecycle::install-js-basename
+      - id: micro-behaviors/communications/http/request/get::node-http-client-get-operation
+      - id: micro-behaviors/communications/ip/literal::javascript-external-http-ip-url
+
+  - id: npm-install-package-runtime-beacon
+    desc: Install lifecycle reports package identity and Node runtime over HTTP
+    crit: suspicious
+    conf: 0.94
+    scope: archive
+    all:
+      - id: metadata/package/scripts/lifecycle::install-hooks
+      - id: npm-package-runtime-identity-get

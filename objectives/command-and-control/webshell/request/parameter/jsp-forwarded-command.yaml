@@ -1,0 +1,220 @@
+# Bounded JSP request bindings; no password, banner, URL or parameter key gates.
+# Single-assignment counts stand in for "not overwritten before use". JSP has
+# no comment spans in facts, so the execution leg checks comment cover in YARA.
+defaults:
+  platforms:
+  - unix
+  - windows
+  for:
+  - jsp
+  attack: T1505.003
+  mbc: B0030
+traits:
+# Form 1: z1/z2 pass through an identity helper into a process argument array.
+- id: jsp-z1-parameter-through-ec
+  desc: z1 bound to a request parameter
+  crit: component
+  if:
+    type: text
+    regex: 'String\s+z1\s*=\s*EC\(request\.getParameter\("[^"]{1,64}"\)'
+
+- id: jsp-z2-parameter-through-ec
+  desc: z2 bound to a request parameter
+  crit: component
+  if:
+    type: text
+    regex: 'String\s+z2\s*=\s*EC\(request\.getParameter\("[^"]{1,64}"\)'
+
+- id: jsp-z1-assigned-once
+  desc: z1 assigned exactly once
+  crit: component
+  count_max: 1
+  if:
+    type: text
+    regex: '\bz1\s*='
+
+- id: jsp-z2-assigned-once
+  desc: z2 assigned exactly once
+  crit: component
+  count_max: 1
+  if:
+    type: text
+    regex: '\bz2\s*='
+
+- id: jsp-argv-from-z1-slices-and-z2
+  desc: Argument array built from z1 slices
+  crit: component
+  if:
+    type: text
+    regex: 'String\[\]\s+c\s*=\s*\{\s*z1\.substring\(2\),\s*z1\.substring\(0,\s*2\),\s*z2\s*\}'
+
+- id: jsp-uncommented-exec-array-c
+  desc: Uncommented Runtime exec of array c
+  crit: component
+  if:
+    type: yara
+    source: |
+      rule jsp_uncommented_exec_array_c {
+        strings:
+          $exec = /Runtime\.getRuntime\(\)\.exec\(c\)/
+          $comment = /<!--.*?-->|\/\*.*?\*\/|\/\/[^\r\n]*?([\r\n]|$)/s
+          $open = "<%--"
+          $close = "--%>"
+        condition:
+          for any e in (1..#exec) : (
+            (#comment == 0 or for all c in (1..#comment) : (
+              @exec[e] < @comment[c] or @exec[e] >= @comment[c] + !comment[c]
+            )) and
+            (#open == 0 or for all j in (1..#open) : (
+              @exec[e] < @open[j] or for any k in (1..#close) : (
+                @close[k] > @open[j] and @close[k] < @exec[e]
+              )
+            ))
+          )
+      }
+
+# Form 2: a request getter feeds cmd, which is split behind a shell prefix.
+- id: jsp-getter-reads-keyed-parameter
+  desc: Request getter reads the keyed parameter
+  crit: component
+  if:
+    type: text
+    regex: 'String\s+val\s*=\s*request\.getParameter\(key\);'
+
+- id: jsp-cmd-from-request-getter
+  desc: cmd bound from the request getter
+  crit: component
+  if:
+    type: text
+    regex: 'String\s+cmd\s*=\s*Util\.getRequestStringVal\(request,\s*"[^"]{1,64}"\)'
+
+- id: jsp-cmd-assigned-once
+  desc: cmd assigned exactly once
+  crit: component
+  count_max: 1
+  if:
+    type: text
+    regex: '\bcmd\s*='
+
+- id: jsp-result-from-exec-cmd-helper
+  desc: Command helper receives cmd
+  crit: component
+  if:
+    type: text
+    regex: 'result\s*=\s*Util\.execCmd\(cmd,\s*encode\)'
+
+- id: jsp-cmd-split-on-space
+  desc: cmd split on spaces
+  crit: component
+  if:
+    type: text
+    regex: 'String\[\]\s+rmd\s*=\s*cmd\.split\(" "\)'
+
+- id: jsp-posix-shell-argv-prefix
+  desc: Argument array starts with /bin/sh
+  crit: component
+  if:
+    type: text
+    regex: 'cmds\[0\]\s*=\s*"/bin/sh"'
+
+- id: jsp-split-words-copied-behind-prefix
+  desc: Split words copied behind two slots
+  crit: component
+  if:
+    type: text
+    regex: 'cmds\[i\+2\]\s*=\s*rmd\[i\]'
+
+- id: jsp-five-cmds-element-writes
+  desc: Exactly five cmds element assignments
+  crit: component
+  count_min: 5
+  count_max: 5
+  if:
+    type: text
+    regex: '\bcmds\[[^\]]{1,64}\]\s*='
+
+- id: jsp-uncommented-exec-array-cmds
+  desc: Uncommented Runtime exec of array cmds
+  crit: component
+  if:
+    type: yara
+    source: |
+      rule jsp_uncommented_exec_array_cmds {
+        strings:
+          $exec = /Runtime\.getRuntime\(\)\.exec\(cmds\)/
+          $comment = /<!--.*?-->|\/\*.*?\*\/|\/\/[^\r\n]*?([\r\n]|$)/s
+          $open = "<%--"
+          $close = "--%>"
+        condition:
+          for any e in (1..#exec) : (
+            (#comment == 0 or for all c in (1..#comment) : (
+              @exec[e] < @comment[c] or @exec[e] >= @comment[c] + !comment[c]
+            )) and
+            (#open == 0 or for all j in (1..#open) : (
+              @exec[e] < @open[j] or for any k in (1..#close) : (
+                @close[k] > @open[j] and @close[k] < @exec[e]
+              )
+            ))
+          )
+      }
+
+# The argument array is built right before it runs, leaving no room to rewrite it.
+composite_rules:
+- id: jsp-z-slice-argv-exec
+  desc: z1 slice argument array reaches exec
+  crit: component
+  near_lines: 3
+  all:
+  - id: jsp-argv-from-z1-slices-and-z2
+  - id: jsp-uncommented-exec-array-c
+
+- id: jsp-forwarded-z-parameter-command
+  desc: Identity-forwarded z parameters reach exec
+  crit: component
+  all:
+  - id: micro-behaviors/fs/write/file/handle/request-body::jsp-identity-ec-decoder-method
+  - id: jsp-z1-parameter-through-ec
+  - id: jsp-z2-parameter-through-ec
+  - id: jsp-z1-assigned-once
+  - id: jsp-z2-assigned-once
+  - id: jsp-z-slice-argv-exec
+
+- id: jsp-split-cmd-shell-exec
+  desc: Split cmd runs behind a shell prefix
+  crit: component
+  near_lines: 25
+  all:
+  - id: jsp-cmd-split-on-space
+  - id: jsp-posix-shell-argv-prefix
+  - id: jsp-split-words-copied-behind-prefix
+  - id: jsp-uncommented-exec-array-cmds
+
+- id: jsp-forwarded-getter-shell-command
+  desc: Request getter value reaches shell exec
+  crit: component
+  all:
+  - id: jsp-getter-reads-keyed-parameter
+  - id: jsp-cmd-from-request-getter
+  - id: jsp-cmd-assigned-once
+  - id: jsp-result-from-exec-cmd-helper
+  - id: jsp-split-cmd-shell-exec
+  - id: jsp-five-cmds-element-writes
+
+- id: jsp-forwarded-request-command-pattern
+  desc: JSP request data feeds process arguments
+  crit: suspicious
+  conf: 0.95
+  all:
+  - id: micro-behaviors/process/create/subprocess/launch::java-runtime-exec-source
+  any:
+  - id: jsp-forwarded-z-parameter-command
+  - id: jsp-forwarded-getter-shell-command
+
+- id: jsp-forwarded-request-command
+  desc: JSP forwards request input into OS commands
+  crit: hostile
+  conf: 0.99
+  all:
+  - id: jsp-forwarded-request-command-pattern
+  - id: metadata/lang/source/language::jsp-server-page
+  - id: micro-behaviors/communications/http/response/body::jsp-response-print-syntax

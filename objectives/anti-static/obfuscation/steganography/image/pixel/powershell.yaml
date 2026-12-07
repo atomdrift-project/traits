@@ -1,0 +1,69 @@
+defaults:
+  platforms: [windows]
+  attack: T1027.003
+  mbc: B0032.001
+  for: [powershell]
+composite_rules:
+  - id: downloaded-bitmap-dynamic-script-clues
+    desc: Bitmap pixel, download, UTF-8 and script-evaluation clues
+    crit: hostile
+    conf: 0.96
+    for: [powershell, batch]
+    attack: T1027.003,T1059.001
+    near_bytes: 8192
+    all:
+      - id: micro-behaviors/data/encode/image/pixel::powershell-bitmap-getpixel-call
+      - id: micro-behaviors/communications/http/client/managed::webclient-download-operation-text
+      - id: micro-behaviors/data/decode/charset::powershell-utf8-getstring
+      - id: micro-behaviors/process/interpreter/eval/direct::powershell-invoke-expression-text
+  # A single color plane can carry a complete script while the visible image
+  # remains plausible. Requiring the recovered byte stream to reach a dynamic
+  # ScriptBlock separates payload execution from ordinary channel processing.
+  - id: powershell-red-channel-script-loader
+    desc: PowerShell executes a script reconstructed from bitmap red-channel bytes
+    crit: hostile
+    conf: 0.99
+    attack: T1027.003,T1059.001
+    all:
+      - id: micro-behaviors/data/encode/image/pixel::powershell-bitmap-red-byte-stream
+      - id: micro-behaviors/metaprogramming/generation/function::powershell-scriptblock-constructor-text
+    near_lines: 24
+
+  - id: powershell-rgba-length-prefixed-payload-extraction
+    desc: PowerShell extracts a length-prefixed payload from bitmap RGBA channels
+    crit: hostile
+    conf: 0.99
+    all:
+      - id: micro-behaviors/data/encode/image/pixel::powershell-bitmap-rgba-byte-stream
+      - id: micro-behaviors/data/buffer/carve::powershell-int64-length-prefixed-file-carve
+    near_lines: 40
+
+  # Payload split across several images and rebuilt on disk: each carrier is
+  # carved separately, then the fragments are concatenated into the final
+  # binary (TerminalFix splits one DLL across two PNGs).
+  - id: powershell-split-image-payload-reassembly
+    desc: Reassembles payload fragments from bitmap pixels
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: powershell-rgba-length-prefixed-payload-extraction
+      - id: micro-behaviors/data/buffer/transfer::powershell-write-concat-byte-arrays
+    near_lines: 40
+
+  # Batch/WSH wrappers carry PowerShell in reconstructed environment strings.
+  # LockBits and Marshal.Copy also occur in image editors. Emitted P/Invoke
+  # and a native delegate distinguish this downloaded-pixel loader shape.
+  # These are co-occurring clues, not a proven argument-level data flow.
+  - id: downloaded-bitmap-native-loader-clues
+    desc: Downloaded bitmap extraction with native memory-loader clues
+    crit: hostile
+    conf: 0.97
+    for: [powershell, batch, javascript]
+    attack: T1027.003,T1620
+    near_bytes: 8192
+    all:
+      - id: micro-behaviors/data/encode/image/pixel::powershell-bitmap-lockbits-call
+      - id: micro-behaviors/communications/http/client/managed::webclient-download-operation-text
+      - id: micro-behaviors/mem/copy::marshal-copy-powershell
+      - id: micro-behaviors/metaprogramming/generation/emit::powershell-define-pinvoke-method
+      - id: micro-behaviors/os/api-resolution/dynamic::powershell-bound-delegate-invoked

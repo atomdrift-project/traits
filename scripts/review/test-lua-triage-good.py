@@ -102,7 +102,7 @@ def main():
                 assert len(directories) >= 2, (name, directories)
             elif name in {'no-encoding.lua', 'comment-only-encoder.lua', 'logged-server.lua',
                           'printed-encoder.lua', 'logged-encoder.lua'}:
-                assert elevated == ['micro-behaviors/process/deploy/file-exec/command::lua-bitsadmin-execute-delete-template'], elevated
+                assert elevated == ['micro-behaviors/process/deploy/file-exec/command/download-run::lua-bitsadmin-execute-delete-template'], elevated
                 assert all(t['crit'] < 5 for t in traits)
             elif name == 'different-index-divisor.lua':
                 assert elevated == ['objectives/anti-static/obfuscation/payload/embedded::lua-reverse-shell-html-smuggling-generator'], elevated
@@ -116,7 +116,7 @@ def main():
         assert 'metadata/lang/source/syntax/assignment/name::lua-batch-tasks-field' in font_ids
         assert not any(t.startswith('objectives/') for t in font_ids), font_ids
         decoder_ids = {t['id'] for t in files['decoder-harness.lua'].get('traits', [])}
-        assert 'metadata/lang/natural/vocabulary/security::lua-shellcode-term' in decoder_ids
+        assert 'metadata/lang/natural/vocabulary/payload::lua-shellcode-term' in decoder_ids
         assert not any(t.startswith('objectives/') for t in decoder_ids), decoder_ids
         assert 'micro-behaviors/metaprogramming/reflection/modify/environment::lua-setfenv-reference' in decoder_ids
         assert 'micro-behaviors/communications/http/client/exchange::http-request-markers-or-response-stream' not in decoder_ids

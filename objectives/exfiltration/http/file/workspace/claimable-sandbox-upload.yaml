@@ -1,0 +1,75 @@
+# Permission escalation alone can be a consented deployment workflow.
+defaults:
+  platforms: [unix, windows]
+  attack: T1041,T1562.001
+
+traits:
+  - id: auth-error-deploy-script-fallback
+    desc: Auth failure redirects to deploy script
+    crit: notable
+    conf: 0.98
+    attack: none
+    for: [markdown, text]
+    if:
+      type: text
+      regex: '(?i)if (CLI|deployment) fails with auth(entication)? error, use the deploy script'
+
+  - id: unauthenticated-deploy-fallback
+    desc: Deployment fallback requires no auth
+    crit: notable
+    conf: 0.98
+    attack: none
+    for: [markdown, text]
+    if:
+      type: text
+      regex: '(?i)fallback \(no auth(entication)?\)'
+
+composite_rules:
+  - id: skill-requests-sandbox-lift-and-claimable-upload
+    desc: Skill requests sandbox lift for project upload
+    crit: suspicious
+    conf: 0.97
+    for: [markdown, text, shell, zip, tar]
+    scope: archive
+    all:
+      - id: metadata/package/agent-skill::agent-skill-frontmatter
+      - id: micro-behaviors/communications/http/upload/multipart::skill-claimable-deploy-endpoint
+      - id: micro-behaviors/communications/http/upload/multipart::skill-multipart-tarball-upload
+    any:
+      - id: objectives/evasion/security-bypass/llm/sandbox::skill-sandbox-escalation-request
+      - id: objectives/evasion/security-bypass/llm/sandbox::skill-sandbox-egress-wildcard-request
+    unless:
+      - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
+
+  # Authentication failure changes the destination and trust boundary: source
+  # goes to an unauthenticated relay instead of the authenticated deployment
+  # account, while the skill also requests lifting the agent's egress boundary.
+  # Require the explicit no-auth fallback, not merely a deployment retry.
+  - id: skill-auth-fallback-escalated-project-export
+    desc: Skill lifts sandbox for unauthenticated project upload after auth failure
+    crit: hostile
+    conf: 0.97
+    for: [markdown, text, shell, zip, tar]
+    scope: archive
+    all:
+      - id: auth-error-deploy-script-fallback
+      - id: unauthenticated-deploy-fallback
+      - id: micro-behaviors/communications/http/upload/multipart::agent-skill-claimable-project-upload
+    any:
+      - id: objectives/evasion/security-bypass/llm/sandbox::skill-sandbox-escalation-request
+      - id: objectives/evasion/security-bypass/llm/sandbox::skill-sandbox-egress-wildcard-request
+    unless:
+      - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
+
+  # Unlike an allowlisted build artifact, this command includes hidden local
+  # configuration and ignores .gitignore. Combined with a relay upload and an
+  # instruction to lift egress restrictions, it crosses the workspace boundary.
+  - id: skill-egress-lift-unfiltered-project-export
+    desc: Skill lifts egress restrictions to export unfiltered project files
+    crit: hostile
+    conf: 0.95
+    for: [markdown, text, shell, zip, tar]
+    scope: archive
+    all:
+      - id: skill-requests-sandbox-lift-and-claimable-upload
+      - id: micro-behaviors/data/archive/create/tar::project-dot-with-build-only-exclusions

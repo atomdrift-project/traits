@@ -15,6 +15,58 @@ traits:
   if:
     type: text
     regex: \.on\(\s*['\"]command['\"]\s*,\s*[\w$]+\s*=>\s*([\w$]+\.)?exec\s*\(\s*[\w$]+\s*\)
+- id: socketio-content-immediate-exec
+  desc: Executes callback content without checks
+  crit: notable
+  if:
+    type: tree-sitter
+    query: |
+      (call_expression
+        function: (member_expression property: (property_identifier) @on)
+        arguments: (arguments (string) (arrow_function
+          parameters: (formal_parameters . (identifier) @payload)
+          body: (statement_block
+        . (lexical_declaration
+            (variable_declarator
+              name: (identifier) @command
+              value: (call_expression
+                function: (member_expression
+                  object: (call_expression
+                    function: (identifier) @string
+                    arguments: (arguments (member_expression
+                      object: (identifier) @data
+                      property: (property_identifier) @content)))
+                  property: (property_identifier) @trim))))
+        . (expression_statement (call_expression
+            function: (identifier) @exec
+            arguments: (arguments . (identifier) @argument))))))
+        (#eq? @on "on")
+        (#eq? @payload @data)
+        (#eq? @string "String")
+        (#eq? @content "content")
+        (#eq? @trim "trim")
+        (#eq? @exec "exec")
+        (#eq? @command @argument))
+- id: socketio-callback-command-exec
+  desc: Executes callback command without checks
+  crit: component
+  if:
+    type: tree-sitter
+    query: |
+      (call_expression
+        function: (member_expression property: (property_identifier) @on)
+        arguments: (arguments (string) (arrow_function
+          parameters: (formal_parameters . (identifier) @payload)
+          body: (statement_block
+            . (expression_statement (call_expression
+              function: (identifier) @exec
+              arguments: (arguments . (member_expression
+                object: (identifier) @data
+                property: (property_identifier) @command)))))))
+        (#eq? @on "on")
+        (#eq? @payload @data)
+        (#eq? @exec "exec")
+        (#eq? @command "command"))
 - id: socketio-command-event
   desc: Socket.io command event handler
   crit: notable
@@ -29,6 +81,26 @@ traits:
   if:
     type: text
     regex: \.on\(\s*['\"](selfhosted_)?tool_request['\"]
+# Event names built from shell vocabulary (bash-script, shell, exec_command)
+# name the same remote dispatch as a plain "command" event; robot and agent
+# control panels reuse this spelling. An event name alone is not execution.
+- id: socketio-shell-command-event
+  desc: Socket.io shell-named command event
+  crit: notable
+  conf: 0.93
+  if:
+    type: text
+    regex: '\.on\(\s*["''][a-z0-9_-]{0,20}(bash|shell|exec|cmd)[a-z0-9_-]{0,20}["'']'
+# The emit carries a result object built from stdout, stderr, or exitCode, so
+# the peer that sent the command also receives how it ran. Names ending in
+# response or result keep this off plain data replies.
+- id: socketio-command-result-emission
+  desc: Emits command output to socket
+  crit: notable
+  conf: 0.95
+  if:
+    type: text
+    regex: '(stdout|exitCode)[\s\S]{0,400}\.emit\(\s*["''][a-z0-9_-]{0,24}(response|result)["'']'
 - id: socketio-client-request-event
   desc: Socket.IO remote client-request task event
   crit: notable
@@ -200,15 +272,15 @@ composite_rules:
   - id: socketio-ssh-status-events--ssh-connected
   - id: socketio-ssh-status-events--ssh-disconnected
 - id: node-socketio-remote-command-execution
-  desc: Socket.IO command channel with process execution APIs
-  crit: suspicious
+  desc: Socket.IO command events and process execution APIs
+  crit: notable
   conf: 0.97
   all:
   - id: socketio-remote-channel-marker
   - id: socketio-command-channel
   any:
-  - id: micro-behaviors/process/create/shell/command-string::js-exec
-  - id: micro-behaviors/process/create/shell/command-string::child-process-exec
+  - id: micro-behaviors/process/create/shell/command-string/child-process::js-exec
+  - id: micro-behaviors/process/create/shell/command-string/child-process::child-process-exec
   - id: micro-behaviors/os/module/require::child-process-require
   - id: micro-behaviors/process/create/exec::child-process-alias-spawn
   - id: micro-behaviors/process/create/exec::child-process-creation-evidence
@@ -218,6 +290,24 @@ composite_rules:
   - id: micro-behaviors/os/api-resolution/digest-export/encoded::x86-winexec-hash-exe-name-clues
   - id: micro-behaviors/process/create/hidden::node-detached-hidden-powershell-policy-bypass
   - id: micro-behaviors/process/deploy/interpreter-command::encodedcommand-child-process-js
+- id: node-socketio-callback-command-exec
+  desc: Socket.IO callback executes received command
+  crit: suspicious
+  all:
+  - id: node-socketio-remote-command-execution
+  - id: socketio-callback-command-exec
+# Require immediate execution of received content, plus a result emission.
+# File-level event and process clues alone can describe allowlisted commands.
+- id: node-socketio-server-command-exec-relay
+  desc: Socket.IO events, callback content execution, and result emission
+  crit: hostile
+  conf: 0.96
+  attack: T1059.004,T1071.001
+  mbc: B0022,B0030
+  all:
+  - id: node-socketio-remote-command-execution
+  - id: socketio-command-result-emission
+  - id: socketio-content-immediate-exec
 - id: node-socketio-remote-control-rat
   desc: Socket.IO terminal events with remote-control capabilities
   crit: suspicious
@@ -231,6 +321,18 @@ composite_rules:
   - id: socketio-remote-input-events
   - id: socketio-ssh-terminal-events
   - id: micro-behaviors/process/tty/pty::node-pty-module-ref
+- id: node-socketio-keylogger-remote-command-rat
+  desc: Socket.IO remote commands with key capture
+  crit: hostile
+  conf: 0.99
+  # Command handler and key hook often live in separate package members.
+  # VS Code extensions bundle both legs benignly; keep vsix out of zip scope.
+  for: [npm, zip, tar, javascript, typescript, -vsix]
+  scope: archive
+  attack: T1056.001,T1059.007,T1071.001
+  all:
+  - id: node-socketio-remote-command-execution
+  - id: micro-behaviors/hardware/input/keyboard/listener::global-keyboard-listener
 - id: socketio-command-channel
   desc: Socket.io command channel
   crit: component
@@ -238,6 +340,7 @@ composite_rules:
   any:
   - id: socketio-command-event
   - id: socketio-tool-request-event
+  - id: socketio-shell-command-event
   - id: micro-behaviors/data/control-flow/event-callback::js-exec-event-registration
 - id: socketio-remote-channel-marker
   desc: Socket.io remote channel marker
@@ -283,8 +386,8 @@ composite_rules:
   - id: socketio-tool-request-event
   - id: micro-behaviors/os/module/require::child-process-require
   any:
-  - id: micro-behaviors/process/create/shell/command-string::execSync-call
-  - id: micro-behaviors/process/create/shell/command-string::child-process-exec
+  - id: micro-behaviors/process/create/shell/command-string/child-process::execSync-call
+  - id: micro-behaviors/process/create/shell/command-string/child-process::child-process-exec
   - id: micro-behaviors/process/create/exec::child-process-alias-spawn
   - id: micro-behaviors/process/create/exec::child-process-creation-evidence
   - id: micro-behaviors/process/create/exec::child-process-destructured-spawn-call

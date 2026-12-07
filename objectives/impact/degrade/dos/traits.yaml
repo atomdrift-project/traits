@@ -110,18 +110,6 @@ traits:
     if:
       type: text
       substr: "origin = profbomb"
-  - id: profbomb-pkgver
-    desc: Alpine package version 4.5.1-r0
-    crit: notable
-    conf: 0.99
-    attack: T1499
-    for:
-      - pkginfo
-    size_min: 128
-    size_max: 1024
-    if:
-      type: text
-      substr: "pkgver = 4.5.1-r0"
   - id: profbomb-pkgdesc
     desc: Alpine package description profbomb
     crit: notable
@@ -136,7 +124,7 @@ traits:
       substr: "pkgdesc = profbomb"
   - id: pkginfo-basename
     desc: Alpine package metadata filename
-    crit: notable
+    crit: component
     conf: 0.99
     for:
       - pkginfo
@@ -155,20 +143,6 @@ traits:
       type: path
       basename: true
       exact: profbomb-4.5.1-r0.apk
-  - id: profbomb-gzip-container-header
-    desc: Profbomb gzip container header
-    crit: notable
-    conf: 0.99
-    attack: T1499
-    platforms:
-      - linux
-    for: [alpine_apk, tar]
-    size_min: 3000
-    size_max: 5000
-    if:
-      type: hex
-      pattern: "1f 8b 08 00 00 09 6e 88"
-      offset: 0
   # MOV AL,0ADh / OUT 64h,AL: sends Disable Keyboard to the 8042 controller.
   # No DOS application has a reason to lock the keyboard this way; rebooters
   # pulse the reset line (0FEh), they never park the controller disabled.
@@ -182,51 +156,6 @@ traits:
     if:
       type: hex
       pattern: "B0 AD E6 64"
-  # With ES=0, loads another IVT entry (MOV AX,ES:[nn]; MOV BX,ES:[nn+2])
-  # and stores it into the INT 09h slot at 0000:0024h. The keyboard IRQ
-  # then lands in an unrelated handler that never reads port 60h or sends
-  # EOI, so input dies. A real hook stores its own CS:offset and keeps the
-  # old INT 09h vector, so the source is never 24h itself.
-  # Vienna.DearUser copies this stub over the host, loads INT 04h, then
-  # writes its offset into both INT 09h words, corrupting the segment.
-  # The predicates also cover complete pointer copies from another vector;
-  # describe vector clobbering without assuming a valid destination.
-  # $stub decrypts the backward-SUB additive body in place.
-  - id: dos-keyboard-vector-redirect-lockout
-    desc: Clobbers DOS keyboard interrupt vector
-    crit: hostile
-    conf: 0.95
-    attack: T1499
-    platforms: [windows, unix]
-    for: [dos_com, data]
-    size_max: 65536
-    if:
-      type: yara
-      source: |
-        rule dos_keyboard_vector_redirect_lockout {
-          meta:
-            filetypes = "dos_com,data"
-          strings:
-            $off = { 26 A1 ?? 00 26 8B 1E ?? 00 26 A3 24 00 }
-            $seg = { 26 A1 ?? 00 26 8B 1E ?? 00 [0-8] 26 89 1E 26 00 }
-            $stub = { B9 ?? 05 BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
-          condition:
-            for any i in (1..#off) : (uint8(@off[i] + 2) != 0x24) or
-            for any i in (1..#seg) : (uint8(@seg[i] + 2) != 0x24) or
-            for any i in (1..#stub) : (
-              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
-              (((uint8(@stub[i] + 0x3EB) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x26) and
-              (((uint8(@stub[i] + 0x3EC) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xA1) and
-              (((uint8(@stub[i] + 0x3EE) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00) and
-              (((uint8(@stub[i] + 0x3EF) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x26) and
-              (((uint8(@stub[i] + 0x3F0) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x8B) and
-              (((uint8(@stub[i] + 0x3F1) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x1E) and
-              (((uint8(@stub[i] + 0x3F4) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x26) and
-              (((uint8(@stub[i] + 0x3F5) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xA3) and
-              (((uint8(@stub[i] + 0x3F6) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x24) and
-              (((uint8(@stub[i] + 0x3F7) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00)
-            )
-        }
   # MOV AX,0003h / INT 10h: resets 80x25 color text mode, clearing the
   # screen. Ordinary alone; paired with the disable above it is the
   # payload's screen wipe.
@@ -254,7 +183,96 @@ traits:
     if:
       type: hex
       pattern: "80 FC 0E 74 ?? [0-24] FE C0 FE C0"
+
+  - id: dos-sub-decrypted-vector-load
+    desc: SUB-decrypted body loads a vector pair
+    crit: notable
+    conf: 0.95
+    platforms: [windows, unix]
+    for: [dos_com, data]
+    size_max: 65536
+    if:
+      type: yara
+      source: |
+        rule dos_sub_decrypted_vector_load {
+          strings:
+            $stub = { B9 ?? 05 BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x3EB) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x26) and
+              (((uint8(@stub[i] + 0x3EC) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xA1) and
+              (((uint8(@stub[i] + 0x3EE) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00) and
+              (((uint8(@stub[i] + 0x3EF) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x26) and
+              (((uint8(@stub[i] + 0x3F0) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x8B) and
+              (((uint8(@stub[i] + 0x3F1) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x1E)
+            )
+        }
+  - id: dos-sub-decrypted-int09-offset-store
+    desc: SUB-decrypted body stores AX to 0:24h
+    crit: notable
+    conf: 0.95
+    platforms: [windows, unix]
+    for: [dos_com, data]
+    size_max: 65536
+    if:
+      type: yara
+      source: |
+        rule dos_sub_decrypted_int09_store {
+          strings:
+            $stub = { B9 ?? 05 BF ?? ?? 8A 45 FF 8B DF 4B 28 07 E2 FB }
+          condition:
+            for any i in (1..#stub) : (
+              @stub[i] + 19 + uint16(@stub[i] + 1) <= filesize and
+              (((uint8(@stub[i] + 0x3F4) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x26) and
+              (((uint8(@stub[i] + 0x3F5) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0xA3) and
+              (((uint8(@stub[i] + 0x3F6) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x24) and
+              (((uint8(@stub[i] + 0x3F7) + 256 - uint8(@stub[i] + 18 + uint16(@stub[i] + 1))) & 0xFF) == 0x00)
+            )
+        }
+
+  # With ES=0, loads another IVT entry (MOV AX,ES:[nn]; MOV BX,ES:[nn+2])
+  # and stores it into the INT 09h slot at 0000:0024h. The keyboard IRQ
+  # then lands in an unrelated handler that never reads port 60h or sends
+  # EOI, so input dies. A real hook stores its own CS:offset and keeps the
+  # old INT 09h vector, so the source is never 24h itself.
+  # Vienna.DearUser copies this stub over the host, loads INT 04h, then
+  # writes its offset into both INT 09h words, corrupting the segment.
+  # The predicates also cover complete pointer copies from another vector;
+  # describe vector clobbering without assuming a valid destination.
+  - id: dos-keyboard-vector-redirect-lockout
+    desc: Clobbers DOS keyboard interrupt vector
+    crit: hostile
+    conf: 0.95
+    attack: T1499
+    platforms: [windows, unix]
+    for: [dos_com, data]
+    size_max: 65536
+    if:
+      type: yara
+      source: |
+        rule dos_vector_copy_from_non_int09_slot {
+          strings:
+            $off = { 26 A1 ?? 00 26 8B 1E ?? 00 26 A3 24 00 }
+            $seg = { 26 A1 ?? 00 26 8B 1E ?? 00 [0-8] 26 89 1E 26 00 }
+          condition:
+            for any i in (1..#off) : (uint8(@off[i] + 2) != 0x24) or
+            for any i in (1..#seg) : (uint8(@seg[i] + 2) != 0x24)
+        }
+
 composite_rules:
+  # $stub decrypts the backward-SUB additive body in place.
+  - id: dos-sub-decrypted-int09-clobber
+    desc: Decrypted DOS stub clobbers INT 09h
+    attack: T1499
+    crit: hostile
+    conf: 0.95
+    platforms: [windows, unix]
+    for: [dos_com, data]
+    size_max: 65536
+    all:
+      - id: dos-sub-decrypted-vector-load
+      - id: dos-sub-decrypted-int09-offset-store
   - id: disk-fill-logic-bomb
     desc: Local disk exhaustion logic bomb
     crit: hostile
@@ -279,7 +297,6 @@ composite_rules:
       - id: pkginfo-basename
       - id: profbomb-pkgname
       - id: profbomb-origin
-      - id: profbomb-pkgver
     any:
       - id: profbomb-pkgdesc
   # Locks the console dead: keyboard controller disabled, then the text mode
@@ -305,7 +322,7 @@ composite_rules:
     all:
       - id: dos-int10-vector-replace
       - id: dos-teletype-inc-al
-      - id: micro-behaviors/os/msdos/interrupt::dos-tsr-keep-int27
+      - id: micro-behaviors/os/msdos/interrupt/vector-hook::dos-tsr-keep-int27
   - id: dos-int10-teletype-mutator
     desc: INT 10h hook shifts printed characters
     crit: hostile

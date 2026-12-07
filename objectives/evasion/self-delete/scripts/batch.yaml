@@ -8,6 +8,25 @@ defaults:
   attack: T1070.004
 
 traits:
+  - id: embedded-hash-checked-self-update
+    desc: Verifies replacement binary before self-update
+    crit: notable
+    conf: 0.96
+    for: [pe]
+    if:
+      type: yara
+      source: |
+        rule embedded_hash_checked_self_update {
+          strings:
+            $sha = /SHA256/
+            $version = /version\.json/
+            $replace = /move\s+\/y/
+            $self_delete = /del\s+"%~f0"/
+            $result = /expected=.{0,80}actual=/
+          condition:
+            all of them and filesize < 20000000
+        }
+
   - id: batch-percent-zero-self-delete
     desc: Self-deletion command text via %0
     crit: suspicious
@@ -16,7 +35,7 @@ traits:
     if:
       type: value
       path: source.batch.command_sites[*].text
-      regex: '(?i)^(del|(cmd|start)\b.{0,60}\bdel)\s+[^%\r\n]{0,40}%(~f)?0\b'
+      regex: '(?i)^(del|(cmd|start)\b.{0,60}\bdel)\s+[^%\r\n]{0,40}%(~f)?%?0\b'
     unless:
       - id: well-known/game/amiberry::amiberry-emulator-context
 
@@ -35,14 +54,19 @@ traits:
     downgrade:
       any:
         - id: metadata/binary/provenance/source::windows-stock-system-component
+        - id: embedded-hash-checked-self-update
+        - id: well-known/app/utility/watt-toolkit::embedded-invoker-relaunch-cmd
     desc: Embedded batch self-delete command text
     crit: suspicious
     conf: 0.9
     for: [c, cpp, powershell, pe, dll]
     if:
       type: text
-      regex: '(?i)\bdel\s+[^%\r\n]{0,40}%(~f)?%?0\b'
+      # Only switches and a quote between del and %0: message tables end each
+      # string with %0, so Spanish "Nombre del alias%0" must not match.
+      regex: '(?i)\bdel\s+(/[a-z]:?\w?\s+){0,4}"?%(~[dpnxf]{1,5}|%)?0\b'
     unless:
+      - id: well-known/app/ai/knowledge/lean-ctx::windows-binary-context
       - id: well-known/game/amiberry::amiberry-emulator-context
 
   - id: batch-piped-script-delete
@@ -85,4 +109,21 @@ composite_rules:
       - id: objectives/evasion/self-delete/file/script::remove-ps1
       - id: micro-behaviors/process/argument/visibility::powershell-hidden-window
       - id: micro-behaviors/process/argument/interpreter::powershell-c-flag
+
+  - id: embedded-batch-service-tamper-self-delete
+    desc: Embedded self-delete batch stops and restarts a Windows service
+    crit: hostile
+    conf: 0.97
+    for: [pe, dll, powershell]
+    attack: T1070.004,T1489
+    mbc: F0007
+    near_bytes: 512
+    all:
+      - id: embedded-batch-percent-zero-delete
+      - id: micro-behaviors/fs/delete/file/command::cmd-del-force-quiet
+      - id: micro-behaviors/os/service/stop::sc-stop
+      - id: micro-behaviors/os/service/start::sc-start-command
+    unless:
+      - id: metadata/installer/product/
+      - id: metadata/signature/verified/platform/
 

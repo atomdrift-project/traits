@@ -1,0 +1,101 @@
+defaults:
+  platforms:
+    - unix
+    - windows
+  for:
+    - jsp
+  attack: T1505.003,T1105
+traits:
+  # Identifier bytes bind the session read to the first argv element.
+  - id: jsp-session-string-first-exec-argument
+    desc: Session string heads an exec argument array
+    crit: component
+    if:
+      type: yara
+      source: |-
+        rule jsp_session_string_first_exec_argument {
+          strings:
+            $bind = /\b[a-zA-Z_$][a-zA-Z0-9_$]{0,63}\s*=\s*\(String\)\s*session\s*\.\s*getAttribute\s*\(/
+            $exec = /\.exec\s*\(\s*new\s+String\s*\[\s*\]\s*\{\s*/
+            $name = /\b[a-zA-Z_$][a-zA-Z0-9_$]{0,63}\b/
+            $comment = /\/\*.*?\*\/|\/\/[^\r\n]*?([\r\n]|$)/s
+            $open = "<%--"
+            $close = "--%>"
+          condition:
+            for any b in (1..#bind) : (
+              for any e in (1..#exec) : (
+                @bind[b] < @exec[e] and @exec[e] - @bind[b] < 1600 and
+                (#comment == 0 or for all c in (1..#comment) : (
+                  @exec[e] < @comment[c] or @exec[e] >= @comment[c] + !comment[c]
+                )) and
+                (#open == 0 or for all j in (1..#open) : (
+                  @exec[e] < @open[j] or for any k in (1..#close) : (
+                    @close[k] > @open[j] and @close[k] < @exec[e]
+                  )
+                )) and
+                for any n in (1..#name) : (
+                  @name[n] == @exec[e] + !exec[e] and
+                  (uint8(@bind[b] + !name[n]) == 0x20 or
+                   uint8(@bind[b] + !name[n]) == 0x09 or
+                   uint8(@bind[b] + !name[n]) == 0x3d) and
+                  for all i in (0..!name[n]-1) : (uint8(@bind[b]+i) == uint8(@name[n]+i))
+                )
+              )
+            )
+        }
+
+  # Identifier bytes bind the Runtime assignment to the exec receiver.
+  - id: jsp-runtime-variable-execs-array
+    desc: Assigned Runtime variable executes an array
+    crit: component
+    if:
+      type: yara
+      source: |-
+        rule jsp_runtime_variable_execs_array {
+          strings:
+            $bind = /\b[a-zA-Z_$][a-zA-Z0-9_$]{0,63}\s*=\s*Runtime\s*\.\s*getRuntime\s*\(\s*\)/
+            $exec = /\.exec\s*\(\s*new\s+String\s*\[\s*\]\s*\{\s*/
+            $name = /\b[a-zA-Z_$][a-zA-Z0-9_$]{0,63}\b/
+            $comment = /\/\*.*?\*\/|\/\/[^\r\n]*?([\r\n]|$)/s
+            $open = "<%--"
+            $close = "--%>"
+          condition:
+            for any b in (1..#bind) : (
+              for any e in (1..#exec) : (
+                @bind[b] < @exec[e] and @exec[e] - @bind[b] < 400 and
+                (#comment == 0 or for all c in (1..#comment) : (
+                  @exec[e] < @comment[c] or @exec[e] >= @comment[c] + !comment[c]
+                )) and
+                (#open == 0 or for all j in (1..#open) : (
+                  @exec[e] < @open[j] or for any k in (1..#close) : (
+                    @close[k] > @open[j] and @close[k] < @exec[e]
+                  )
+                )) and
+                for any n in (1..#name) : (
+                  @name[n] + !name[n] == @exec[e] and
+                  (uint8(@bind[b] + !name[n]) == 0x20 or
+                   uint8(@bind[b] + !name[n]) == 0x09 or
+                   uint8(@bind[b] + !name[n]) == 0x3d) and
+                  for all i in (0..!name[n]-1) : (uint8(@bind[b]+i) == uint8(@name[n]+i))
+                )
+              )
+            )
+        }
+composite_rules:
+  - id: objectives/command-and-control/webshell/upload::jsp-body-upload-session-execution
+    desc: JSP upload beside session-file argv execution
+    crit: suspicious
+    conf: 0.97
+    all:
+      - id: jsp-session-string-first-exec-argument
+      - id: jsp-runtime-variable-execs-array
+      - id: micro-behaviors/communications/http/server/request::jsp-request-input-stream
+      - id: micro-behaviors/fs/write/file/stream::java-fileoutputstream-source
+  - id: jsp-upload-execution-socket-tunnel
+    desc: JSP tunnel uploads and executes session files
+    crit: hostile
+    conf: 0.99
+    all:
+      - id: jsp-body-upload-session-execution
+      - id: micro-behaviors/communications/proxy/relay::jsp-session-socket-buffer-bridge
+      - id: micro-behaviors/communications/socket/connect/tcp::java-address-socket-connect

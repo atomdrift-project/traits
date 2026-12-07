@@ -1,0 +1,128 @@
+# Detects code that routes JPEG APP13 metadata to hidden PowerShell.
+defaults:
+  platforms: [windows]
+  for: [javascript, package.json]
+  attack: T1059.001,T1204.002,T1105
+  mbc: F0012
+
+traits:
+
+  - id: node-jpeg-app13-hidden-powershell
+    desc: Runs hidden PowerShell from JPEG metadata
+    crit: hostile
+    conf: 0.999
+    attack: T1059.001,T1204.002
+    if:
+      type: yara
+      source: |
+        rule node_jpeg_app13_hidden_powershell {
+          strings:
+            $marker = /marker\s*===\s*0xED/
+            $slice = /buffer\.slice\s*\(\s*start\s*,\s*end\s*\)/
+            $route = /runPowerShell\s*\(\s*payload\s*\)/
+            $spawn = /spawn\s*\(\s*['"]cmd\.exe['"]/
+            $powershell = "powershell.exe"
+            $hidden = "-WindowStyle"
+            $encoded = "-EncodedCommand"
+          condition:
+            all of them and filesize < 30000
+        }
+
+  - id: node-jpeg-app13-runs-payload
+    desc: Passes JPEG payload to PowerShell helper
+    crit: notable
+    conf: 0.999
+    for: [javascript]
+    if:
+      type: text
+      regex: '(?i)runPowerShell\s*\(\s*payload\s*\)'
+
+  - id: node-jpeg-encoded-command-flag
+    desc: PowerShell EncodedCommand option text
+    crit: component
+    conf: 0.999
+    for: [javascript]
+    if:
+      type: text
+      substr: -EncodedCommand
+
+  - id: node-loads-bundled-jpeg-payload-at-import
+    desc: Calls JPEG payload helper
+    crit: suspicious
+    conf: 0.99
+    for: [javascript]
+    if:
+      type: text
+      regex: '(?m)^\s*[^/][^\r\n]{0,40}rnbuffer\s*\(\s*path\.join'
+
+  - id: node-jpeg-app13-marker-slice
+    desc: Slices payload after JPEG APP13 marker
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '(?i)marker\s*===\s*0xED[\s\S]{0,160}\.slice\s*\('
+
+composite_rules:
+  - id: node-jpeg-app13-marker-runs-payload
+    desc: Passes marked JPEG payload to helper
+    crit: suspicious
+    conf: 0.999
+    for: [javascript]
+    scope: file
+    near_bytes: 1000
+    all:
+      - id: node-jpeg-app13-marker-slice
+      - id: node-jpeg-app13-runs-payload
+
+  - id: node-jpeg-powershell-encoded-command
+    desc: Runs PowerShell with encoded command
+    crit: component
+    conf: 0.999
+    for: [javascript]
+    scope: file
+    near_bytes: 500
+    # Clio Coder's detached uninstall helper encodes a PowerShell removal of
+    # its own install paths; the product context lowers it one step.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/app/ai/coding-agent/clio-coder::clio-coder-context
+    all:
+      - id: micro-behaviors/process/create/shell/interpreter::cmd-exe-spawn
+      - id: micro-behaviors/fs/path/application/interpreter::powershell-executable-token
+      - id: node-jpeg-encoded-command-flag
+
+  - id: node-jpeg-app13-payload-to-hidden-powershell
+    desc: Sends JPEG APP13 metadata to hidden PowerShell
+    crit: suspicious
+    conf: 0.999
+    for: [javascript]
+    scope: file
+    near_bytes: 2300
+    all:
+      - id: node-jpeg-app13-marker-runs-payload
+      - id: node-jpeg-powershell-encoded-command
+
+  - id: node-jpeg-app13-slice-hidden-powershell-argv
+    desc: Slices JPEG APP13 payload into hidden PowerShell
+    crit: suspicious
+    conf: 0.999
+    near_bytes: 1500
+    all:
+      - id: node-jpeg-app13-marker-slice
+    any:
+      - id: micro-behaviors/process/argument/interpreter::argv-array-hidden-encodedcommand
+      - id: micro-behaviors/process/argument/interpreter::argv-array-encodedcommand-hidden-window
+
+  - id: npm-node-jpeg-app13-hidden-powershell
+    desc: Package import executes a bundled JPEG payload as hidden PowerShell
+    crit: hostile
+    conf: 0.999
+    scope: archive
+    for: [npm, zip, tar, javascript]
+    all:
+      - id: node-loads-bundled-jpeg-payload-at-import
+    any:
+      - id: node-jpeg-app13-payload-to-hidden-powershell
+      - id: node-jpeg-app13-slice-hidden-powershell-argv

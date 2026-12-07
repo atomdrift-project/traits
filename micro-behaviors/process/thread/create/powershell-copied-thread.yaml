@@ -7,50 +7,63 @@ defaults:
   for: [powershell]
   crit: notable
 traits:
-  - id: powershell-copied-buffer-thread-entry
-    desc: Copied buffer becomes a local thread entry
+  - id: powershell-createthread-invocation-form
+    desc: PowerShell calls CreateThread directly
+    crit: component
+    conf: 0.98
+    if:
+      type: text
+      regex: '(?i)(::\s*CreateThread\s*\(|\bCreateThread\b[^;]{0,320}\)\s*\.Invoke\()'
+  - id: powershell-copy-variable-is-thread-start
+    desc: Marshal copy variable starts a thread
     conf: 0.98
     if:
       type: yara
       source: |
-        rule powershell_copied_buffer_thread_entry {
+        rule powershell_copy_variable_is_thread_start {
           strings:
             $copy = /Marshal\s*\]\s*::\s*Copy\s*\([^,;]{1,100},[^,;]{1,40},\s*\$[\w%{}]+/ nocase
             $thread = /(::\s*CreateThread\s*\(|GetDelegateForFunctionPointer\(\([^;]{0,160}\bCreateThread\b[^;]{0,320}\)\s*\.Invoke\()[^,;]{1,80},[^,;]{1,80},\s*(\[IntPtr\]\s*)?\$[\w%{}]+/ nocase
-            $alias = /\$[\w%{}]+[ \t]*=[ \t]*(\[IntPtr\][ \t]*)?\$[\w%{}]+/ nocase
-            $var = /\$[\w%{}]+/
           condition:
-            for any c in (1..#copy) : (
-              for any t in (1..#thread) : (
-                @thread[t] > @copy[c] and @thread[t] < @copy[c]+2000 and
-                for any p in (1..#var) : (
-                  @var[p] + !var[p] == @copy[c] + !copy[c] and
-                  for any q in (1..#var) : (
-                    @var[q] + !var[q] == @thread[t] + !thread[t] and
-                    (
-                      (!var[p] == !var[q] and
-                       for all k in (0..!var[p]-1) : (
-                         (uint8(@var[p]+k) | 32) == (uint8(@var[q]+k) | 32)
-                       )) or
-                      for any a in (1..#alias) : (
-                        @alias[a] > @copy[c] and @alias[a] < @thread[t] and
-                        for any u in (1..#var) : (
-                          @var[u] == @alias[a] and !var[u] == !var[q] and
-                          for all k in (0..!var[u]-1) : (
-                            (uint8(@var[u]+k) | 32) == (uint8(@var[q]+k) | 32)
-                          ) and
-                          for any v in (1..#var) : (
-                            @var[v] + !var[v] == @alias[a] + !alias[a] and
-                            !var[v] == !var[p] and
-                            for all k in (0..!var[v]-1) : (
-                              (uint8(@var[v]+k) | 32) == (uint8(@var[p]+k) | 32)
-                            )
-                          )
-                        )
-                      )
-                    )
-                  )
+            for any c in (1..#copy) : ( for any t in (1..#thread) : (
+              @thread[t] > @copy[c] and @thread[t] < @copy[c]+2000 and
+              with e = @copy[c]+!copy[c], f = @thread[t]+!thread[t] : (
+                for any n in (2..64) : (
+                  uint8(e-n) == 36 and
+                  for all k in (0..n-1) : ( (uint8(e-n+k) | 32) == (uint8(f-n+k) | 32) )
                 )
               )
-            )
+            ))
         }
+  - id: powershell-copy-variable-aliased-to-thread-start
+    desc: Marshal copy variable aliased to thread start
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule powershell_copy_variable_aliased_to_thread_start {
+          strings:
+            $copy = /Marshal\s*\]\s*::\s*Copy\s*\([^,;]{1,100},[^,;]{1,40},\s*\$[\w%{}]+/ nocase
+            $thread = /(::\s*CreateThread\s*\(|GetDelegateForFunctionPointer\(\([^;]{0,160}\bCreateThread\b[^;]{0,320}\)\s*\.Invoke\()[^,;]{1,80},[^,;]{1,80},\s*(\[IntPtr\]\s*)?\$[\w%{}]+/ nocase
+            $set = /\$[\w%{}]+\s*=\s*\$[\w%{}]+/
+          condition:
+            for any c in (1..#copy) : ( for any t in (1..#thread) : ( for any a in (1..#set) : (
+              @set[a] > @copy[c] and @set[a] < @thread[t] and @thread[t] < @copy[c]+2000 and
+              with e = @copy[c]+!copy[c], f = @thread[t]+!thread[t], g = @set[a]+!set[a] : (
+                for any n in (2..64) : ( f-n >= g and uint8(f-n) == 36 and uint8(@set[a]+n) <= 61 and
+                  for all k in (0..n-1) : ( (uint8(@set[a]+k) | 32) == (uint8(f-n+k) | 32) ) ) and
+                for any m in (2..64) : ( g-m >= e and uint8(e-m) == 36 and
+                  for all k in (0..m-1) : ( (uint8(g-m+k) | 32) == (uint8(e-m+k) | 32) ) )
+              )
+            )))
+        }
+
+composite_rules:
+  - id: powershell-copied-buffer-thread-entry
+    desc: Copied buffer becomes a local thread entry
+    conf: 0.98
+    all:
+      - id: powershell-createthread-invocation-form
+    any:
+      - id: powershell-copy-variable-is-thread-start
+      - id: powershell-copy-variable-aliased-to-thread-start

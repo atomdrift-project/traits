@@ -1,0 +1,55 @@
+# Encrypted 16-bit DOS .COM virus decryptors where the entry transfer (`E9`
+# near jump or `E8` near call) and the unencrypted loop stub expose the exact
+# key or stack-pointer coordinate needed to decode the relocated virus body
+# without assuming a fixed encryption key or fixed host size.
+defaults:
+  platforms: [windows, unix]
+  for: [dos_com, data]
+  attack: T1027
+  size_max: 65536
+
+traits:
+  # Duwende.724 and variants:
+  # An unencrypted 21-byte backward stack-pointer (`SP`) word-XOR decryptor at
+  # the end of the virus (`MOV SI, end-2; MOV BP, end; XCHG SP, BP; STD;
+  # LODSW; XOR AX, SP; PUSH AX; CMP SP, start; JZ @stub-3; JMP loop`) decodes
+  # the preceding words using the runtime stack pointer `SP` as a sliding
+  # 16-bit XOR key, then jumps to the newly decoded `MOV SP, BP; RET` (`8B E5 C3`)
+  # trampoline immediately preceding `@stub`.
+
+  - id: dos-call-backward-sp-xor-trampoline
+    desc: Calls backward SP-keyed XOR decryptor stub
+    crit: hostile
+    conf: 0.99
+    if:
+      type: yara
+      source: |
+        rule dos_call_backward_sp_xor_trampoline {
+          meta:
+            filetypes = "dos_com,data"
+          strings:
+            $stub = { BE ?? ?? BD ?? ?? 87 EC FD AD 33 C4 50 81 FC ?? ?? 74 EA EB F4 }
+          condition:
+            for any i in (1..#stub) : (
+              @stub[i] >= 0x2A0 and
+              uint16(@stub[i] + 4) == uint16(@stub[i] + 1) + 2 and
+              ((uint16(@stub[i] - 0x02) ^ (uint16(@stub[i] + 4) & 0xFFFF)) == 0xC3E5) and
+              (((uint16(@stub[i] - 0x04) ^ ((uint16(@stub[i] + 4) - 2) & 0xFFFF)) >> 8) == 0x8B)
+            )
+        }
+
+composite_rules:
+  # RedBlood.1053 and variants:
+  # Entry `E9 <disp16> 00` lands on a 15-byte incrementing-key byte-XOR
+  # decryptor stub (`MOV AL, k0; MOV CX, len; MOV SI, body; XOR [SI], AL;
+  # INC AL; INC SI; LOOP`). Decoding the first 18 bytes at `@stub + 15`
+  # with `(uint8(@stub + 1) + off) & 0xFF` yields `CALL $+3; POP BP;
+  # SUB BP, 0116h; MOV DI, 0100h; PUSH DI; LEA SI, [BP+044Eh]; MOVSW; MOVSW`.
+  - id: dos-entry-incrementing-xor-relocated-body
+    desc: Incrementing-XOR stub decodes relocated COM body
+    crit: hostile
+    conf: 0.99
+    all:
+      - id: metadata/binary/code/control-transfer::entry-near-jump-bytes
+      - id: micro-behaviors/data/encoding/xor/evolving-operand::dos-incrementing-byte-xor-si-loop
+      - id: micro-behaviors/data/decode/xor/transform::dos-incrementing-xor-stub-relocated-body-code

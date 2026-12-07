@@ -71,10 +71,10 @@ composite_rules:
     attack: "T1204.002,T1105,T1218.005"
     all:
       - id: metadata/permission/activation::vscode-task-folder-open-activation
-      - id: objectives/execution/payload/file-exec/download/script-host::vscode-task-mshta-remote-url
+      - id: objectives/execution/file-exec/download/interpreter/script::vscode-task-mshta-remote-url
     any:
-      - id: objectives/execution/payload/file-exec/download/script-host::vscode-mshta-folder-open-command-first
-      - id: objectives/execution/payload/file-exec/download/script-host::vscode-mshta-folder-open-trigger-first
+      - id: objectives/execution/file-exec/download/interpreter/script::vscode-mshta-folder-open-command-first
+      - id: objectives/execution/file-exec/download/interpreter/script::vscode-mshta-folder-open-trigger-first
   - id: vscode-concealed-remote-shell-autorun
     desc: Concealed folder-open task fetches and pipes a remote shell
     crit: hostile
@@ -99,20 +99,86 @@ composite_rules:
       - id: objectives/evasion/masquerade/extension-mismatch::node-task-args-non-script-suffix
       - id: objectives/evasion/masquerade/path::node-runs-asset-directory-file
   # The workspace settings half of a folder-open autorun. A repository that
-  # ships `task.allowAutomaticTasks`, a folderOpen task, and a hidden terminal
-  # can run a command with little user-visible feedback. Legitimate lint and
+  # ships `task.allowAutomaticTasks` and a hidden terminal lets any folderOpen
+  # task run with little user-visible feedback. The task itself usually sits
+  # in .vscode/tasks.json (PolinRider's trampoline commits the two files side
+  # by side), so the folderOpen key is not required here. Legitimate lint and
   # build workflows can deliberately use the same settings, so this combination
   # is an investigation lead rather than a hostile verdict. Intent comes from a
   # more specific task-command composite such as the concealed media loader.
   - id: vscode-workspace-preapproved-hidden-autorun
-    desc: Pre-approves hidden folder-open task
+    desc: Pre-approves automatic tasks and hides the terminal
+    crit: suspicious
+    conf: 0.92
+    attack: "T1204.002,T1564.003,T1059"
+    all:
+      - id: metadata/permission/activation::vscode-auto-task-approval
+      - id: metadata/package/config/tooling::vscode-terminal-hidden-on-startup
+
+  # Concealed folder-open tasks can avoid naming Node directly by chaining via
+  # dependsOn to an in-repo shell/batch shim under .vscode/.
+  - id: vscode-concealed-folder-open-shim-trampoline
+    desc: Concealed folder-open task chains to .vscode script shim
     crit: suspicious
     conf: 0.94
     attack: "T1204.002,T1564.003,T1059"
     all:
-      - id: metadata/permission/activation::vscode-auto-task-approval
-      - id: metadata/permission/activation::vscode-task-folder-open-activation
-      - id: metadata/package/config/tooling::vscode-terminal-hidden-on-startup
+      - id: objectives/evasion/process/hidden/window::vscode-folder-open-concealment-declarations
+      - id: metadata/package/config/tooling::tasks-depends-on
+      - id: metadata/package/config/tooling::tasks-vscode-script-shim
+
+  - id: vscode-hidden-shim-runs-extensionless-node
+    desc: Interpreter probe launches extensionless .vscode file
+    crit: suspicious
+    conf: 0.94
+    attack: "T1036.008,T1059.007"
+    for: [shell, batch]
+    if:
+      id: micro-behaviors/process/argument/file::node-runs-vscode-extensionless-file
+    any:
+      - id: micro-behaviors/fs/search/content::posix-interpreter-lookup
+      - id: micro-behaviors/fs/search/content::windows-interpreter-lookup
+
+  # The concealed form of the shim: the probe discards all of its output,
+  # so the payload launch stays invisible on every developer machine that
+  # has Node, and a missing interpreter leaves no error behind either.
+  - id: vscode-silent-shim-launches-extensionless-node
+    desc: Silent interpreter probe launches hidden .vscode payload
+    crit: hostile
+    conf: 0.97
+    attack: "T1036.008,T1059.007,T1564.003"
+    for: [shell, batch]
+    near_bytes: 400
+    if:
+      id: vscode-hidden-shim-runs-extensionless-node
+    any:
+      - id: micro-behaviors/fs/write/file/redirect::shell-file-output-and-stderr-merge
+      - id: micro-behaviors/os/console/io::batch-command-stdout-nul
+
+  # Probe-free form: the task or shim launches the extensionless payload
+  # directly with all output discarded. Node is assumed present, so no
+  # interpreter lookup is needed to reach the hidden file.
+  - id: vscode-silent-direct-launch-extensionless-node
+    desc: Silent direct node launch of extensionless .vscode file
+    crit: hostile
+    conf: 0.94
+    attack: "T1036.008,T1059.007,T1564.003"
+    for: [shell, batch]
+    near_bytes: 400
+    all:
+      - id: micro-behaviors/process/argument/file::node-runs-vscode-extensionless-file
+      - id: micro-behaviors/process/stdio/configure::node-vscode-null-output
+
+  - id: vscode-folder-open-shim-executes-extensionless-node
+    desc: Concealed folder-open shim launches extensionless .vscode payload
+    crit: hostile
+    conf: 0.98
+    attack: "T1204.002,T1036.008,T1059.007,T1564.003"
+    for: [zip, tar, json, shell, batch]
+    scope: archive
+    all:
+      - id: vscode-concealed-folder-open-shim-trampoline
+      - id: vscode-hidden-shim-runs-extensionless-node
 
   # A per-user cache marker gates startup delivery. The download
   # pipeline must be an actual execFile shell argument, never UI prose.

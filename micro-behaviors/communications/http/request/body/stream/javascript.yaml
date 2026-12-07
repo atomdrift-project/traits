@@ -1,0 +1,75 @@
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  crit: notable
+  attack: T1071.001
+  mbc: C0002
+
+traits:
+  - id: request-end-body-call
+    desc: Ends request-like object with a body argument
+    conf: 0.92
+    if:
+      type: text
+      regex: '\b(req|request)\.end\s*\(\s*[^)\s]'
+
+  - id: bound-request-end-identifier-body
+    desc: Ends request result with body variable
+    conf: 0.94
+    if:
+      type: symbol
+      kind: call
+      regex: '\.end$'
+      receiver:
+        from:
+          call: '\.request$'
+      arg:
+        index: 0
+        kind: identifier
+        name_regex: '.'
+
+  - id: node-request-writes-json-string
+    desc: HTTP request writes a JSON string
+    conf: 0.96
+    if:
+      type: symbol
+      kind: call
+      regex: '\.write$'
+      receiver:
+        from:
+          call: '^https?\.request$'
+      arg:
+        index: 0
+        from:
+          call: '^JSON\.stringify$'
+
+  - id: js-discord-webhook-url-object-request-writes-variable
+    desc: Writes variable to Discord webhook request
+    crit: component
+    conf: 0.95
+    if:
+      type: tree-sitter
+      query: |
+        ((statement_block
+          (_ (variable_declarator name: (identifier) @dest value: (string) @hook))
+          (_ (variable_declarator name: (identifier) @options value: (new_expression constructor: (identifier) @ctor arguments: (arguments (identifier) @destused))))
+          (_ (variable_declarator name: (identifier) @request value: (call_expression function: (member_expression property: (property_identifier) @method) arguments: (arguments . (identifier) @optused))))
+          (expression_statement (call_expression function: (member_expression object: (identifier) @writer property: (property_identifier) @write) arguments: (arguments (identifier)))))
+          (#match? @hook "^.https://(discord|discordapp)[.]com/api/webhooks/") (#eq? @ctor "URL")
+          (#eq? @dest @destused) (#eq? @options @optused) (#eq? @method "request")
+          (#eq? @request @writer) (#eq? @write "write"))
+
+# Reuse body-specific observations: an unrelated fetch and UI JSON serialization
+# do not establish an outgoing payload (for example, a local audio webview).
+composite_rules:
+  - id: node-network-request-serializes-data
+    desc: HTTP request body construction or write
+    conf: 0.94
+    size_max: 199999
+    all:
+      - id: micro-behaviors/communications/http/request/client/call::http-client-usage
+    any:
+      - id: micro-behaviors/communications/http/request/body/stream::node-http-request-body
+      - id: micro-behaviors/communications/http/request/json::fetch-json-stringify-body
+      - id: micro-behaviors/communications/http/request/json::fetch-deferred-json-body
+      - id: micro-behaviors/communications/http/request/body/construction::js-fetch-post-body-variable

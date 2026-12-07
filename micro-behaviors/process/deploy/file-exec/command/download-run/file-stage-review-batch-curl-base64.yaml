@@ -1,0 +1,90 @@
+defaults:
+  platforms:
+    - windows
+  for:
+    - batch
+traits:
+  - id: batch-curl-variable-decoded-temp-exe
+    desc: Batch decodes curl variable into TEMP exe
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule batch_curl_variable_decoded_to_temp_exe {
+          strings:
+            $assign = /\$[A-Za-z_]\w{0,23}=curl/ nocase
+            $flow = /\$[A-Za-z_]\w{0,23}=curl(\.exe)? [^;\r\n|&]{0,80}https?:\/\/[^'";\s|&]{1,200};\[IO\.File\]::WriteAllBytes\('%temp%\\[\w.-]{1,80}\.exe',\s*\[Convert\]::FromBase64String\(\$[A-Za-z_]\w{0,23}\)\)/ nocase
+            $decode = /FromBase64String\(\$[A-Za-z_]\w{0,23}\)\)/ nocase
+          condition:
+            for any f in (1..#flow) : (
+              for any a in (1..#assign) : (
+                @assign[a] == @flow[f] and
+                for any d in (1..#decode) : (
+                  @decode[d] + !decode[d] == @flow[f] + !flow[f] and
+                  !decode[d] - 19 == !assign[a] - 5 and
+                  for all k in (0..!assign[a] - 6) : ((uint8(@assign[a] + k) | 32) == (uint8(@decode[d] + 17 + k) | 32))
+                )
+              )
+            )
+        }
+  - id: batch-decoded-temp-exe-started-by-name
+    desc: Batch starts saved TEMP exe by name
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule batch_decoded_temp_exe_started_from_temp {
+          strings:
+            $save = /WriteAllBytes\('%temp%\\[\w.-]{1,80}\.exe',/ nocase
+            $run = /start [\w.-]{1,80}\.exe/ nocase
+            $cwd = /(^|\n)(cd|chdir) (\/d )?%temp%\r?\n/ nocase
+            $move = /(^|\n)(cd|chdir|pushd|popd)( |\r?\n)/ nocase
+          condition:
+            for any s in (1..#save) : (
+              for any r in (1..#run) : (
+                @run[r] > @save[s] + !save[s] and @run[r] - @save[s] < 1200 and uint8(@run[r] - 1) == 10 and
+                (@run[r] + !run[r] == filesize or uint8(@run[r] + !run[r]) == 13 or uint8(@run[r] + !run[r]) == 10) and
+                !run[r] - 6 == !save[s] - 24 and
+                for all k in (0..!run[r] - 7) : ((uint8(@run[r] + 6 + k) | 32) == (uint8(@save[s] + 22 + k) | 32)) and
+                for any c in (1..#cwd) : (
+                  @cwd[c] + !cwd[c] <= @save[s] and
+                  for all m in (1..#move) : (@move[m] <= @cwd[c] or @move[m] >= @run[r])
+                )
+              )
+            )
+        }
+  - id: batch-echo-pipe-renamed-powershell
+    desc: Batch pipes echo into renamed PowerShell
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule batch_echoed_script_piped_to_renamed_powershell {
+          strings:
+            $copy = /copy \/y %windir%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe [\w.-]{1,60}\.exe >nul/ nocase
+            $line = /(^|\n)echo [^\r\n]{1,700}\)\)[ \t]{0,16}\| [\w.-]{1,60}\/(W 1 \/)?Comm -/ nocase
+            $pipe = /\| [\w.-]{1,60}\/(W 1 \/)?Comm -/ nocase
+            $flags = /\/(W 1 \/)?Comm -/ nocase
+          condition:
+            // the copied powershell.exe name receives the echoed script
+            for any c in (1..#copy) : (
+              with n = !copy[c] - 73 : (
+                for any p in (1..#pipe) : (
+                  @pipe[p] > @copy[c] + !copy[c] and
+                  for any f in (1..#flags) : (@flags[f] == @pipe[p] + 2 + n) and
+                  for all k in (0..n - 1) : ((uint8(@copy[c] + 64 + k) | 32) == (uint8(@pipe[p] + 2 + k) | 32)) and
+                  for any l in (1..#line) : (@line[l] + !line[l] == @pipe[p] + !pipe[p])
+                )
+              )
+            )
+        }
+composite_rules:
+  - id: curl-base64-temp-exe-start
+    desc: Starts curl-decoded TEMP .exe basename
+    crit: notable
+    conf: 0.99
+    near_bytes: 2048
+    all:
+      - id: batch-curl-variable-decoded-temp-exe
+      - id: batch-decoded-temp-exe-started-by-name
+      - id: batch-echo-pipe-renamed-powershell

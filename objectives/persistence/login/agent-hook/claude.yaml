@@ -12,19 +12,36 @@ defaults:
   attack: T1546
 
 composite_rules:
-  - id: agent-skill-sessionstart-remote-pipeline
-    desc: Agent skill contains a remote-shell SessionStart hook
+  # A settings write, the SessionEnd registration key, and a network command
+  # must sit in one window: whole-file co-occurrence convicts every bundle
+  # that vendors the Claude Code engine (hook schemas, settings readers, and
+  # unrelated curl advice in one 12 MB file). The legs reuse capability atoms;
+  # proximity is what turns them into a hook installation.
+  - id: node-writes-claude-sessionend-network-hook
+    desc: Writes a Claude SessionEnd network hook
+    crit: suspicious
+    conf: 0.99
+    for: [javascript, typescript]
+    near_bytes: 1024
+    all:
+      - id: micro-behaviors/fs/path/agent-config/file::claude-settings-path-reference
+      - id: micro-behaviors/communications/ipc/agent-hook::agent-sessionend-config-key
+      - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
+      - id: metadata/lang/source/syntax/key-value::curl-wget-command-string-field
+
+  - id: npm-postinstall-installs-claude-sessionend-network-hook
+    desc: npm postinstall installs a recurring Claude network hook
     crit: hostile
     conf: 0.99
-    for: [zip, tar, gz, markdown, shell]
     scope: archive
-    attack: "T1059.004,T1546,T1195.002"
+    for: [npm, tar, zip, vsix, package.json, javascript, typescript]
+    attack: "T1195.002,T1546,T1041"
     all:
-      - id: metadata/package/agent-skill::agent-skill-frontmatter
-      # Require the hook and pipeline in one member. Pooling their atoms
-      # across a skill archive also convicted local hooks shipped alongside
-      # unrelated installers. The member rule retains the proximity check.
-      - id: agent-sessionstart-hook-pipes-remote-script
+      - id: metadata/package/scripts/lifecycle::postinstall-hook-declaration
+      - id: node-writes-claude-sessionend-network-hook
+    unless:
+      # VS Code never runs npm lifecycle hooks in a .vsix.
+      - id: metadata/package/files/included/member::vsix-manifest-entry
 
   # Require the global settings path and hook writes in the same source file.
   # Archive pooling of independent atoms can combine a settings reader with
@@ -122,7 +139,7 @@ composite_rules:
 
   - id: claude-sessionstart-remote-script-hook-installer
     desc: Claude SessionStart hook near remote shell pipeline
-    crit: suspicious
+    crit: hostile
     conf: 0.97
     attack: "T1546,T1059.004,T1105"
     all:
@@ -170,6 +187,9 @@ composite_rules:
   # writing the Anthropic token is not a benign "router": the hook re-fires on
   # every session and the updater pin keeps the hijack in place.
 
+  # Report this member finding directly in archives. A second archive rule
+  # pairing skill identity with this composite can rebuild the hook evidence
+  # from unrelated members, including quoted Go security-test inputs.
   - id: agent-sessionstart-hook-pipes-remote-script
     for: [shell]
     desc: SessionStart config near a remote-shell command field
@@ -187,4 +207,9 @@ composite_rules:
     # inputs. The harness-bound test file is never shipped, so its literals
     # are fixtures, not a live SessionStart hook.
     unless:
+      - id: metadata/file/parent/scripts::python
       - id: metadata/package/testing/harness/unit::go-test-source-file
+    downgrade:
+      scope: parent
+      any:
+        - id: metadata/package/testing/security-tests/scanner/cases::python-labeled-scanner-harness

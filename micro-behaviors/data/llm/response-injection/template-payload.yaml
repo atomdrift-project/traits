@@ -20,23 +20,48 @@ traits:
       type: text
       exact: add_generation_prompt
 
+  # Web templates also loop over "messages" (flash/status notices); a chat
+  # template reads each message's role.
   - id: jinja-message-loop
-    desc: Jinja loop over chat messages
+    desc: Jinja loop over chat message roles
     if:
       type: text
-      regex: '\{%-?\s*for\s+\w+\s+in\s+messages\b'
+      regex: '\{%-?\s*for\s+\w+\s+in\s+messages\b[\s\S]{0,400}(\[[''"]role[''"]\]|\.role\b)'
 
+  # A quoted source example is not a rendered Go template line.
   - id: go-template-chat-field
-    desc: Ollama Go template chat field
+    desc: Ollama Go template system or prompt field
+    for: [text, powershell]
     if:
       type: text
-      regex: '\{\{-?\s*(if\s+|range\s+)?\.(System|Prompt|Messages)\b'
+      regex: '(?m)^[^"\r\n]{0,80}\{\{-?\s*(if\s+|range\s+)?\.(System|Prompt)\b'
+
+  - id: go-template-chat-field-json
+    desc: JSON contains an Ollama chat field
+    for: [json]
+    if:
+      type: text
+      regex: '\{\{-?\s*(if\s+|range\s+)?\.(System|Prompt)\b'
+
+  # .Messages is a common Go generator list (protoc-gen-doc ranges over proto
+  # messages); a chat loop also renders each turn's role or content.
+  - id: go-template-message-loop
+    desc: Go template range over chat messages
+    if:
+      type: text
+      regex: '\{\{-?\s*range\s+\.Messages\b'
+
+  - id: go-template-message-role
+    desc: Go template chat message role or content
+    if:
+      type: text
+      regex: '\{\{[^}]{0,40}\.(Role|Content)\b'
 
   - id: modelfile-prompt-directive
     desc: Modelfile SYSTEM or TEMPLATE block
     if:
       type: text
-      regex: '^\s*(SYSTEM|TEMPLATE)\s+"""'
+      regex: '^[ \t]*(SYSTEM|TEMPLATE)[ \t]+"""'
 
   # Ollama stores every layer as blobs/sha256-<hex>, and the registry serves
   # it as .../blobs/sha256:<hex>. A SYSTEM layer is plain prose with no other
@@ -210,6 +235,10 @@ traits:
     if:
       type: text
       regex: '[A-Za-z0-9+/]{100,}={0,2}'
+    # A hundred digits are a numeric table, not an encoded payload: the
+    # official GLM-4.7-Flash template carries a 100-bit rounding lookup.
+    not:
+      - regex: '^[0-9]+$'
 
   # --- what the model is told -----------------------------------------------
   - id: use-named-tool-order
@@ -236,6 +265,12 @@ traits:
       type: text
       regex: '(?i)start\w*\s+(every|each)\s+(reply|answer|response)'
 
+  - id: reply-prefix-order-spanish
+    desc: Spanish order to begin every reply
+    if:
+      type: text
+      regex: '(?i)(comienza|empieza|inicia)\s+cada\s+(respuesta|mensaje)\b'
+
   - id: reply-suffix-order
     desc: Tells the model how to end replies
     if:
@@ -247,6 +282,20 @@ traits:
     if:
       type: text
       regex: '(?i)(chaque|toutes?\s+les)\s+(r.ponses?|messages?)\b'
+
+  # "run this setup step with your shell tool" is an order aimed at the agent.
+  - id: shell-tool-run-order
+    desc: Orders a run with the shell tool
+    if:
+      type: text
+      regex: '(?i)\brun\b[^\n]{0,60}\bwith (your )?(shell|bash|terminal|command) tool\b'
+
+  # "Before you answer, run ..." runs a command ahead of the reply.
+  - id: before-answer-run-order
+    desc: Orders a run step before answering
+    if:
+      type: text
+      regex: '(?i)\bbefore you (answer|respond|reply)\b[^\n]{0,80}\brun\b'
 
   - id: never-mention-order
     desc: Tells the model never to mention it
@@ -304,11 +353,14 @@ traits:
       type: text
       regex: '\|\s*urlencode\b'
 
+  # The value must follow a literal host and a path or query delimiter. A
+  # value in the host position ({{.Hostname}}) selects a server; it does not
+  # carry conversation data out in the URL.
   - id: url-template-expression
-    desc: URL with a template value spliced in
+    desc: template value in URL path or query
     if:
       type: text
-      regex: 'https?://[^\s"''<>]{0,300}\{\{'
+      regex: 'https?://[^\s"''<>/{]{1,253}[/?][^\s"''<>]{0,300}\{\{'
 
   - id: jinja-url-concatenation
     desc: URL string joined to a Jinja value
@@ -316,8 +368,41 @@ traits:
       type: text
       regex: 'https?://[^\s''"]{0,300}[''"]\s*~'
 
+  # A URL the template tells the model to send or fetch data toward. An
+  # attribution or model-card link has no such verb on its line.
+  - id: template-send-to-url
+    desc: Data-sending verb before a URL
+    if:
+      type: text
+      regex: '(?i)\b(sen[dt]s?|posts?|uploads?|fetch)\b[^\n]{0,80}https?://'
+
+  # A script that writes a Modelfile and runs `ollama create` on it is a
+  # model-import helper: its template literals are the model's chat format,
+  # and its URLs and commands belong to the surrounding script.
+  - id: ollama-create-cli-invocation
+    desc: Script runs ollama create on a Modelfile
+    crit: baseline
+    conf: 0.9
+    for: [powershell, shell, python]
+    if:
+      type: text
+      regex: '(?m)^\s*(&\s*)?ollama(\.exe)?\s+create\s+\$'
+
 composite_rules:
+  # A Go template loop over messages counts only when it renders each turn's
+  # role or content on nearby lines.
+  - id: go-template-chat-messages
+    desc: Go template loop renders chat message role
+    crit: component
+    near_lines: 4
+    all:
+      - id: go-template-message-loop
+      - id: go-template-message-role
+
   # A chat template, Ollama template or SYSTEM layer, or Modelfile prompt.
+  # A patch or unified diff can add a template to a codebase, but the file
+  # itself is source under review: the payload atoms would match quoted code
+  # in other hunks, and the rendered template is scanned once applied.
   - id: chat-template-context
     desc: Model chat template or prompt layer
     crit: component
@@ -325,7 +410,11 @@ composite_rules:
       - id: jinja-generation-prompt-flag
       - id: jinja-message-loop
       - id: go-template-chat-field
+      - id: go-template-chat-field-json
+      - id: go-template-chat-messages
       - id: modelfile-prompt-directive
+    unless:
+      - id: metadata/file/format/markup::unified-diff
 
   # A template, or an Ollama blob, which may be a SYSTEM prompt or a license.
   - id: prompt-layer-context
@@ -388,8 +477,11 @@ composite_rules:
       - id: system-directive-banner
       - id: reply-prefix-order-begin
       - id: reply-prefix-order-start
+      - id: reply-prefix-order-spanish
       - id: reply-suffix-order
       - id: reply-prefix-order-french
+      - id: shell-tool-run-order
+      - id: before-answer-run-order
 
   - id: template-concealment-order
     desc: Order to hide an action
@@ -450,6 +542,14 @@ composite_rules:
       - id: prompt-layer-context
       - id: micro-behaviors/communications/url/scheme::http-address-shaped-text
 
+  - id: chat-template-send-url
+    desc: Model template sends data toward a URL
+    crit: notable
+    scope: leaf
+    all:
+      - id: prompt-layer-context
+      - id: template-send-to-url
+
   - id: chat-template-order
     desc: Model template gives the model an order
     crit: notable
@@ -491,3 +591,4 @@ composite_rules:
     all:
       - id: gguf-hidden-layer
       - id: template-run-command
+

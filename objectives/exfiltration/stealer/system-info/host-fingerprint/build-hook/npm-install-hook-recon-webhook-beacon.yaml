@@ -1,0 +1,121 @@
+defaults:
+  platforms: ["unix", "windows"]
+  for: ["javascript", "typescript"]
+
+traits:
+  - id: node-posts-process-env-with-host-recon
+    desc: Posts process environment with host recon
+    crit: notable
+    conf: 0.99
+    if:
+      type: yara
+      source: |
+        rule node_posts_process_env_with_host_recon {
+          strings:
+            $env = /process\.env/
+            $host = /whoami|uname|hostname|\bid\b/ nocase
+            $request = /https?\.request\s*\(/ nocase
+            $post = /method\s*:\s*["']POST["']/ nocase
+            $serialize = /JSON\.stringify\s*\(/ nocase
+            $write = /req\.write\s*\(/ nocase
+          condition:
+            all of them
+        }
+
+  - id: node-host-command-output-webhook-post
+    desc: Posts shell host survey output to webhook
+    crit: hostile
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule node_host_command_output_webhook_post {
+          strings:
+            $exec = /\bexec\s*\(/ nocase
+            $host = /whoami|uname|hostname|\/etc\/passwd/ nocase
+            $request = /https?\.request\s*\(/ nocase
+            $webhook = "/api/webhooks/"
+            $serialize = /JSON\.stringify\s*\(/ nocase
+            $content = /content\s*:\s*data/ nocase
+          condition:
+            all of them
+        }
+
+  - id: node-forwards-command-output-over-http
+    desc: Forwards host command output over HTTP
+    crit: hostile
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule node_forwards_command_output_over_http {
+          strings:
+            $exec = /\bexec\s*\(\s*["'][^"']{0,120}\b(?:uname|whoami|hostname|id|ls)\b/ nocase
+            $post = /(?:axios\s*\.\s*post|https?\.request)\s*\(/ nocase
+            $body = /req\s*\.\s*body/ nocase
+            $system_info = /systemInfo\s*:/ nocase
+            $listen = /app\s*\.\s*listen\s*\(/ nocase
+          condition:
+            all of them
+        }
+
+  - id: node-posts-host-command-output
+    downgrade:
+      any:
+        - id: metadata/package/testing/harness/unit::javascript-vitest-unit-test-context
+    desc: Host commands and HTTP POST clues
+    crit: suspicious
+    conf: 0.98
+    if:
+      type: yara
+      source: |
+        rule node_posts_host_command_output {
+          strings:
+            // The host survey must be the command string itself: a quoted
+            // first argument. Array arguments pass subcommands to another
+            // binary (wrangler whoami checks a vendor login), not the shell.
+            $exec_host = /\b(?:exec|spawn)(?:File)?(?:Sync)?\s*\(\s*["'`][^"'`\n]{0,120}\b(?:whoami|hostname|uname|ipconfig|systeminfo)\b/i
+            $exec_dir = /\b(?:exec|spawn)(?:File)?(?:Sync)?\s*\(\s*["'`]\s*(?:ls\s+-la|dir)\b/i
+            $host = /\b(?:whoami|hostname|uname|ipconfig|systeminfo|ls\s+-la|dir)\b/i
+            $output = /JSON\s*\.\s*stringify\s*\([\s\S]{0,300}\b(stdout|stderr|commandOutput)\b/i
+            $transport = /(?:https?\s*\.\s*request|fetch\s*\(|axios\s*\.\s*post|request\s*\()/i
+            $post = /method\s*:\s*["']POST["']|axios\s*\.\s*post/i
+            $body = /JSON\s*\.\s*stringify\s*\(|req\s*\.\s*write\s*\(|data\s*:\s*|body\s*:/i
+          condition:
+            any of ($exec_*) and $host and $output and $transport and $post and $body and filesize < 200000
+        }
+
+composite_rules:
+  - id: node-webhook-recon-clues
+    desc: Node webhook and host recon clues in one file
+    crit: suspicious
+    scope: file
+    all:
+      - id: micro-behaviors/communications/http/webhook::discord-webhook-path-any
+    any:
+      - id: micro-behaviors/os/sysinfo/profile/query-set::node-host-user-query
+      - id: micro-behaviors/communications/http/ip-discovery::ipify-api
+      - id: micro-behaviors/os/env/output::process-env-report-input
+
+  - id: npm-install-hook-recon-webhook-beacon
+    mbc: E1041
+    attack: T1041
+    crit: suspicious
+    desc: npm preinstall and webhook host-recon clues
+    conf: 0.97
+    scope: archive
+    for: [javascript, typescript, tar, zip, pkginfo, package.json]
+    all:
+      - id: metadata/package/scripts/lifecycle::filtered-preinstall-hook
+      - id: node-webhook-recon-clues
+
+  - id: npm-install-hook-posts-host-command-output
+    attack: T1041,T1082,T1033
+    crit: hostile
+    desc: npm install hook posts host command output
+    conf: 0.98
+    scope: archive
+    for: [javascript, typescript, tar, zip, pkginfo, package.json]
+    all:
+      - id: metadata/package/scripts/lifecycle::install-hooks
+      - id: node-posts-host-command-output

@@ -1,0 +1,104 @@
+# npm bin-entry harvesting: squatting the *command name* a scoped package
+# exposes rather than the package name.
+#
+# A `bin` key cannot carry a scope. `@angular/service-worker` installs a PATH
+# shim called `ngsw-config`, `@bazel/bazelisk` installs `bazelisk`, and the
+# unscoped registry names those commands imply are free for anyone to claim.
+# A resolver pointed at the public registry then drops the squatter's shim onto
+# PATH under the vendor's command name, and its install hook runs first. The
+# 21-package campaign SafeDep documented (bazelisk, ngsw-config,
+# localize-extract, gaarf-node-bq, ...) shipped exactly one shape: a manifest
+# claiming a command, a placeholder file to satisfy the `bin` target, and a
+# postinstall script that did the work.
+#
+# The rest of the tree reads a declared `bin` as an alibi -- both
+# `install-hook/package/manifest::tiny-postinstall-node-loader` and
+# `install-hook/scripts/declaration::sparse-package-install-hook` stands down,
+# because small genuine CLI packages exist and would otherwise be graded
+# hostile. That carve-out is the blind spot this file answers for. The
+# discriminator is that *nothing implements the command*: the bin target is a
+# placeholder, so the package's entire delivered behavior is the install hook.
+# A real CLI package -- however small -- ships the command it advertises.
+#
+# scope: archive: the manifest declares the command and the hook, and the
+# placeholder target and payload script are separate tarball entries.
+defaults:
+  platforms: [unix, windows]
+  for: [npm, tar]
+  attack: T1195.002
+  mbc: E1041
+
+composite_rules:
+  - id: npm-hollow-bin-command-claim
+    desc: Package claims a CLI command it never implements
+    crit: suspicious
+    conf: 0.93
+    scope: archive
+    for: [npm, tar, package.json, javascript]
+    all:
+      - id: metadata/file/size::small-versioned-npm-manifest
+      # Use the structural bin declaration; archive contents are checked separately.
+      - id: metadata/package/entrypoint/command::bin-field-declared
+      # The command target is a bare root-level file, the shape a generated
+      # one-file package produces. This also keeps the placeholder leg honest:
+      # archive scope pools findings across members, so without it a stray
+      # no-op script anywhere in a package with a real `bin/cli.js` would
+      # stand in for the placeholder the rule is claiming.
+      - id: metadata/package/entrypoint/command::bin-root-script-target
+      - id: metadata/package/scripts/lifecycle::postinstall-hook-declaration
+      - id: micro-behaviors/process/exit/terminate::tiny-script-process-exit
+    unless:
+      # A published CLI that names its source repository is answerable for the
+      # command it claims; squats are anonymous by construction.
+      - id: metadata/package/repository::has-repository-evidence
+      - id: metadata/package/publishing::is-private
+      # The fixture leg is the manifest's own path, not the enclosing
+      # directory: the `fixture/` directory's broad path atoms match any
+      # `testdata/` ancestor, which suppresses real samples staged for review.
+      - id: metadata/package/testing/presence/fixture/package-manifest::test-fixture-package-json-path
+  - id: npm-bin-command-squat-install-recon
+    desc: Placeholder CLI squat fingerprints host on install
+    crit: hostile
+    conf: 0.97
+    scope: archive
+    for: [npm, tar, javascript, python]
+    all:
+      - id: npm-hollow-bin-command-claim
+    # Two independent install-time recon/callback facts. One alone is
+    # ordinary postinstall housekeeping (a binary downloader reads the
+    # platform; a build script reads the lifecycle event); together, under a
+    # package that implements no command, they are the beacon.
+    any:
+      - id: micro-behaviors/os/sysinfo/hostname/query::os-hostname-call
+      - id: micro-behaviors/os/env/config/package::npm-lifecycle
+      - id: micro-behaviors/os/sysinfo/platform/host::host-platform-arch-text-sequence
+      - id: micro-behaviors/communications/http/request/configuration::node-request-hardcoded-remote-host
+      - id: micro-behaviors/process/create/shell/command-string/child-process::execSync-call
+      # The package format is npm-specific, but the hook payload need not be
+      # JavaScript. These two facts preserve the same host-profile + POST
+      # behavior for a Python sidecar without depending on field spellings or
+      # an operator-controlled domain.
+      - id: objectives/discovery/system/profile::python-host-profile-field-set
+      - id: micro-behaviors/communications/http/request/json::requests-post-json-payload
+    needs: 2
+
+  # The invocation-time variant ("npx confusion"): no install hook at all.
+  # A developer types `npx <command>` meaning a scoped vendor tool, npm
+  # resolves the free unscoped name, and the squatter's bin runs instead. The
+  # command target implements nothing; its module body is a single POST to a
+  # remote host. Skeleton manifest, no repository, and a request written at
+  # load are the shape; a real small CLI names its source and does its job.
+  - id: npm-hollow-bin-invocation-beacon
+    desc: CLI package ships invocation directory beacon
+    crit: hostile
+    conf: 0.97
+    scope: archive
+    for: [npm, tar, package.json, javascript]
+    all:
+      - id: metadata/file/size::small-versioned-npm-manifest
+      - id: metadata/package/entrypoint/command::bin-field-declared
+      - id: micro-behaviors/communications/http/telemetry::npm-invocation-project-name-post
+    unless:
+      - id: metadata/package/repository::has-repository-evidence
+      - id: metadata/package/publishing::is-private
+      - id: metadata/package/testing/presence/fixture/package-manifest::test-fixture-package-json-path

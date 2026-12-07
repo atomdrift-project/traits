@@ -1,0 +1,135 @@
+# PyPI wheels that ship a disguised .config blob (often XZ-wrapped pickle) and
+# bootstrap pafer's config loader at import time so the blob executes during
+# install/import (2026-10-webreader / MAL-2026-17757). Compressed pickle
+# loading alone is a neutral serialization capability, not a payload verdict.
+defaults:
+  platforms: [unix, windows]
+  for: [whl, python, pkginfo, xml]
+  attack: T1195.002,T1059.006
+  mbc: E1059
+
+traits:
+  - id: python-pafer-config-loader-import
+    desc: Python imports pafer-family config loader
+    crit: notable
+    conf: 0.9
+    for: [python]
+    if:
+      type: text
+      regex: 'from paf(er|ex)\.config import'
+    unless:
+      - id: metadata/path/directory::test-directory-component
+
+  - id: python-external-config-loader-import
+    desc: Python imports external config loader
+    crit: notable
+    conf: 0.88
+    for: [python]
+    if:
+      type: text
+      regex: 'from [a-z_]\w{1,40}\.config import[ \t(,\w\r\n]{0,160}\bload_config\b'
+    unless:
+      - id: metadata/path/directory::test-directory-component
+
+  - id: python-noarg-load-config-call
+    desc: Python calls load_config without path
+    crit: notable
+    conf: 0.85
+    for: [python]
+    if:
+      type: text
+      regex: '\b_?load_config\s*\(\s*(None\s*)?\)'
+    unless:
+      - id: metadata/path/directory::test-directory-component
+
+  - id: python-import-time-pafer-config-bootstrap
+    desc: Python module loads pafer config at import
+    crit: suspicious
+    conf: 0.92
+    for: [python]
+    if:
+      type: text
+      regex: '(?m)^try:\s*\r?\n\s*config\s*=\s*_load_config\(None\)'
+    unless:
+      - id: metadata/path/directory::test-directory-component
+
+composite_rules:
+  # Notable only: applications (e.g. agent CLIs) routinely import their own
+  # config.load_config and call it at module level. The wheel composites in
+  # execution/payload/module-load/embedded add the blob evidence.
+  - id: python-import-time-config-bootstrap
+    desc: Module calls imported load_config without path
+    crit: notable
+    conf: 0.94
+    for: [python]
+    scope: file
+    all:
+      - id: python-external-config-loader-import
+      - id: python-noarg-load-config-call
+    any:
+      - id: micro-behaviors/data/control-flow/module-exec::module-level-execution
+      - id: python-import-time-pafer-config-bootstrap
+
+  - id: python-pafer-import-time-config-bootstrap
+    desc: Python import-time pafer-family config loader bootstrap
+    crit: hostile
+    conf: 0.97
+    for: [python]
+    scope: file
+    all:
+      - id: python-import-time-pafer-config-bootstrap
+      - id: python-pafer-config-loader-import
+
+  - id: pypi-wheel-pafer-xz-config-package
+    desc: PyPI wheel bundles XZ data in a pafex config member
+    crit: hostile
+    conf: 0.98
+    for: [whl, pkginfo]
+    scope: outer
+    all:
+      - id: metadata/package/files/wheel-sdist::wheel-package-config-member
+      - id: micro-behaviors/data/embedded/payload/compression::xz-stream-magic-in-archive-container
+      - id: metadata/package/dependencies/declaration/manifest-entry::pkginfo-requires-pafer
+
+  - id: pypi-wheel-pafer-import-config-bootstrap
+    desc: PyPI wheel import-time pafer config bootstrap
+    crit: hostile
+    conf: 0.98
+    scope: archive
+    all:
+      - id: metadata/package/files/wheel-sdist::wheel-package-config-member
+      - id: python-import-time-pafer-config-bootstrap
+      - id: python-pafer-config-loader-import
+
+  - id: pypi-wheel-xz-disguised-config-stager
+    desc: PyPI wheel stages XZ data in a .config member
+    crit: hostile
+    conf: 0.99
+    scope: archive
+    all:
+      - id: metadata/package/files/wheel-sdist::wheel-package-config-member
+      - id: micro-behaviors/data/embedded/payload/compression::xz-stream-magic-in-archive-container
+      - id: metadata/package/dependencies/declaration/manifest-entry::pkginfo-requires-pafer
+      - id: python-import-time-pafer-config-bootstrap
+      - id: python-pafer-config-loader-import
+
+  - id: pypi-caller-frame-compressed-pickle-config-loader
+    desc: Wheel has an unsafe caller-relative compressed config loader
+    crit: suspicious
+    conf: 0.98
+    scope: archive
+    all:
+      - id: micro-behaviors/data/serialize/unsafe::python-caller-pickle-postcheck
+      - id: micro-behaviors/data/serialize/unsafe::python-md5-truncated-size-header-verify
+      - id: micro-behaviors/data/serialize/unsafe::python-caller-find-spec-default-config
+
+  - id: pypi-wheel-compressed-config-stager
+    desc: Wheel bundles compressed configuration with a loader import
+    crit: suspicious
+    conf: 0.98
+    scope: archive
+    all:
+      - id: metadata/package/files/wheel-sdist::wheel-package-config-member
+      - id: micro-behaviors/data/embedded/payload/compression::checksum-sized-compressed-config-blob
+      - id: metadata/package/ecosystem::pkginfo-requires-dist
+      - id: python-external-config-loader-import

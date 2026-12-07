@@ -1,14 +1,104 @@
 defaults:
   platforms:
-  - linux
-  - macos
   - windows
   - unix
   - android
   - ios
   attack: T1041
   mbc: B0028
+traits:
+- id: browser-hardware-profile-source
+  desc: Collects browser and device characteristics
+  crit: notable
+  conf: 0.9
+  for: [javascript, typescript]
+  platforms: [unix, windows]
+  if:
+    type: yara
+    source: |
+      rule browser_hardware_profile_source {
+        strings:
+          $ua = /navigator\.userAgent/
+          $platform = /navigator\.platform/
+          $language = /navigator\.languages/
+          $cores = /navigator\.hardwareConcurrency/
+          $screen = /screen\.(width|height)/
+          $timezone = /Intl\.DateTimeFormat\(\)\.resolvedOptions\(\)\.timeZone/
+        condition:
+          4 of them and filesize < 12000
+      }
+
+- id: browser-localstorage-whole-store-snapshot
+  desc: Serializes all localStorage entries as an object
+  crit: notable
+  conf: 0.94
+  for: [javascript, typescript]
+  platforms: [unix, windows]
+  if:
+    type: yara
+    source: |
+      rule browser_localstorage_whole_store_snapshot {
+        strings:
+          $spread = /JSON\s*\.\s*stringify\s*\(\s*\{\s*\.\.\.\s*(window\s*\.\s*)?localStorage\s*\}\s*\)/i
+          $entries = /Object\s*\.\s*fromEntries\s*\(\s*Object\s*\.\s*entries\s*\(\s*(window\s*\.\s*)?localStorage\s*\)\s*\)/i
+        condition:
+          any of them
+      }
+
+- id: external-query-variable
+  desc: Appends variable to URL query
+  crit: notable
+  for: [javascript, typescript]
+  platforms: [unix, windows]
+  if:
+    type: text
+    regex: '[?&][A-Za-z0-9_.-]{1,32}=[''"]\s*\+\s*[A-Za-z_$][A-Za-z0-9_$]*'
+- id: external-location-assign-call
+  desc: Navigates to external URL
+  crit: notable
+  for: [javascript, typescript]
+  platforms: [unix, windows]
+  if:
+    type: text
+    regex: 'location\.assign\s*\(\s*[''"]https?://'
 composite_rules:
+- id: browser-storage-read-external-query-navigation
+  desc: Storage read near an external query redirect
+  crit: suspicious
+  conf: 0.9
+  attack: T1539,T1041
+  for: [javascript, typescript]
+  near_bytes: 400
+  all:
+  - id: micro-behaviors/data/db/read/key-value::dom-storage-getitem-invocation
+  - id: external-query-variable
+  any:
+  - id: micro-behaviors/ui/window/navigation/location::remote-page-location-assignment
+  - id: external-location-assign-call
+- id: browser-device-profile-http-exfil
+  desc: Browser profile collection near JSON POST
+  crit: suspicious
+  conf: 0.93
+  scope: file
+  for: [javascript, typescript]
+  all:
+  - id: browser-hardware-profile-source
+  - id: micro-behaviors/communications/http/request/json::fetch-json-post-options
+
+- id: browser-localstorage-snapshot-post
+  desc: Browser localStorage snapshot near an HTTP POST
+  crit: suspicious
+  conf: 0.95
+  attack: T1539,T1041
+  for: [javascript, typescript]
+  near_bytes: 1200
+  all:
+  - id: browser-localstorage-whole-store-snapshot
+  any:
+  - id: micro-behaviors/communications/http/post/call::fetch-post-call
+  - id: micro-behaviors/communications/http/post/call::axios-post-call
+  - id: micro-behaviors/communications/http/post/call::xhr-post-open-send
+
 - id: browser-storage-token-relative-post
   # Proximity only: the token read and the JSON body need not share a call.
   # Same-origin SPA API calls match, so this stays suspicious.
@@ -22,6 +112,12 @@ composite_rules:
   - id: micro-behaviors/communications/http/client/exchange::js-relative-route-fetch
   - id: micro-behaviors/communications/http/request/json::fetch-json-stringify-body
   near_bytes: 1200
+  unless:
+  - id: micro-behaviors/communications/http/authorization-header::bearer-header-from-browser-storage
+  - id: well-known/tool/detection/code-analysis/vulnetix::efficacy-fixture
+  # Token sent as a Bearer header to its own origin is ordinary SPA auth;
+  # the exfil shape puts the token in the POST body.
+  - id: micro-behaviors/communications/http/authorization-header::bearer-header-from-token
 - id: js-etherhiding-chromium-json-exfil
   desc: Chromium credentials sent to Ethereum-resolved endpoint
   crit: hostile
@@ -35,8 +131,8 @@ composite_rules:
   - windows
   near_bytes: 1400
   all:
-  - id: objectives/credential-access/browser/chromium::chromium-profile-credential-query
-  - id: objectives/command-and-control/channel/deaddrop/blockchain::ethereum-eth-call-c2-routing
+  - id: objectives/credential-access/browser/chromium/saved-record::chromium-profile-credential-query
+  - id: objectives/command-and-control/channel/deaddrop/blockchain/contract-state::ethereum-eth-call-c2-routing
 - id: js-stealer
   desc: Chromium browser credential stealer (SQLite + HTTP POST)
   crit: suspicious
@@ -46,7 +142,7 @@ composite_rules:
   - javascript
   all:
   - id: micro-behaviors/data/db/read/column::chromium-login-sql
-  - id: micro-behaviors/communications/http/post::axios-post-call
+  - id: micro-behaviors/communications/http/post/call::axios-post-call
 - id: js-obfuscated-oauth-storage-fetch-exfil
   desc: Obfuscated browser token snapshot beside authenticated fetch
   crit: hostile
@@ -58,7 +154,7 @@ composite_rules:
   - typescript
   - text
   all:
-  - id: objectives/anti-static/obfuscation/obfuscator/js-obfuscator::javascript-obfuscator-string-array-runtime
+  - id: objectives/anti-static/obfuscation/obfuscator/js-obfuscator/string-table::javascript-obfuscator-string-array-runtime
   - id: micro-behaviors/communications/http/request/credentials/application-state::browser-token-snapshot-beside-authenticated-fetch
   unless:
   - id: metadata/package/testing/harness/runtime::obfuscated-mocked-network-test-harness
@@ -70,6 +166,6 @@ composite_rules:
   for:
   - javascript
   all:
-  - id: micro-behaviors/data/serialize/json::json-stringify-local-storage
-  - id: micro-behaviors/communications/http/post::xhr-post-open-send
+  - id: micro-behaviors/data/serialize/json/argument::json-stringify-local-storage
+  - id: micro-behaviors/communications/http/post/call::xhr-post-open-send
   - id: objectives/credential-access/messaging::telegram-web-storage-clear

@@ -3,6 +3,7 @@
 # the reply -- evaluating a code field or writing base64 files and running the
 # dropped .exe. Each leg is ordinary Node code on its own; reporting who the
 # machine is and then running whatever the server answers with is a backdoor.
+# Source: https://www.bleepingcomputer.com/news/security/gskill-website-hacked-to-distribute-malware-in-software-downloads/
 defaults:
   platforms: [windows]
   for: [javascript, typescript]
@@ -11,40 +12,29 @@ defaults:
   conf: 0.9
 
 traits:
-  - id: js-beacon-host-identity-array
-    desc: JSON body lists computer and user name
-    if:
-      type: text
-      regex: 'JSON\.stringify\(\[[^\]]{0,80}env\.COMPUTERNAME\s*,\s*process\.env\.USERNAME'
-
-  - id: js-json-response-task-dispatch
-    desc: JSON reply precedes task dispatch
-    # Require a JSON response read, rather than trusting variable names such
-    # as response or data. Minifiers rename both reply and handler identifiers.
+  - id: js-response-json-task-field
+    desc: JSON response precedes task field dispatch
+    crit: component
     if:
       type: text
       exclude_comments: true
-      regex: '\.json\(\)\s*[,;]\s*[\w$]+\.task\s*&&\s*[\w$]+\(\s*[\w$]+\.task\s*\)'
+      regex: '\.json\s*\(\s*\)[\s\S]{0,40}\.task\s*&&'
 
-  - id: js-task-eval-field
-    desc: Evaluates a task's code field
+  - id: js-parsed-json-task-dispatch
+    desc: Parsed JSON precedes handler invocation
+    crit: component
     if:
       type: text
-      regex: 'if\s*\([\w$]+\.e\)\s*\{\s*try\s*\{\s*(const\s+[\w$]+\s*=\s*)?eval\([\w$]+\.e\)'
-
-  - id: js-sleep-poll-loop
-    desc: Endless loop with delay between calls
-    if:
-      type: text
-      regex: 'for\s*\(;;\)\s*await\s+[\w$]+\(\),\s*await\s+[\w$]+\(\d+(e\d+)?\)'
+      exclude_comments: true
+      regex: 'JSON\.parse\s*\(\s*[\w$]+\s*\)[\s\S]{0,40}[\w$]+\s*\(\s*[\w$]+\s*\)'
 
 composite_rules:
-  - id: js-task-files-base64-exe-run
-    desc: Base64 decoding beside executable suffix check
-    near_bytes: 128
-    all:
-      - id: micro-behaviors/data/decode/base64/call::buffer-from-base64
-      - id: micro-behaviors/fs/path/extension::source-executable-extension-check
+  - id: js-json-response-task-dispatch
+    desc: JSON reply precedes task dispatch
+    crit: component
+    any:
+      - id: js-response-json-task-field
+      - id: js-parsed-json-task-dispatch
 
   - id: json-beacon-task-eval-or-drop-exec
     desc: Host-identity beacon runs eval or dropped exe
@@ -54,8 +44,17 @@ composite_rules:
     near_bytes: 4096
     all:
       - id: micro-behaviors/communications/http/request/json::http-post-json
-      - id: js-beacon-host-identity-array
+      - id: js-profiled-json-task-reply
+    any:
+      - id: micro-behaviors/process/interpreter/eval/javascript::js-eval-object-property
+      - id: objectives/execution/file-exec/decoded::node-json-task-base64-executable-drop
+
+  - id: js-profiled-json-task-reply
+    desc: JSON task reply beside host identity queries
+    crit: component
+    near_bytes: 4096
+    all:
       - id: js-json-response-task-dispatch
     any:
-      - id: js-task-eval-field
-      - id: objectives/execution/payload/file-exec/decoded::node-json-task-base64-executable-drop
+      - id: micro-behaviors/os/sysinfo/profile/query-set::node-host-user-env-profile
+      - id: micro-behaviors/os/sysinfo/profile/query-set::node-host-user-query

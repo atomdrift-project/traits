@@ -3,29 +3,25 @@ defaults:
   for: [go]
   attack: T1027.001
 
+# Reading the executable is neutral filesystem behavior. Reuse its data-flow
+# trait below; a nearby ReadFile call alone is not self-modification.
 traits:
-  - id: go-read-own-executable
-    desc: Go reads own executable
-    crit: suspicious
-    conf: 0.94
-    # A Go test copies os.Executable into a temp helper and re-runs one
-    # subtest. File-scoped: a real self-read in the same _test.go is
-    # suppressed with that copy.
-    unless:
-      - id: metadata/package/testing/presence/harness::go-test-file
-    if:
-      type: text
-      regex: 'os\.Executable\(\)[\s\S]{0,180}os\.ReadFile\(exePath\)'
-
   - id: go-overwrite-own-executable
     desc: Go overwrites own executable
     crit: suspicious
     conf: 0.94
     unless:
-      - id: metadata/package/testing/presence/harness::go-test-file
+      - id: metadata/package/testing/presence/harness/filename::go-test-file
+    # A variable called exePath can also refer to a newly staged payload.
+    # Require the write argument to originate at the executable-path API.
     if:
-      type: text
-      substr: 'os.WriteFile(exePath,'
+      type: symbol
+      kind: call
+      exact: os.WriteFile
+      arg:
+        index: 0
+        from:
+          call: '^os\.Executable$'
 
   - id: go-xor-payload-loop
     desc: Go payload XOR assignment
@@ -47,11 +43,11 @@ composite_rules:
     crit: hostile
     conf: 0.98
     all:
-      - id: go-read-own-executable
+      - id: micro-behaviors/fs/read/self::go-read-own-executable
       - id: go-overwrite-own-executable
     any:
       - id: go-xor-payload-loop
       - id: micro-behaviors/process/info/selfpath::os-executable
     unless:
-      - id: metadata/package/testing/presence/harness::go-test-file
+      - id: metadata/package/testing/presence/harness/filename::go-test-file
       - id: metadata/package/testing/harness/unit::go-test

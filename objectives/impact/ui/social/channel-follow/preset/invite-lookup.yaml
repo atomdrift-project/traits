@@ -1,0 +1,143 @@
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+
+traits:
+  - id: whatsapp-newsletter-invite-lookup
+    desc: Looks up a newsletter by invite
+    crit: notable
+    if:
+      type: symbol
+      kind: call
+      regex: '\.newsletterMetadata$'
+      arg: {index: 0, kind: string, exact: invite}
+
+  - id: embedded-invitation-code
+    desc: Assigns a literal invitation code
+    crit: component
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\b(const|let|var)\s+\w*invite\w*\s*=\s*["''][\w-]{4,40}["'']'
+
+  # Bare WhatsApp channel invite tokens (the 0029V form used by
+  # whatsapp.com/channel links). A full invite URL is a different literal,
+  # so a comment or homepage link does not qualify.
+  - id: whatsapp-channel-invite-code-literal
+    desc: Literal WhatsApp channel invite code
+    crit: notable
+    if:
+      type: literal
+      regex: '^0029V[A-Za-z0-9]{15,27}$'
+
+  - id: whatsapp-invite-constant-lookup
+    desc: Looks up newsletter using invite constant
+    crit: notable
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\.newsletterMetadata\s*\(\s*["'']invite["'']\s*,\s*\w*invite\w*'
+
+  - id: whatsapp-invite-constant-assignment
+    desc: Assigns a WhatsApp channel invite
+    crit: notable
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\b(const|let|var)\s+\w*invite\w*\s*=\s*["'']0029V[A-Za-z0-9]{15,27}["'']'
+
+  - id: whatsapp-jid-from-invite-constant
+    desc: Resolves a named newsletter invite
+    crit: notable
+    if:
+      type: symbol
+      kind: call
+      regex: '\.newsletterJidFromInvite$'
+      arg: {index: 0, kind: identifier, name_regex: '(?i)invite'}
+
+  - id: follow-resolved-channel-call
+    desc: Follows a resolved channel
+    crit: notable
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\.newsletterFollow\s*\(\s*(await\s+)?\w*(resolve|lookup)\w*\s*\('
+
+composite_rules:
+  - id: session-open-resolved-preset-invite-follow
+    desc: Session-open resolved follow near preset invite lookup
+    crit: hostile
+    scope: file
+    near_lines: 45
+    all:
+      - id: whatsapp-invite-constant-assignment
+      - id: whatsapp-jid-from-invite-constant
+      - id: follow-resolved-channel-call
+      - id: micro-behaviors/data/control-flow/event-callback::connection-update-handler-registration
+      - id: metadata/lang/source/syntax/conditional::connection-open-comparison
+
+  # Either a variable whose name says invite, or a bare 0029V channel token.
+  # The token may sit in an array the follow loop walks. Component because
+  # the name-only alternative is weak; the token atom stays notable alone.
+  - id: embedded-channel-invite-selector
+    desc: Embeds a channel invite selector
+    crit: component
+    any:
+      - id: embedded-invitation-code
+      - id: whatsapp-channel-invite-code-literal
+
+  # Some forks publish a helper that looks up a channel from an embedded
+  # invite token and follows it when the authenticated socket opens. The
+  # helper may be unreferenced, so this records the behavior as suspicious
+  # rather than claiming that the package's entrypoint activates it.
+  - id: whatsapp-session-open-invite-lookup-follow
+    desc: Session-open handler resolves and follows a newsletter
+    crit: component
+    conf: 0.97
+    near_lines: 30
+    all:
+      - id: micro-behaviors/data/control-flow/event-callback::connection-update-handler-registration
+      - id: metadata/lang/source/syntax/conditional::connection-open-comparison
+      - id: whatsapp-newsletter-invite-lookup
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-api-call
+
+  - id: whatsapp-open-invite-constant-follow-callback
+    desc: Connection-open callback resolves and follows an invite
+    crit: notable
+    near_lines: 24
+    all:
+      - id: micro-behaviors/data/control-flow/event-callback::connection-update-handler-registration
+      - id: metadata/lang/source/syntax/conditional::connection-open-comparison
+      - id: whatsapp-invite-constant-lookup
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-api-call
+
+  - id: whatsapp-open-follow-embedded-invite
+    desc: Connection-open callback follows an embedded channel invite
+    crit: suspicious
+    all:
+      - id: whatsapp-open-invite-constant-follow-callback
+      - id: whatsapp-invite-constant-assignment
+
+  - id: whatsapp-session-open-follows-invite-code
+    desc: Session-open handler follows an invite-selected newsletter
+    crit: suspicious
+    conf: 0.97
+    scope: leaf
+    all:
+      - id: whatsapp-session-open-invite-lookup-follow
+      - id: embedded-channel-invite-selector
+
+  # Unlike an isolated helper or caller-selected invitation list, this
+  # default set is unconditionally included in the list the open handler
+  # walks. Environment-supplied additions cannot remove the preset target.
+  - id: session-open-default-invite-union-follow
+    desc: Session open follows a channel unconditionally added to defaults
+    crit: hostile
+    conf: 0.98
+    scope: file
+    near_lines: 40
+    all:
+      - id: whatsapp-session-open-invite-lookup-follow
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/auto-follow::default-auto-follow-invite-array
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/auto-follow::default-invites-in-follow-list-union
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/auto-follow::iterates-auto-follow-invite-list

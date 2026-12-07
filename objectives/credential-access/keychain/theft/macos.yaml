@@ -31,7 +31,7 @@ composite_rules:
     all:
       - id: micro-behaviors/fs/path/credential/password-store::chromium-safe-storage-service-name
       - id: micro-behaviors/os/security/keychain::macos-keychain-generic-password-command-reference
-      - id: micro-behaviors/communications/http/post::elixir-httpc-post
+      - id: micro-behaviors/communications/http/post/call::elixir-httpc-post
   - id: native-browser-keychain-theft
     desc: Native Keychain query and browser profile references
     crit: suspicious
@@ -70,6 +70,12 @@ composite_rules:
     near_lines: 30
     unless:
       - id: well-known/tool/detection/agent/clawseccheck::defensive-scanner-archive-context
+    # A defensive scanner's credential-path regex list (keychain path followed
+    # by an alternation bar) satisfies the walk and path legs without touching
+    # the store. Keep the finding at notable for triage.
+    downgrade:
+      any:
+        - id: micro-behaviors/fs/path/credential/password-store::keychain-path-pattern-list
     all:
       - id: micro-behaviors/fs/path/credential/password-store::keychain-data
       - id: micro-behaviors/fs/directory/traverse::traverse-walk
@@ -82,7 +88,7 @@ composite_rules:
       - id: micro-behaviors/os/security/auth/verify::dscl-password-verification
     any:
       - id: micro-behaviors/ui/dialog/apple::hidden-answer
-      - id: micro-behaviors/ui/dialog/prompt::password-prompt-pattern
+      - id: micro-behaviors/ui/dialog/prompt/credential::password-prompt-pattern
   # A database reference, authentication check and staging clue do not prove
   # that the database or the prompted password is copied or transmitted.
   # Keep this co-occurrence signal; actual secret-store copies and export are
@@ -99,20 +105,10 @@ composite_rules:
       - id: objectives/exfiltration/stealer/file/selected-path::applescript-buildid-databinary-exfil
       - id: micro-behaviors/fs/path/archive::unix-temp-archive-path
 
-  # Password laundering: phish the login password behind a native-looking
-  # prompt, confirm it really authenticates against the local directory
-  # service, then spend it on the keychain and on root.
-  #
-  # `dscl -authonly` is the tell. Software that legitimately needs the user's
-  # password asks the OS to do the work — Authorization Services, a signed
-  # installer package, `security -i`, or an askpass helper that hands the
-  # secret straight to sudo. None of them verify the password themselves
-  # first, because none of them care whether it is correct: the privileged
-  # call either succeeds or it doesn't. Pre-validating only makes sense when
-  # the point is to keep the victim in a retry loop until a password worth
-  # keeping is captured, and to avoid exfiltrating a typo.
+  # These clues do not establish that the prompted password reaches the
+  # privileged command, or that every matching code path is invoked.
   - id: validated-phished-password-privileged-replay
-    desc: Validated phished password replayed to a privileged command
+    desc: Password prompt, verification and privileged-command clues
     crit: hostile
     conf: 0.95
     attack: T1555.001,T1110.001,T1548.004
@@ -121,7 +117,7 @@ composite_rules:
     platforms: [macos]
     all:
       - id: micro-behaviors/os/security/auth/verify::dscl-password-verification
-      - id: micro-behaviors/ui/dialog/prompt::password-prompt-pattern
+      - id: micro-behaviors/ui/dialog/prompt/credential::password-prompt-pattern
     any:
       - id: micro-behaviors/os/security/keychain::macos-keychain-unlock-command
       - id: micro-behaviors/os/privilege/elevation::sudo-password-on-stdin
@@ -145,8 +141,25 @@ composite_rules:
     all:
       - id: micro-behaviors/os/security/keychain::security-cli-keychain-password-query
       - id: micro-behaviors/fs/path/credential/password-store::macos-keychain-db-reference
-      - id: micro-behaviors/fs/path/credential/password-store::chrome-safe-storage
+      - id: micro-behaviors/os/security/keychain::chrome-safe-storage
       - id: micro-behaviors/os/application/target/wallet::multiple-desktop-wallet-references
       - id: micro-behaviors/os/security/auth/verify::dscl-authonly
       - id: micro-behaviors/process/deploy/interpreter-command::osascript-exec
       - id: micro-behaviors/fs/directory/traverse::cpp-recursive-copy-scaffold
+  # The login keychain file named beside many wallet stores and browser
+  # wallet-extension storage. Wallet apps name their own store, and backup
+  # tools do not single out the keychain file among wallet directories.
+  - id: native-keychain-file-and-wallet-store-targets
+    desc: Keychain file plus many wallet stores
+    crit: hostile
+    conf: 0.93
+    platforms: [macos]
+    for: [macho]
+    all:
+      - id: micro-behaviors/fs/path/credential/password-store::macos-login-keychain
+      - id: micro-behaviors/fs/path/credential/password-store::macos-keychain-db-reference
+      - id: micro-behaviors/fs/path/credential/wallet::multi-desktop-wallet-targets
+      - id: micro-behaviors/fs/path/app-data/browser::browser-wallet-storage-references
+    any:
+      - id: micro-behaviors/process/deploy/interpreter-command::osascript-exec
+      - id: micro-behaviors/process/terminate/signal::killall-terminal-command
