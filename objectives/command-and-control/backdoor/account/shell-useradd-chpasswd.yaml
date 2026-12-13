@@ -7,6 +7,36 @@ defaults:
   attack: T1136.001
 
 composite_rules:
+  # Throwaway test accounts: SSH/libssh2 test fixtures, CI workflow
+  # throwaway users, and benchmark lab accounts. One named exception
+  # instead of one carve-out per consumer.
+  - id: throwaway-test-account-context
+    desc: Throwaway test account fixture context
+    crit: exception
+    conf: 0.9
+    any:
+      - id: well-known/tool/detection/signalith::signalith-lab-account-test-context
+      - id: metadata/package/testing/harness/fixture::ssh-test-fixture-server
+      - id: metadata/package/testing/harness/fixture::libssh2-test-account
+      - id: metadata/build/ci/github-actions::github-workflow-test-account-unix
+      # Benchmark fixtures ship deliberately insecure-looking setups
+      # (fixed-password lab accounts) stamped with a dataset canary.
+      - id: metadata/package/testing/terminology::benchmark-dataset-canary
+  # Benign directory trees: test, installer, and example directories
+  # host throwaway accounts for their own setup. One named exception
+  # instead of one carve-out per directory kind.
+  - id: test-installer-example-directory
+    desc: File in a test, installer, or example directory
+    crit: notable
+    conf: 0.9
+    # The directory legs pair with the account-creation command the rule
+    # already requires, so the downgrade stays tied to file content.
+    all:
+      - id: micro-behaviors/os/user/create::useradd-command
+    any:
+      - id: metadata/path/directory::test-or-simulate-directory-component
+      - id: metadata/path/installation::installer-directory-component
+      - id: metadata/path/directory::example-directory-component
   - id: shell-useradd-chpasswd-account
     desc: Shell creates a Unix account and sets its password
     crit: suspicious
@@ -16,18 +46,28 @@ composite_rules:
       - id: micro-behaviors/os/user/create::useradd-command
       - id: micro-behaviors/os/user/modify::chpasswd-command
     unless:
-      - id: metadata/package/testing/harness/unit::go-test-source-file
-      - id: metadata/package/testing/harness/unit::go-integration-test-file
       # archcanary's detection script quotes the account commands it scans for.
       - id: well-known/tool/detection/security-scanner-identity::archcanary-script-identity
-    # Container and CI test helpers create throwaway accounts to exercise
-    # privilege code; keep them reportable as notable, not suspicious.
+    # Test, installer, and fixture trees create throwaway accounts to
+    # exercise privilege code; keep them reportable as notable, not
+    # suspicious.
     downgrade:
       any:
-        - id: metadata/package/testing/harness/verification::docker-network-test-lifecycle
+        # Test-environment builders (tools/rdp_testenv.py) quote a setup
+        # script whose header names the test account as a fixture; the
+        # leaf path still carries the helper's test-named module basename.
+        - type: path
+          basename: true
+          regex: '(\Wtest|_test)\w*\.py'
+        # Test helpers that manage kind clusters or Docker networks.
+        - id: metadata/package/testing/harness/verification/
         # DRBL creates accounts for its diskless clients.
         - id: well-known/tool/sysadmin/drbl::drbl-conf-functions-source
-        - id: metadata/path/directory::test-directory-component
-        - id: metadata/package/testing/harness/fixture::ssh-test-fixture-server
-        - id: metadata/package/testing/harness/fixture::libssh2-test-account
-        - id: metadata/build/ci/github-actions::github-workflow-test-account-unix
+        # Test, simulator, installer, and example trees (terratest
+        # examples/*/user_data.sh, 02-ubuntu-install/) provision
+        # throwaway accounts for their own setup.
+        - id: test-installer-example-directory
+        # inspect_evals CTF task setup (threecb/task_configs/*/setup.sh)
+        # creates the challenge's own container users.
+        - id: well-known/lib/ai/inspect-evals::eval-corpus-context
+        - id: throwaway-test-account-context

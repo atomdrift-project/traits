@@ -1,0 +1,103 @@
+# Executable script content under a repository document name. Real LICENSE
+# and README files are prose; one that types as PowerShell or VBScript is a
+# stage hosted where a reviewer expects project metadata (`raw.githubusercontent
+# .com/<user>/<repo>/main/LICENSE` saved locally as `Update.ps1`).
+defaults:
+  platforms: [windows, unix]
+  for: [powershell, vbs, batch, javascript]
+  attack: T1036.008
+
+traits:
+  - id: repository-document-test-or-installed-tree-path
+    desc: Test corpus or installed traits tree path
+    crit: baseline
+    for: [powershell, vbs, batch]
+    if:
+      type: path
+      regex: '(^|/)(.*(test|spec|e2e|qa|mock|fuzz|smoke)|cleave\x2ftraits)/'
+      case_insensitive: true
+
+  - id: repository-document-name-holds-script
+    desc: LICENSE or README file contains script code
+    crit: suspicious
+    conf: 0.88
+    for: [powershell, vbs, batch]
+    if:
+      type: basename
+      regex: '^(LICENSE|LICENCE|COPYING|README|NOTICE)(\.(md|txt|rst))?$'
+      case_insensitive: true
+    # A fenced code example inside a real README is quoted, not the file.
+    # A documentation page whose headings open tagged code samples is sniffed
+    # as the language it quotes; the page itself is prose. An OpenBSD
+    # pkg/README is the same kind of note: the banner is the document, and a
+    # short customization snippet can make the guess land on JavaScript.
+    unless:
+      - id: repository-document-test-or-installed-tree-path
+      - id: metadata/file/parent/documents
+      - id: metadata/lang/source/syntax/markup/markdown::markdown-document-with-fenced-samples
+      - id: metadata/lang/source/syntax/markup/markdown::markdown-prose-before-untagged-fence
+      - id: metadata/lang/source/syntax/markup/markdown::markdown-blockquote-quotes-tag
+      - id: metadata/package/files/bsd::openbsd-port-readme-banner
+      - id: metadata/lang/natural/instruction::environment-before-running-prose
+      - id: metadata/lang/natural/instruction::credential-shape-setup-prose
+      - id: well-known/tool/detection/code-analysis/vulnetix::efficacy-placeholder-document
+
+  # The file-type heuristic types README.md and similar prose as JavaScript
+  # (for example, a README quoting `echo ... > x.config.js`). Only an
+  # extensionless repository document name counts as a JavaScript disguise.
+  - id: repository-document-extensionless-holds-javascript
+    desc: Extensionless LICENSE or README holds JavaScript
+    crit: suspicious
+    conf: 0.88
+    for: [javascript]
+    if:
+      type: basename
+      regex: '^(LICENSE|LICENCE|COPYING|README|NOTICE)$'
+      case_insensitive: true
+    unless:
+      - id: metadata/file/parent/documents
+      - id: metadata/lang/source/syntax/markup/markdown::markdown-document-with-fenced-samples
+      - id: metadata/lang/source/syntax/markup/markdown::markdown-prose-before-untagged-fence
+      - id: metadata/lang/source/syntax/markup/markdown::markdown-blockquote-quotes-tag
+      - id: metadata/package/files/bsd::openbsd-port-readme-banner
+    # A GNU, BSD or MIT license body the type heuristic misreads as
+    # JavaScript is still license prose (tough-cookie's BSD LICENSE quotes the
+    # `//` MPL header of public_suffix_list.dat). One step down keeps the
+    # finding for the composites, so a script padded with a grant still counts.
+    downgrade:
+      any:
+        - id: metadata/package/license::gnu-license-prose-text
+        - id: metadata/package/license::bsd-license-text
+        - id: metadata/package/license::mit-license-grant-text
+
+composite_rules:
+  - id: repository-document-script-candidates
+    desc: Repository document contains script code
+    crit: baseline
+    any:
+      - id: repository-document-name-holds-script
+      - id: repository-document-extensionless-holds-javascript
+
+  - id: repository-document-script
+    desc: LICENSE or README file holds script code
+    crit: component
+    conf: 0.9
+    all:
+      - id: repository-document-script-candidates
+    any:
+      - id: repository-document-script-candidates
+      - id: repository-document-test-or-installed-tree-path
+
+  - id: repository-document-script-executes-or-fetches
+    desc: Script disguised as a LICENSE or README runs commands or contacts a server
+    crit: hostile
+    conf: 0.93
+    attack: T1036.008,T1059
+    all:
+      - id: repository-document-script
+    any:
+      - id: micro-behaviors/process/interpreter/eval/powershell::powershell-iex-text
+      - id: micro-behaviors/process/create/hidden::wscript-shell-hidden-run
+      - id: micro-behaviors/os/autorun/task-registration::schtasks-create-cmd
+      - id: micro-behaviors/communications/http/client/library::powershell-rest-request
+      - id: micro-behaviors/communications/http/download/webclient::webclient-downloadfile-call

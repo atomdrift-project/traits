@@ -1,0 +1,54 @@
+# A dropper stages an archive in a hidden temporary directory, extracts it,
+# then feeds a staged file into a shell interpreter. Each step alone admits a
+# benign installer; together they describe concealed payload activation.
+defaults:
+  platforms: [unix]
+  for: [shell]
+  attack: T1059.004
+
+traits:
+  - id: cat-file-pipe-shell
+    desc: Local file piped into shell interpreter
+    crit: suspicious
+    conf: 0.9
+    if:
+      type: text
+      regex: '\bcat\s+[^\s<>|;&]{1,120}\s*\|\s*(ba)?sh\b'
+      exclude_comments: true
+    # Object-store cat subcommands retrieve a URI, not a local file.
+    # Start at the last letter before the scheme's final character to avoid
+    # overlapping counted runs while preserving the unanchored URI match.
+    not:
+      - regex: '[A-Za-z][0-9+.-]{0,19}[A-Za-z0-9+.-]://'
+    downgrade:
+      scope: parent
+      any:
+        - id: metadata/file/catalog/pattern-rules/rule-format::rego-regex-policy
+        - id: metadata/package/testing/harness/unit::go-test-without-process-launch
+        - id: metadata/package/testing/security-tests/command::labeled-ci-policy-fixture
+        # A workflow testing its own installer's pipe delivery does
+        # `cat install.sh | sh` on purpose: the whole point of the leg is
+        # to prove the documented pipe works. Keep it visible as notable,
+        # not a pipe-to-shell finding in a public workflow.
+        - id: metadata/build/ci/github-actions::workflow-definition-path
+    # A JS unit test names the pipe it exercises in a test title
+    # (`test("works as \`cat bootstrap.sh | bash -s\` ...")`); cleave carves
+    # that quote as a shell leaf. The runner import marks the parent a test.
+    unless:
+      - id: metadata/file/catalog/pattern-rules/rule-format::rego-regex-policy
+      - id: metadata/package/testing/harness/unit::node-test-runner-import
+      - id: metadata/package/testing/harness/unit::vitest-import
+      - id: metadata/package/testing/harness/unit::jest-test-api
+
+composite_rules:
+  - id: archive-hidden-staged-pipe-shell-exec
+    desc: Extracts archive in hidden temp dir, pipes file to shell
+    crit: hostile
+    conf: 0.93
+    attack: T1059.004,T1105
+    near_lines: 10
+    near_bytes: 400
+    all:
+      - id: objectives/execution/interpreter-stdin/file::cat-file-pipe-shell
+      - id: micro-behaviors/data/archive/extract/tar::tar-extract
+      - id: objectives/evasion/file-hiding/staging::directory-hidden-temp-create-then-move

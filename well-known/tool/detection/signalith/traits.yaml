@@ -1,0 +1,155 @@
+# Signalith is an open-source SIEM. Its internal/sample package generates
+# fictional telemetry, including attack stories, so the built-in detections
+# have deterministic sample events to run against. Those stories quote
+# attack command lines as log content; the strings are never executed.
+defaults:
+  platforms: [unix, windows]
+  crit: notable
+  conf: 0.99
+
+traits:
+  - id: signalith-sample-story-methods
+    desc: Writes Signalith sample attack-story telemetry
+    for: [go]
+    if:
+      type: text
+      regex: 'func \(g \*gen\) (attacks|phishingIntrusion|ransomwarePrep)\('
+
+  - id: signalith-sample-network-methods
+    desc: Signalith sample network story writers
+    for: [go]
+    if:
+      type: text
+      regex: 'func \(g \*gen\) (dnsTunnel|plantIntrusion|otModbus)\('
+
+  - id: signalith-sample-event-methods
+    desc: Signalith sample event log field writers
+    for: [go]
+    if:
+      type: text
+      regex: 'func \(g \*gen\) (zeekLookup|sysmonProc|sshLogin|sudoRun|logonWin)\('
+
+  - id: signalith-sample-record-methods
+    desc: Signalith sample background record writers
+    for: [go]
+    if:
+      type: text
+      regex: 'func \(g \*gen\) (vulnerabilityScan|background|networkHygiene)\('
+
+  - id: signalith-sample-account-methods
+    desc: Signalith sample account story writers
+    for: [go]
+    if:
+      type: text
+      regex: 'func \(g \*gen\) (benignLookalikes|procWin|accountCreatedWin)\('
+
+  - id: signalith-detection-pack-data
+    desc: Vendored detection-pack lookup file
+    for: [text, data, json, xml, markdown, powershell, shell]
+    if:
+      type: path
+      regex: 'detect/packs/'
+
+  - id: signalith-detection-pack-lookup-header
+    desc: Detection lookup CSV header row
+    for: [text, data]
+    if:
+      type: text
+      regex: '(command,toolkit,match,description|lolbas_file_name,lolbas_file_path)'
+
+  - id: signalith-agent-deployment-api
+    desc: Signalith agent deployment API reference
+    for: [powershell, shell, text, data]
+    if:
+      type: text
+      regex: 'api/agent/(config|program|install\.ps1)|api/cluster/join/binary|function Sig-Get'
+
+  # The final exam uses a second generator, separate from internal/sample.
+  # Its process records are passed to the same synthetic Sysmon writer.
+  - id: signalith-final-intrusion-method
+    desc: Defines world intrusion builder
+    for: [go]
+    if:
+      type: text
+      substr: 'func (w *world) buildIntrusion()'
+
+  - id: signalith-final-process-record-call
+    desc: Calls world process record method
+    for: [go]
+    if:
+      type: symbol
+      kind: call
+      exact: w.procCreate
+
+  - id: signalith-lab-event-query-assertions
+    desc: Asserts telemetry datamodel query results
+    for: [shell]
+    count_min: 2
+    if:
+      type: text
+      regex: '(?m)^expect_events "[^"\n]{1,80}" "datamodel='
+
+  - id: signalith-lab-event-assertion-helper
+    desc: Defines telemetry event assertion helper
+    for: [shell]
+    if:
+      type: text
+      substr: 'expect_events() {'
+
+composite_rules:
+  - id: signalith-final-data-context
+    desc: Training intrusion generator writes synthetic process records
+    crit: exception
+    for: [go]
+    all:
+      - id: signalith-final-intrusion-method
+      - id: signalith-final-process-record-call
+    # A generator that launches the commands is an executable attack test.
+    unless:
+      - id: metadata/package/testing/harness/unit::go-os-exec-import-path
+      - id: metadata/package/testing/harness/unit::go-direct-process-start-call
+
+  - id: signalith-lab-account-test-context
+    desc: Telemetry integration test asserts events and removes its account
+    crit: exception
+    for: [shell]
+    platforms: [unix]
+    all:
+      - id: signalith-lab-event-query-assertions
+      - id: signalith-lab-event-assertion-helper
+      - id: micro-behaviors/os/user/delete::userdel-command
+
+  - id: signalith-sample-data-context
+    desc: Signalith synthetic telemetry generator source
+    crit: exception
+    conf: 0.99
+    for: [go]
+    any:
+      - id: signalith-sample-story-methods
+      - id: signalith-sample-network-methods
+      - id: signalith-sample-event-methods
+      - id: signalith-sample-record-methods
+      - id: signalith-sample-account-methods
+      - id: signalith-final-data-context
+
+  - id: signalith-sample-data-archive-context
+    desc: Signalith sample generator in packaged artifact
+    crit: exception
+    conf: 0.99
+    scope: archive
+    for: [zip, go]
+    any:
+      - id: signalith-sample-story-methods
+      - id: signalith-sample-network-methods
+      - id: signalith-sample-event-methods
+      - id: signalith-sample-record-methods
+      - id: signalith-sample-account-methods
+
+  - id: signalith-detection-pack-context
+    desc: Signalith vendored detection-pack data file
+    crit: exception
+    conf: 0.99
+    for: [text, data, json, xml, markdown, powershell, shell]
+    any:
+      - id: signalith-detection-pack-data
+      - id: signalith-detection-pack-lookup-header

@@ -12,18 +12,26 @@ traits:
     if:
       type: text
       regex: '(?m)^[ \t]*(sudo[ \t]+)?ufw[ \t]+disable([ \t;]|$)'
-  - id: netsh-firewall-off-command
-    desc: Windows Firewall disable command text via netsh
+  # The three command shapes feed netsh-firewall-off, which alone reports.
+  - id: netsh-advfirewall-off-command
+    desc: Netsh firewall profile-disable command
     crit: component
     conf: 0.95
-    platforms:
-      - windows
+    platforms: [windows]
     if:
       type: text
-      # Match the disable grammar, not the co-occurrence: permission denylists
-      # and docs name "netsh advfirewall" beside other tools' verbs ("ufw
-      # disable"), which a flat span read as a firewall disable.
-      regex: '(^|[^$])netsh\s+(advfirewall\s+set\s+\S+\s+state\s+off|firewall\s+set\s+opmode\s+disable)'
+      regex: '(^|[^$\w.-])netsh(\.exe)?\s+advfirewall\s+set\s+\S{1,24}\s+state\s+off\b'
+      case_insensitive: true
+      exclude_comments: true
+  - id: netsh-legacy-firewall-off-command
+    desc: Netsh legacy firewall-disable command
+    crit: component
+    conf: 0.95
+    platforms: [windows]
+    if:
+      type: text
+      regex: '(^|[^$\w.-])netsh(\.exe)?\s+firewall\s+set\s+opmode\s+disable\b'
+      case_insensitive: true
       exclude_comments: true
   - id: firewall-disable-cli-option
     desc: Script accepts a --disable-firewall option
@@ -52,16 +60,16 @@ traits:
       regex: '(?i)throwaway (test )?(vm|machine|host|box)'
   # Windows script harness path only: Python and other script trees reuse
   # test/ directories without any firewall meaning.
-  - id: firewall-test-harness-path
-    desc: Script path sits in a test tree
-    crit: notable
-    conf: 0.9
-    for: [powershell, batch, vbs]
-    platforms: [windows]
-    if:
-      type: path
-      regex: '(^|[\\/])test[\\/]'
 composite_rules:
+  # Preserve the existing ID for both command grammars and its consumers.
+  - id: netsh-firewall-off-command
+    desc: Windows Firewall disable command text via netsh
+    crit: component
+    conf: 0.95
+    platforms: [windows]
+    any:
+      - id: netsh-advfirewall-off-command
+      - id: netsh-legacy-firewall-off-command
   # Test harnesses that switch the firewall off on a disposable VM are
   # provisioning, not evasion. Both legs are required: the text alone or the
   # path alone is common in ordinary test code.
@@ -73,7 +81,7 @@ composite_rules:
     platforms: [windows]
     all:
       - id: firewall-test-vm-throwaway-text
-      - id: firewall-test-harness-path
+      - id: metadata/path/directory::windows-script-under-test-directory
   # Test harnesses and fixtures that switch the firewall off on purpose. Each
   # leg is one such context; the downgrade below reads them as a single one.
   - id: firewall-off-test-harness-context
@@ -89,9 +97,10 @@ composite_rules:
     crit: suspicious
     conf: 0.95
     platforms: [windows]
-    all:
-      - id: objectives/impact/degrade/firewall/disable::netsh-firewall-off-command
+    if:
+      id: objectives/impact/degrade/firewall/disable::netsh-firewall-off-command
     unless:
+      - id: metadata/file/format/security-corpus/detection-catalog::detection-command-catalog-context
       - id: well-known/tool/detection/pattern-catalog/threat-signature::embedded-sigma-binary-rule-catalog
       - id: well-known/tool/detection/pattern-catalog/rule-table::rule-catalogue-module
       - id: micro-behaviors/os/security/command-policy/gate::native-command-guard-policy
@@ -106,6 +115,25 @@ composite_rules:
         # AKS Windows node bootstrap turns the host firewall off on purpose
         # while it provisions the Kubernetes node (Azure/AgentBaker).
         - id: metadata/path/software::azure-agentbaker-tree
+  # Benign context for a UFW disable command: products that enable UFW or manage
+  # its rules, recognized network-management products, and installers that offer
+  # the disable behind a prompt. Each keeps the command visible at a lower
+  # severity rather than removing it.
+  - id: ufw-disable-benign-context
+    desc: Product or installer context that explains a UFW disable command
+    crit: exception
+    conf: 0.9
+    any:
+      - id: objectives/impact/degrade/firewall/disable::ufw-administration-context
+      - id: objectives/impact/degrade/firewall/disable::recognized-network-management
+      - id: objectives/impact/degrade/firewall/disable::incus-provisioning-firewall-context
+      - id: well-known/lib/cloud/hashicorp/nomad/
+      - id: well-known/tool/detection/pattern-catalog/
+      - id: well-known/tool/detection/innerwarden/
+      # FOG's installer offers to disable the local firewall behind a y/N prompt.
+      - id: well-known/app/infrastructure/fog-project::project-identity
+      # kURL's preflight offers to disable UFW before installing Kubernetes.
+      - id: well-known/tool/sysadmin/kubernetes/bootstrap::kurl-ufw-preflight-context
   - id: ufw-disable
     desc: UFW disable command
     crit: suspicious
@@ -114,19 +142,13 @@ composite_rules:
       - id: objectives/impact/degrade/firewall/disable::ufw-disable-command
     unless:
       - id: well-known/tool/development/lint/linter::zshellcheck-cli
+      # A compiled module that holds a labelled command-risk corpus quotes the
+      # command as a training example, not as an action.
+      - id: metadata/file/format/security-corpus/payload::pyc-command-risk-corpus-docstring
     downgrade:
       any:
         # These contexts can explain the command without making it disappear.
-        - id: objectives/impact/degrade/firewall/disable::ufw-administration-context
-        - id: objectives/impact/degrade/firewall/disable::recognized-network-management
-        - id: objectives/impact/degrade/firewall/disable::incus-provisioning-firewall-context
-        - id: well-known/lib/cloud/hashicorp/nomad/
-        - id: well-known/tool/detection/pattern-catalog/
-        - id: well-known/tool/detection/innerwarden/
-        # FOG's installer offers to disable the local firewall behind a y/N prompt.
-        - id: well-known/app/infrastructure/fog-project::project-identity
-        # kURL's preflight offers to disable UFW before installing Kubernetes.
-        - id: well-known/tool/sysadmin/kubernetes/bootstrap::kurl-ufw-preflight-context
+        - id: ufw-disable-benign-context
   # Software that also enables UFW, or manages its rules (a firewall panel
   # such as ServerBox offering disable beside rule edits), administers the
   # firewall rather than tearing it down.

@@ -22,15 +22,6 @@ traits:
       type: text
       word: New-LocalUser
 
-  - id: administrators-group-sid
-    desc: Windows administrators group SID
-    for: [javascript, powershell]
-    crit: notable
-    attack: none
-    if:
-      type: text
-      substr: S-1-5-32-544
-
   - id: powershell-target-group-add
     desc: References local group membership cmdlet
     for: [javascript, powershell]
@@ -68,8 +59,33 @@ composite_rules:
     all:
       - id: powershell-userlist-zero-write
       - id: powershell-local-user-create
-      - id: administrators-group-sid
+      - id: micro-behaviors/os/user/lookup::administrators-group-sid
       - id: powershell-target-group-add
+
+  # Native binaries call NetUserAdd and write the SpecialAccounts UserList value
+  # through the registry API, so the script rules above never see them. Both
+  # legs are notable atoms in the same file. Reason's srt-win sandbox provisions
+  # its own sandbox account and hides that account from the logon screen; the
+  # PDB marker identifies that installer, not a logon-persistence backdoor.
+  - id: native-hidden-local-user-provision
+    desc: Native code creates a user and hides it from logon
+    crit: suspicious
+    conf: 0.9
+    attack: T1564.002,T1136.001
+    for: [pe]
+    scope: file
+    all:
+      - id: micro-behaviors/os/registry/policy/reference::winlogon-special-accounts-user-list
+      - id: micro-behaviors/os/user/create::net-user-add-api
+    unless:
+      - id: well-known/tool/development/runtime/srt::srt-win-pdb-path
+    # webengine.dll (IIS ASP.NET support) provisions its IUSR_ worker account
+    # and hides it under SpecialAccounts\UserList. Its Microsoft Authenticode
+    # chain and image digest verify, so this is the platform's own behavior:
+    # demote one step to notable rather than dropping it.
+    downgrade:
+      any:
+        - id: metadata/signature/verified/microsoft::intact-microsoft-code-signing-chain
 
   - id: winlogon-specialaccounts-hidden-user
     desc: SpecialAccounts hides user from logon screen

@@ -1,0 +1,84 @@
+# Python HTTP C2 tasking server that tracks checking-in agents via custom
+# headers, dequeues Base64-encoded commands into JSON polling responses, and
+# decodes Base64 command output telemetry posted back by agents.
+#
+# The queue and agent-tracking legs require the C2-specific shapes only:
+# a deque/queue-backed or task-named task queue, and agent state keyed by a
+# client identifier with a check-in timestamp. Generic list/dict .pop()
+# calls and "last_seen" fields in static data records do not qualify, so a
+# benign API or mock server that merely serves task and status records,
+# moves Base64 images, and reads an X- routing header stays clear.
+defaults:
+  for: [python]
+  platforms: [unix, windows]
+  attack: T1071.001,T1132.001
+
+traits:
+  - id: python-deque-task-queue
+    desc: Task queue uses deque or Queue
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'deque\s*\(|queue\.Queue|\.popleft\s*\('
+
+  - id: python-named-task-queue-pop
+    desc: Pops from a task-named queue
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(tasks?|jobs?|commands?|pending)\s*\.pop(left)?\s*\('
+
+  - id: python-agent-keyed-last-seen
+    desc: Agent state keyed by client ID
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      exclude_comments: true
+      # Or the request handler's peer tuple (self.client_address[0]) stored beside
+      # a last-seen time; the bare tuple read is routine in any HTTP handler.
+      regex: '(agents?|clients?)\[[^\]]{1,30}\][^\n]{0,40}last_seen|\.client_address\[.{0,50}last_seen'
+
+  - id: python-agent-queue-depth
+    desc: Reads an agent or client queue depth
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      exclude_comments: true
+      # A bare queue_depth is ordinary logging and metrics.
+      regex: '\b(agent|client)s?\w*\.queue_depth\b'
+
+composite_rules:
+  - id: python-task-queue-dequeue
+    desc: Dequeues task from Python queue
+    crit: component
+    conf: 0.8
+    any:
+      - id: python-deque-task-queue
+      - id: python-named-task-queue-pop
+
+  - id: python-agent-tracking-map
+    desc: Stores agent state keyed by client ID
+    crit: notable
+    conf: 0.85
+    any:
+      - id: python-agent-keyed-last-seen
+      - id: python-agent-queue-depth
+
+  - id: python-http-c2-tasking-server
+    desc: Python HTTP server tracks agents and relays Base64 tasks and output
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: micro-behaviors/communications/http/server/framework::server-python
+      - id: micro-behaviors/communications/http/header/custom::python-request-x-header-get
+      - id: micro-behaviors/data/format/json::map-command-result-schema
+      - id: micro-behaviors/data/encode/base64/primitive::b64encode-call
+      - id: micro-behaviors/data/decode/base64/call::b64decode-call
+      - id: python-task-queue-dequeue
+      - id: python-agent-tracking-map

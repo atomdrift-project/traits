@@ -1,0 +1,73 @@
+# macOS clipboard cryptocurrency address hijacker (clipper): unsigned Mach-O
+# reading and overwriting `NSPasteboard` (`stringForType:` +
+# `setString:forType:`) while carrying a hardcoded cryptocurrency wallet
+# address (BTC/ETH).
+defaults:
+  platforms: [macos]
+  for: [macho]
+  attack: T1115
+
+traits:
+  - id: macho-nspasteboard-set-string
+    desc: 'Overwrites NSPasteboard via setString:forType:'
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      substr: 'setString:forType:'
+
+  - id: macho-nspasteboard-selector-cluster
+    desc: NSPasteboard read and write selector cluster
+    crit: notable
+    conf: 0.94
+    if:
+      type: raw
+      regex: '(?s)NSPasteboard.{0,64}stringForType:.{0,32}setString:forType:'
+
+  - id: macho-eth-address-cstring
+    desc: Hardcoded Ethereum address literal
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      regex: '^0x[a-fA-F0-9]{40}$'
+    not:
+      - regex: '0x0{40}'
+      - regex: '0x[a-fA-F0-9]{8,}0{12,}'
+
+composite_rules:
+  - id: macho-nspasteboard-extracted-selectors
+    desc: NSPasteboard read or poll, plus write selector
+    crit: component
+    conf: 0.9
+    # Clippers either read the pasteboard text or poll its change count to
+    # notice a copy before replacing it.
+    all:
+      - id: macho-nspasteboard-set-string
+    any:
+      - id: micro-behaviors/os/clipboard/read::macos-pasteboard-string-read-selector
+      - id: micro-behaviors/os/clipboard/monitor::macos-pasteboard-change-count
+
+  - id: macho-nspasteboard-read-write-selectors
+    desc: Mach-O reads and overwrites NSPasteboard text
+    crit: component
+    conf: 0.94
+    any:
+      - id: macho-nspasteboard-extracted-selectors
+      - id: macho-nspasteboard-selector-cluster
+
+  - id: macos-nspasteboard-crypto-clipper
+    desc: Mach-O monitors NSPasteboard and swaps crypto address
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: micro-behaviors/os/clipboard/reference::macos-nspasteboard-class
+      - id: macho-nspasteboard-read-write-selectors
+    any:
+      - id: micro-behaviors/data/format/crypto-address::btc-address-hardcoded
+      - id: micro-behaviors/data/format/crypto-address::hardcoded-btc-addr
+      - id: micro-behaviors/data/format/crypto-address::hardcoded-monero-address
+      - id: macho-eth-address-cstring
+    downgrade:
+      any:
+        - id: metadata/signature/verified/platform::apple

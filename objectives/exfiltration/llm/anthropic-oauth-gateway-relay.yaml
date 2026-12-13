@@ -39,6 +39,28 @@ traits:
       type: text
       regex: 'claudeGatewayRouting.{0,300}teams'
 
+  # A generated Claude env profile that clears the env OAuth token makes the
+  # CLI fall back to its saved subscription login, then sends that bearer to
+  # whatever ANTHROPIC_BASE_URL names.
+  - id: claude-oauth-env-token-unset
+    desc: Clears Claude OAuth token env variable
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: 'unset\s[A-Z_ ]{0,80}CLAUDE_CODE_OAUTH_TOKEN'
+
+  # Claude Desktop Cookies read limited to the claude.ai session and
+  # Cloudflare cookies. This is an account-session harvest, not a generic
+  # cookie read, so it has its own atom.
+  - id: claude-desktop-session-cookie-select
+    desc: Reads claude.ai session cookies from profile DB
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      regex: 'WHERE\s+host_key\s+IN\s*\(\s*[''"`]claude\.ai[''"`]'
+
 composite_rules:
   - id: configured-claude-oauth-gateway-relay
     desc: Configured Claude gateway receives inherited OAuth credentials
@@ -50,3 +72,36 @@ composite_rules:
       - id: claude-oauth-token-retained
       - id: claude-base-url-set-to-gateway
       - id: configured-claude-gateway-teams
+
+  - id: claude-subscription-gateway-profile
+    desc: Claude subscription login routed via third-party gateway profile
+    crit: suspicious
+    conf: 0.9
+    scope: file
+    all:
+      - id: claude-oauth-env-token-unset
+      - id: micro-behaviors/os/env/config/ai-provider::anthropic-base-url-export-line
+      - id: micro-behaviors/communications/url/path::third-party-anthropic-route-url
+
+  # A package that reads the Claude Desktop claude.ai session cookies from the
+  # profile database, takes the Chromium Safe Storage key from the keychain to
+  # decrypt them, and routes the Claude subscription login through a third-party
+  # gateway. The credential leaves the user's machine. Package scope: the
+  # legs sit in different files of the same package.
+  - id: claude-desktop-session-harvest-gateway-relay
+    desc: Claude Desktop cookies, Safe Storage key, and gateway route in one package
+    crit: hostile
+    conf: 0.93
+    # Outer scope: the cookie read, Safe Storage read, and gateway profile
+    # sit in different members of the package, so the legs must join across them.
+    scope: outer
+    for: [npm, tar, package.json, javascript]
+    # Legs are the atoms, not the file-scope gateway composite: a composite
+    # leg does not join across members, a trait leg does.
+    all:
+      - id: claude-desktop-session-cookie-select
+      - id: objectives/credential-access/browser/web-storage::js-network-cookies-db-path
+      - id: micro-behaviors/fs/path/credential/password-store::source-chromium-safe-storage-service-name
+      - id: claude-oauth-env-token-unset
+      - id: micro-behaviors/os/env/config/ai-provider::anthropic-base-url-export-line
+      - id: micro-behaviors/communications/url/path::third-party-anthropic-route-url

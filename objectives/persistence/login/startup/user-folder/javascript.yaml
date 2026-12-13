@@ -10,25 +10,10 @@ defaults:
 # and can take it back. A persistence implant arms itself and never ships the
 # off switch, so the hidden-window launcher stays suspicious for these tools.
 # An uninstall path that tears down the tool's other login services counts as
-# the same off switch.
+# the same off switch. So does a LaunchAgent half in the same file: a
+# RunAtLoad plist plus launchctl unload/bootout is the macOS service the
+# Windows Startup VBS is standing in for, not a second implant.
 traits:
-  - id: autostart-command-function
-    desc: Function named for autostart or auto-launch
-    crit: notable
-    conf: 0.95
-    if:
-      type: symbol
-      kind: function
-      # The trailing \w run puts the name's suffix inside the match so the
-      # exclusion below can see it: the matcher only hands the matched text
-      # to `not`, never the surrounding symbol name.
-      regex: '(?i)(auto.?start|auto.?launch|login.?item)\w{0,12}'
-    # hls.js names its playlist auto-load configuration `autoStartLoad` and
-    # the loader gate `checkAutostartLoad`: media playback, not login
-    # persistence. The library ships inside thousands of client bundles.
-    not:
-      - regex: '(?i)startload'
-
   - id: cli-autostart-on-invocation
     desc: Documented autostart on invocation
     crit: notable
@@ -51,9 +36,20 @@ composite_rules:
     crit: exception
     conf: 0.95
     all:
-      - id: autostart-command-function
+      - id: metadata/lang/source/naming/function/autostart::autostart-command-function
       - id: cli-autostart-on-invocation
       - id: cli-autostart-off-invocation
+
+  # Same-file LaunchAgent registration is the other half of a user service
+  # installer. Unload/bootout is the off switch; the plist is the service.
+  - id: launchagent-unload-with-runatload-plist
+    desc: LaunchAgent unload pairs with a RunAtLoad plist
+    crit: exception
+    conf: 0.93
+    platforms: [macos, unix]
+    all:
+      - id: micro-behaviors/os/service/launchd/config::embedded-runatload-true
+      - id: micro-behaviors/os/service/uninstall::node-launchagent-removal
 
   - id: js-startup-vbs-launcher-written-synchronously
     desc: JavaScript writes a hidden VBS launcher into the Startup folder
@@ -61,10 +57,13 @@ composite_rules:
     attack: T1547.001,T1059.005
     # A cross-platform service installer that also unloads its LaunchAgent
     # and disables its systemd unit ships the same off switch as a toggle.
+    # A RunAtLoad plist with launchctl unload is that LaunchAgent half when
+    # the installer has no systemd unit.
     downgrade:
       any:
         - id: user-invoked-autostart-toggle
         - id: micro-behaviors/os/service/uninstall::node-dual-service-manager-removal
+        - id: launchagent-unload-with-runatload-plist
     all:
       - id: micro-behaviors/fs/path/autostart::javascript-startup-path-component-list
       - id: micro-behaviors/fs/write/file/full/call::node-write-file-sync-join-path
@@ -76,6 +75,10 @@ composite_rules:
     desc: Windows Startup folder persistence via JavaScript
     conf: 0.95
     attack: T1547.001
+    # Scheduled-task test helpers stage a fake Windows profile whose
+    # Startup path is fixture data (OpenClaw schtasks-fixtures.ts).
+    unless:
+      - id: metadata/path/directory::test-helper-directory-component
     all:
       - id: micro-behaviors/fs/path/autostart::windows-startup-directory
       - id: micro-behaviors/fs/write/file/full/call::write-file-async

@@ -18,7 +18,7 @@ traits:
 
   - id: chmod-make-executable
     desc: chmod adds executable permissions
-    # Neutral capability: `chmod +x` / `chmod 0?7[57][57]`. Building block for
+    # Neutral capability: `chmod +x` / `chmod 0?7xx` (owner-executable). Building block for
     # the language-agnostic fetch->chmod->exec dropper composites in
     # objectives/command-and-control/dropper/, which reference it cross-dir --
     # including a Dockerfile RUN line, a native IoT ELF's embedded command
@@ -29,12 +29,15 @@ traits:
     for: [source, manifests, dockerfile, elf, macho, lua, applescript, -pyproject.toml, -composer.json]
     if:
       type: text
-      regex: 'chmod\s+(\+x|0?7[57][57])(\s|$)'
+      # The visible chmod finding: its sibling atoms (absolute, quoted or
+      # variable targets, 0755, numeric modes) are components on the same line,
+      # so this one also takes `u+x`/`a+x` and owner-execute 1xx/3xx/5xx modes.
+      regex: 'chmod\s+(-\w+\s+)?([ugoa]*\+[rwX]*x|0?[1357][0-7]{2})(\s|$)'
     unless:
       - id: well-known/tool/detection/security-remediation::compiled-remediation-catalog
       - id: micro-behaviors/os/security/command-policy/implementation-context::command-policy-implementation-context
       - type: basename
-        regex: '(?i)^(METADATA|PKG-INFO|README(?:\.[^/\\!]*)?)$'
+        regex: '(?i)^(METADATA|PKG-INFO|README(\.[^/\\!]*)?)$'
   - id: composer-chmod-make-executable
     desc: Composer script marks file executable
     crit: notable
@@ -46,10 +49,10 @@ traits:
       # install/update events and custom commands. The consuming objective
       # separately requires a lifecycle chain with the same path throughout.
       path: scripts.*
-      regex: '\bchmod\s+(\+x|0?7[57][57])\s'
+      regex: '\bchmod\s+(\+x|0?7[0-7]{2})\s'
   - id: chmod-exec-var-target
     desc: chmod marks a variable path executable
-    crit: notable
+    crit: component
     conf: 0.9
     # `scripts`, not `shell`: the command text is identical whether it sits in
     # a .sh file or inside os.system("chmod +x ...") / execSync / %x{} in a
@@ -62,7 +65,7 @@ traits:
       type: text
       # Require command position.  A documentation example such as
       # "WARNING: $ chmod +x $HOME/bin/tool" is not an executed chmod call.
-      regex: '(?m)(^|[;&|]\s*|then\s+)\$?\s*chmod\s+(\+x|0?7[57][57])\s+["'']?\$\{?[A-Za-z_]\w*\}?["'']?'
+      regex: '(?m)(^|[;&|]\s*|then\s+)\$?\s*chmod\s+(\+x|0?7[0-7]{2})\s+["'']?\$\{?[A-Za-z_]\w*\}?["'']?'
   - id: chmod-exec-path-var-target
     desc: chmod executable path variable target
     crit: notable
@@ -73,7 +76,7 @@ traits:
       # Download loops commonly append an architecture variable to a staging
       # directory (`chmod +x /tmp/$arch`). Keep this distinct from both a bare
       # variable target and a fully literal path.
-      regex: '(?m)^\s*chmod\s+(\+x|0?7[57][57])\s+["'']?/[^\s;&|]{0,80}\$\{?\w+'
+      regex: '(?m)^\s*chmod\s+(\+x|0?7[0-7]{2})\s+["'']?/[^\s;&|]{0,80}\$\{?\w+'
   - id: chmod-exec-literal-target
     desc: Executable chmod command with literal target
     crit: notable
@@ -91,12 +94,12 @@ traits:
       # The target class admits `~` and `/` so home-relative staging paths
       # (`chmod 755 ~/Movies/Helplog`) match as literal targets; absolute
       # paths keep their own atom below.
-      regex: '(?m)(^|[;&|"''`(/])\s*(busybox\s+)?chmod\s+(\+x|0?7[57][57])\s+[.\w~][\w./-]*'
+      regex: '(?m)(^|[;&|"''`(/])\s*(busybox\s+)?chmod\s+(\+x|0?7[0-7]{2})\s+[.\w~][\w./-]*'
     unless:
       - id: well-known/tool/detection/security-remediation::compiled-remediation-catalog
       - id: micro-behaviors/os/security/command-policy/implementation-context::command-policy-implementation-context
       - type: basename
-        regex: '(?i)^(METADATA|PKG-INFO|README(?:\.[^/\\!]*)?)$'
+        regex: '(?i)^(METADATA|PKG-INFO|README(\.[^/\\!]*)?)$'
   - id: chmod-exec-absolute-path
     desc: chmod executable absolute-path command text
     crit: notable
@@ -114,7 +117,7 @@ traits:
       - id: well-known/tool/detection/security-remediation::compiled-remediation-catalog
       - id: micro-behaviors/os/security/command-policy/implementation-context::command-policy-implementation-context
       - type: basename
-        regex: '(?i)^(METADATA|PKG-INFO|README(?:\.[^/\\!]*)?)$'
+        regex: '(?i)^(METADATA|PKG-INFO|README(\.[^/\\!]*)?)$'
   - id: chmod-exec-app-tree-path
     desc: Sets exec bit in app install tree
     crit: notable
@@ -133,16 +136,19 @@ traits:
     unless:
       - id: well-known/tool/detection/security-remediation::compiled-remediation-catalog
   - id: shell-plus-x
-    desc: chmod +x (make executable)
+    desc: chmod makes a file executable
     conf: 0.75
     for: [shell]
+    # The one shell finding for symbolic modes (+x, u+x, a+rx): parsed calls
+    # only. Numeric modes parse as numbers; shell-owner-executable-numeric-mode
+    # reports those.
     if:
       type: symbol
       kind: call
       exact: chmod
       arg:
         kind: identifier
-        name: +x
+        name_regex: '^[ugoa]*\+[rwX]*x[rwX]*$'
     unless:
       - id: metadata/build/docker::buildkit-dockerfile-frontend
       - id: metadata/file/extension/identity::markdown-file-basename
@@ -174,9 +180,9 @@ traits:
       regex: chmod\s+\+x[a-z0-9_-]{3,64}
     unless:
       - id: well-known/tool/detection/cleave::cleave-static-analysis-context
-      - id: well-known/tool/detection/ascan::ascan-defensive-scanner-context
-      - id: well-known/tool/detection/ascan::ascan-package-context
-      - id: well-known/tool/detection/ascan::ascan-package-path
+      - id: well-known/tool/detection/container/ascan::ascan-defensive-scanner-context
+      - id: well-known/tool/detection/container/ascan::ascan-package-context
+      - id: well-known/tool/detection/container/ascan::ascan-package-path
       - id: metadata/file/catalog/pattern-rules/rule-format::cleave-trait-definition-file
   - id: python-executable
     desc: Python sets executable file permissions
@@ -273,13 +279,6 @@ traits:
     if:
       type: text
       regex: '(?m)^\s*chmod\s+\+x\s+[A-Za-z0-9._-]+\s*$'
-  - id: chmod-plus-x-quoted-path
-    desc: chmod plus-x on a quoted path
-    conf: 0.88
-    for: [shell]
-    if:
-      type: text
-      regex: '(?m)^\s*chmod\s+\+x\s+["''][^"''\n]{1,80}["'']\s*$'
   - id: chmod-exec-local-file
     desc: chmod marks local file executable
     crit: notable
@@ -321,16 +320,8 @@ traits:
     if:
       type: text
       regex: '\bchmod\s+\+x\s+/etc/init\.d/'
-  - id: shell-chmod-0755
-    desc: chmod 0755 command text
-    for: [shell]
-    platforms: [unix]
-    if:
-      type: text
-      substr: "chmod 0755"
-
   - id: shell-owner-executable-numeric-mode
-    desc: chmod owner-executable numeric mode text
+    desc: chmod sets an executable numeric mode
     conf: 0.9
     for: [shell]
     if:
@@ -348,7 +339,7 @@ composite_rules:
       - id: python-stat-iexec-member
   - id: chmod-exec-target
     desc: chmod marks a target path executable
-    crit: notable
+    crit: component
     conf: 0.9
     any:
       - id: chmod-exec-var-target

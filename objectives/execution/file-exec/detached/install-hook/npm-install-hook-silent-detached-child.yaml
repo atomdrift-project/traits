@@ -10,8 +10,8 @@
 # child's payload is hostile or prove that the spawn is reachable at runtime.
 #
 # The package.json of the same npm package must also declare an install
-# lifecycle hook. Package scope keeps a root install hook from joining a
-# detached helper in another workspace module of a monorepo.
+# lifecycle hook. Package scope does not prove that the hook invokes the
+# detached child, which may instead belong to an unrelated CLI command.
 defaults:
   platforms:
   - unix
@@ -23,20 +23,40 @@ defaults:
   - package.json
   - javascript
   attack: T1195.002,T1059.007
+traits:
+  # The lifecycle hook must invoke the install-named file, not just any local
+  # Node script: n8n's preinstall runs block-npm-install.js (an npm blocker)
+  # while the detached spawn sits in an unrelated dev-metrics setup helper.
+  # The path run may only use word chars, dots, slashes, and whitespace so
+  # the hook's basename must START with an install/setup/beacon token:
+  # block-npm-install.js stays out while setup.js, scripts/setup.mjs, and
+  # scripts/postinstall.js match.
+  # A component: alone it restates metadata/package/scripts/entrypoint
+  # (postinstall runs a local Node script); detachment comes from the
+  # composite below.
+  - id: install-hook-runs-install-named-script
+    desc: Install hook runs an install-named Node script
+    crit: component
+    conf: 0.95
+    for: [package.json]
+    if:
+      type: text
+      regex: '"(pre|post)?install"\s*:\s*"node[\w\s/.]*(pre|post)?(install|setup|beacon)[\w-]*\.m?[jt]s'
 composite_rules:
 - id: npm-install-hook-silent-detached-child
-  desc: npm install hook and silent detached Node child clues
+  desc: npm package has an install hook and silent detached child
   # Detachment alone does not establish what the child does. Installers and
   # scaffolders can start background setup without executing a hostile payload.
   crit: suspicious
   conf: 0.9
   scope: package
   all:
-  - id: objectives/execution/file-exec/detached/install-hook::npm-install-named-silent-detached-spawn
-  # The install hook either names the Node script directly or delegates to an
-  # npm script key that does; both start the install-named file below.
+  - id: objectives/execution/file-exec/detached/install-hook::named-install-silent-detached-spawn
+  # The install hook either names the install-named Node script directly or
+  # delegates to an npm script key that does; both start the install-named
+  # file below.
   any:
-  - id: micro-behaviors/os/package-manager/hook-install::lifecycle-hook-runs-node-script
+  - id: install-hook-runs-install-named-script
   - id: metadata/package/scripts/entrypoint::install-hook-runs-npm-script
   # A project scaffolder's install hook re-runs its own setup in a detached
   # child with the same legs. The exception needs the consumer-directory

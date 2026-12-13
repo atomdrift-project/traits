@@ -6,11 +6,49 @@
 # not exempt.
 defaults:
   platforms: [unix, windows]
-  for: [javascript, typescript, html]
+  for: [javascript, typescript, html, python]
   crit: notable
   conf: 0.95
 
 traits:
+  - id: detection-spec-slug-key
+    desc: Detection spec slug keys
+    count_min: 20
+    for: [javascript, typescript, html, python, json]
+    if:
+      type: text
+      substr: '"slug":'
+  - id: detection-spec-match-keys
+    desc: Detection spec match_when keys
+    count_min: 20
+    for: [javascript, typescript, html, python, json]
+    if:
+      type: text
+      substr: '"match_when"'
+  - id: detection-spec-positive-key
+    desc: Detection spec positive example keys
+    count_min: 20
+    if:
+      type: text
+      substr: '"positive"'
+  - id: sigma-detection-condition-key
+    desc: Sigma detection condition key
+    for: [yaml]
+    if:
+      type: text
+      regex: '(?m)^detection:\s{0,4}$'
+  - id: sigma-detection-rule-title-key
+    desc: Sigma detection rule title key
+    for: [yaml]
+    if:
+      type: text
+      regex: '(?m)^title:[ \t].{1,60}$'
+  - id: detection-spec-negative-key
+    desc: Detection spec negative example keys
+    count_min: 20
+    if:
+      type: text
+      substr: '"negative"'
   - id: inline-detection-expectation-marker
     desc: Repeated detection expectations in source
     count_min: 3
@@ -29,6 +67,28 @@ traits:
     if:
       type: text
       regex: '\btrue_negatives\s{0,2}:\s{0,2}\['
+
+  - id: soc-detection-rule-log-source-key
+    desc: SOC detection rule log source key
+    for: [yaml]
+    if:
+      type: text
+      regex: '(?m)^log_?source:\s*$'
+
+  - id: soc-detection-rule-severity-key
+    desc: Detection rule severity key
+    for: [yaml]
+    if:
+      type: text
+      regex: '(?m)^severity:\s*(low|medium|high|critical)\s*$'
+
+  - id: soc-detection-catalog-severity-json-key
+    desc: Detection catalog severity keys in JSON
+    count_min: 20
+    for: [json]
+    if:
+      type: text
+      substr: '"severity":'
 
   - id: inline-detection-evasion-tests-key
     desc: Detection evasion tests table key
@@ -62,15 +122,108 @@ traits:
       type: text
       substr: '"atlas": ['
 
+  - id: detection-builder-slug-argument
+    desc: Repeated detection builder slug arguments
+    for: [python]
+    count_min: 20
+    if:
+      type: text
+      regex: 'slug="[a-z0-9-]{3,80}"'
+  - id: detection-builder-match-argument
+    desc: Repeated detection builder match arguments
+    for: [python]
+    count_min: 20
+    if:
+      type: text
+      substr: 'when={'
+  - id: detection-builder-fp-argument
+    desc: Repeated detection false positive lists
+    for: [python]
+    count_min: 20
+    if:
+      type: text
+      substr: 'fp=['
+  - id: telemetry-template-evidence-argument
+    desc: Repeated telemetry template evidence lists
+    for: [python]
+    count_min: 20
+    if:
+      type: text
+      substr: 'evidence_keywords=('
+  - id: telemetry-template-placeholder-argument
+    desc: Repeated telemetry template placeholder lists
+    for: [python]
+    count_min: 20
+    if:
+      type: text
+      substr: 'placeholders=('
+  # Rule documents (YAML) carry their labelled tests as a block-form
+  # `test_cases:` list rather than the flow tables above. Each row gives the
+  # input and the expected verdict.
+  - id: yaml-rule-test-cases-block
+    desc: Rule document block-form test cases key
+    for: [yaml]
+    if:
+      type: text
+      regex: '(?m)^test_cases:[ \t]*$'
+  - id: yaml-rule-expected-verdict-marker
+    desc: Rule test rows state an expected verdict
+    for: [yaml]
+    count_min: 2
+    if:
+      type: text
+      regex: 'expected: (not_)?triggered'
+
 composite_rules:
+  # A threat-rule document quotes attack commands as test inputs. The rule's
+  # own detection logic is not exempted: only the fetch-to-shell traits name
+  # this composite in their unless lists.
+  - id: yaml-rule-test-cases-document
+    desc: Rule document quotes attack commands as test inputs
+    crit: exception
+    for: [yaml]
+    all:
+      - id: yaml-rule-test-cases-block
+      - id: yaml-rule-expected-verdict-marker
+
+  - id: sigma-detection-rule-file
+    desc: Sigma detection rule quotes command patterns
+    crit: exception
+    for: [yaml]
+    all:
+      - id: sigma-detection-condition-key
+      - id: sigma-detection-rule-title-key
+  - id: soc-detection-rule-document
+    desc: SOC detection rule declares severity and log source
+    crit: exception
+    for: [yaml]
+    all:
+      - id: sigma-detection-condition-key
+      - id: soc-detection-rule-log-source-key
+      - id: soc-detection-rule-severity-key
+  - id: soc-detection-catalog-json
+    desc: JSON detection catalog with slugs and severities
+    crit: exception
+    for: [json]
+    all:
+      - id: detection-spec-slug-key
+      - id: detection-spec-match-keys
+      - id: soc-detection-catalog-severity-json-key
   - id: inline-detection-rule-corpus
     desc: Source holds labelled detection test expectations
-    crit: exception
-    all:
-      - id: inline-detection-expectation-marker
+    crit: notable
     any:
-      - id: inline-detection-true-positives-key
-      - id: inline-detection-true-negatives-key
-      - id: inline-detection-evasion-tests-key
-      - id: inline-detection-test-cases-key
-    needs: 2
+      - id: metadata/file/format/security-corpus/detection-tables/
+
+  # Source tables and structured SOC records quote commands as detection data.
+  # The command gate TSV corpus carries the same case rows as shell-typed
+  # text, so shell ships along with the source formats.
+  - id: detection-command-catalog-context
+    desc: Detection catalog quotes commands as rule or test data
+    crit: exception
+    for: [javascript, typescript, html, python, yaml, json, shell, text]
+    any:
+      - id: inline-detection-rule-corpus
+      - id: soc-detection-rule-document
+      - id: soc-detection-catalog-json
+      - id: metadata/file/format/security-corpus/detection-tables::tsv-detection-case-rows

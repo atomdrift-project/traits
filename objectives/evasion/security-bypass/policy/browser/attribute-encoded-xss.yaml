@@ -8,13 +8,25 @@ defaults:
   attack: T1027,T1189
 
 composite_rules:
+  # Go _test.go files and Rust test modules compile only for test runs, so the
+  # escaped markup inside them is renderer test input, never a shipped payload
+  # (laravel-rust-http src/head/tests.rs asserts `&lt;script&gt;` output).
+  - id: attribute-encoded-carrier-outside-unit-tests
+    desc: Encoded markup carrier outside unit tests
+    crit: component
+    all:
+      - id: micro-behaviors/data/format/html::attribute-entity-encoded-carrier-tag
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+      - id: metadata/package/testing/harness/unit::rust-test-source-file
+
   - id: attribute-encoded-active-markup-bypass
     desc: Attribute embeds entity-encoded active XSS markup
     crit: suspicious
     conf: 0.96
     near_bytes: 256
     all:
-      - id: micro-behaviors/data/format/html::attribute-entity-encoded-carrier-tag
+      - id: attribute-encoded-carrier-outside-unit-tests
     any:
       - id: micro-behaviors/data/format/html::attribute-value-inline-event-handler
       - id: micro-behaviors/data/format/html::attribute-entity-encoded-javascript-uri
@@ -24,14 +36,41 @@ composite_rules:
     # Require the corpus or harness evidence below, including escaped-output
     # assertions for JavaScript serialization tests.
     unless:
+      - id: attribute-encoded-markup-test-context
+      - id: metadata/package/testing/presence/fixture/security-regression::docutils-escaped-alt-regression-patch
+      - id: metadata/package/testing/corpus/paths::lxml-html-test-corpus-path
+    # Expected-output snapshots carry the hostile input as inert escaped
+    # fixture content for rendering tests; keep the observation notable.
+    # Vitest suites that feed XSS strings to their own sanitizer sit in the
+    # same place: the markup is inert test input, still worth surfacing.
+    # Python, Perl, or JavaScript test harnesses that feed XSS strings to their
+    # own renderer to prove they come out escaped (for example
+    # ai-usage-ledger tests/test_security.py, OTOBO scripts/test/Layout/*.t)
+    # are downgraded rather than dropped; the aggregate expands past the
+    # 64-rule unless cap.
+    downgrade:
+      any:
+        - id: well-known/tool/detection/secvec::secvec-corpus-context
+        - id: metadata/package/testing/presence/snapshot::golden-test-directory-path
+        - id: metadata/package/testing/harness/unit::javascript-vitest-unit-test-context
+        # Verified test harnesses still surface these examples as notable;
+        # suppressing the aggregate here would exceed the unless expansion cap.
+        - id: metadata/package/testing/presence/harness/aggregate::escaped-markup-test-harness
+        - type: path
+          dirname: true
+          regex: (^|[\\\\/])testdata([\\\\/]|$)
+
+
+  # Test fixtures and documentation carrying inert escaped markup for
+  # rendering or regression checks, not live attribute payloads.
+  - id: attribute-encoded-markup-test-context
+    desc: Inert escaped markup in fixture or doc context
+    crit: exception
+    any:
+      - id: metadata/package/testing/presence/fixture/security-regression::node-script-tag-rejection-test
       - id: metadata/package/documentation/source::fenced-example-walkthrough
       - id: metadata/file/format/security-corpus/detection-catalog::inline-detection-rule-corpus
       - id: metadata/file/format/security-corpus/payload::attack-payload-corpus
-      - id: metadata/package/testing/corpus/paths::lxml-html-test-corpus-path
-      - id: metadata/package/testing/harness/unit::go-test-source-file
-      - id: metadata/package/testing/presence/fixture/security-regression::phpunit-escaped-markup-test-context
+      - id: metadata/package/testing/presence/fixture/security-regression::phpunit-xss-regression-data-provider
+      - id: objectives/exfiltration/http/credential/capture::mediawiki-parser-test-document
       - id: metadata/package/documentation/security-testing/review::browser-script-inertness-check-log
-      # Python, Perl, or JavaScript test harnesses that feed XSS strings to their own
-      # renderer to prove they come out escaped (for example
-      # ai-usage-ledger tests/test_security.py, OTOBO scripts/test/Layout/*.t).
-      - id: metadata/package/testing/presence/harness/aggregate::escaped-markup-test-harness

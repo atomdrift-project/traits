@@ -150,6 +150,9 @@ those choices.
   Downloading a file is more specific than a GET. Reading an incoming header
   differs from constructing an outgoing request. With only a header, use its
   role. With only a required method, use the method.
+- Under `communications/http/services/document`, group document editing and
+  conversion services by provider, including Acrobat and OnlyOffice. Other
+  service families retain their own homes under `services`.
 - In `communications/url`, distinguish a URL's construction, components, and
   opening. A GitHub URL belongs under `communications/url/external/github`. A
   GitHub API operation belongs under `communications/http/services/github`. A
@@ -425,6 +428,8 @@ repository operation even when a shell supplies the interface.
 - `os/autorun` distinguishes a task's action, principal, trigger, registration,
   and configuration. `os/service` covers service creation, start, stop, query,
   and dispatch. `os/kernel/driver` covers driver loading.
+  Under `os/event`, `power` covers power-management configuration and queries;
+  `shutdown` covers requests to shut down, restart, or suspend the host.
   `os/application/target` groups named target applications by their function.
   Mentioning a browser in a target list does not identify the scanned program.
 - Under `process/hook/interception`, use `command` for shell command-name
@@ -606,11 +611,23 @@ entry, such as a form or page field, a login request, page cookies, or a typed
 seed phrase. `stored` reads it from the host: `environment` for selected secret
 values, `file` for credential files, `application` for an application's store
 or session, and `sweep` for searches across sources. `relay` forwards a
-credential the user entrusted to the software. `publisher` requires a publisher
-origin literal; MotionRender's gateway host with an OpenAI key as its bearer
-decides it. `remote-origin` sends it to an unrestricted destination, such as a
-console vault posting `ref` and `value`. `declared` holds requests that only
-name credential content.
+credential the user entrusted to the software. `model-gateway` sends a
+model-provider key as upstream authentication through a publisher or
+third-party gateway or proxy; MotionRender's gateway host with an OpenAI key
+as its bearer decides it. `model-provider` sends that key to the publisher's
+own API instead, such as a credits or license host. `github-token` sends a
+GitHub token to a publisher origin. A publisher origin literal for another
+entrusted credential is filed by the credential the rule requires:
+`publisher-account-login` for a password, authenticator seed, or account
+session; `publisher-oauth-grant` for an OAuth grant, subject-token exchange, or
+identity-provider access token; `publisher-signing-key` for a release signing
+key; `publisher-api-key` for a service, cloud, registry, or exchange API key.
+A bundle that admits two of these stays with the evidence it requires. A
+model-provider key stays under `model-gateway` or `model-provider`.
+`remote-origin` sends it to an unrestricted destination, such as a console
+vault posting `ref` and `value`.
+`sandbox-environment` passes it in the environment of a remote sandbox
+request. `declared` holds requests that only name credential content.
 
 Under `http/host-profile`, `identity` is a host, user, directory or address
 beacon, `inventory` a survey of processes, network neighbours, software,
@@ -738,6 +755,17 @@ alternatives span classes.
   `string/reconstruct/indexed`; an indexed table alone does not establish a
   concatenation expression. `string/escape` covers inserted escape characters;
   numeric decoding and ROT transforms belong under `numeric` and `recovery`.
+- Under `anti-static/obfuscation/payload/encoded`, `xor` holds a payload
+  concealed by an XOR or byte-shift transform when that transform is the
+  distinguishing evidence and an execution sink is not required.
+  `repeating-xor-concealed-executable` decides it: opaque data that validates
+  as a repeating-XOR or byte-shifted executable belongs there, as do native
+  XOR decoder stubs and XOR-encoded images with the same claim. Textual and
+  custom encodings, including Base64, substitution, and hex, stay in
+  `carrier` even when one leg is XOR beside a decoder or evaluator. `exec`
+  requires a leg that runs decoded content. `hidden-exec` requires that
+  launch to be concealed. A decoder routine that is itself the capability
+  stays under `obfuscation/decoders`.
 - [evasion](objectives/evasion/) covers bypass, blinding, concealment, or
   masquerade. An attempt to bypass an agent's approval gate differs from a user
   authorizing an action. Hiding activity from a defender differs from stopping
@@ -769,7 +797,11 @@ alternatives span classes.
   evidence or both npm version `0.0.1-security` and the canonical holder
   repository in the same manifest. Identify the affected dependency. Its
   declaring package can carry the finding without earning a hostile verdict
-  on its code.
+  on its code. `withdrawn` holds those withdrawal dispositions and the
+  advisory-listed coordinates whose identity is the evidence.
+  `npm-stage-identity` holds advisory-listed npm names whose inspected bytes
+  are the inert 0.0.0-stage holder, split out because `withdrawn` is near
+  the leaf cap.
 
 ##### Objective boundaries
 
@@ -798,6 +830,10 @@ alternatives span classes.
   When required legs carry a result, such as a written instruction file or a
   concrete download-and-run command, file the composite under that result and
   cite the override.
+- `evasion/indicator-removal/account-list` covers concealing account rows or
+  aggregate account counts from management views. Deleting login and accounting
+  records belongs under `indicator-removal/accounting`; suppressing alerts belongs
+  under `indicator-removal/notification`.
 - `evasion/hijack-execution-flow` needs diversion. A greater-authority result
   can support `privilege-escalation/hijack-execution-flow`.
 - In `impact`, distinguish `wipe` for secure erasure, `destroy` for destructive
@@ -1002,7 +1038,9 @@ command lines, and build marks can survive in thousands of clients.
   follows the shipped product's primary function. Under `tool/offensive`,
   `ai` groups AI-driven offensive agents and LLM/MCP red-teaming frameworks,
   `command-and-control` identifies operator software, `reconnaissance` names a
-  discovery tool, and `web-assessment` names a web assessment tool. `shellcode`
+  discovery tool, and `web-assessment` names a web assessment tool. `potato`
+  groups the Potato family of Windows token impersonation exploit tools,
+  including GodPotato and SweetPotato. `shellcode`
   groups shellcode generators and runners that load or inject code, such as
   `donut` and `go-shellcode`.
 - `app/development` holds an IDE, `tool/development` a compiler CLI.

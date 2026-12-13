@@ -4,6 +4,18 @@ defaults:
   crit: notable
 
 traits:
+  - id: js-scanner-content-call
+    desc: Scanner receives content as input
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\bscanner\.scan\s*\(\s*[''"`][^''"`\n]{1,40}[''"`]\s*,\s*content\s*\)'
+  - id: js-scanner-finding-filter
+    desc: Filters scanner findings by type
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\.filter\s*\(\s*\(?\w{1,30}\)?\s*=>\s*\w{1,30}\.type\s*==='
   # A scanner unit test submits a literal payload string to a scan or detect
   # function (for example runThreatScan('...')) and asserts the verdict.
   - id: js-scanner-test-call
@@ -78,7 +90,63 @@ traits:
       type: text
       regex: '\bseverity:\s*[''"][chml][a-z]{2,7}[''"]'
 
+  # A guard program's offline self-check judges literal command strings and
+  # asserts the decision (for example ok(readOnly("..."))). The quoted
+  # commands are inert test inputs, not executed behavior, but a file-scoped
+  # export composite still sees the credential path and HTTP clues.
+  - id: js-selfcheck-marker
+    for: [javascript, typescript]
+    desc: Declares an offline self-check
+    count_min: 2
+    if:
+      type: text
+      regex: '\bself[-_ ]?check\b'
+
+  - id: js-selftest-marker
+    for: [javascript, typescript]
+    desc: Declares an offline self-test
+    count_min: 2
+    if:
+      type: text
+      regex: '\bself[-_ ]?test\b'
+
+  - id: js-selfcheck-command-assertion
+    for: [javascript, typescript]
+    count_min: 3
+    desc: Asserts judgment over literal command
+    if:
+      type: text
+      regex: '\bok\(\w+\(\s*[''"]'
+
+  # A taint-analysis unit test keeps its source snippets in a typed table of
+  # [snippet, expected] pairs. The snippets are strings the analyzer reads.
+  - id: js-typed-snippet-expectation-table
+    for: [javascript, typescript]
+    crit: notable
+    desc: Typed table pairs snippets with expectations
+    if:
+      type: text
+      regex: ':\s*\[string,\s*boolean\]\[\]\s*='
+  - id: js-test-case-declaration
+    for: [javascript, typescript]
+    crit: notable
+    desc: Declares a titled test case
+    if:
+      type: text
+      regex: '\btest\s*\(\s*[''"]'
+
 composite_rules:
+  - id: js-scanner-content-unit-test
+    desc: Unit test scans content and checks findings by type
+    for: [javascript, typescript]
+    all:
+      - id: metadata/package/testing/harness/unit::vitest-import
+      - id: metadata/package/testing/presence/scripted::it-call
+      - id: js-scanner-content-call
+      - id: js-scanner-finding-filter
+    unless:
+      - id: metadata/import/builtin::child-process-import-runtime
+      - id: micro-behaviors/os/module/require::child-process-require
   - id: js-scanner-rule-table-source
     desc: JavaScript source defines scanner rule table
     crit: notable
@@ -119,3 +187,43 @@ composite_rules:
     all:
       - id: js-shell-injection-scanner-test-call
       - id: js-shell-injection-result-assertion
+
+  - id: js-selfcheck-offline-test-marker
+    desc: Declares an offline self-check or self-test
+    crit: notable
+    conf: 0.95
+    for: [javascript, typescript]
+    any:
+      - id: js-selfcheck-marker
+      - id: js-selftest-marker
+
+  - id: js-guard-selfcheck-command-assertions
+    desc: Guard self-check asserts on literal commands
+    crit: notable
+    conf: 0.95
+    for: [javascript, typescript]
+    all:
+      - id: js-selfcheck-offline-test-marker
+      - id: js-selfcheck-command-assertion
+
+  # A test spec file holding a typed snippet table. The basename is baseline on
+  # its own, so this notable wrapper is the piece an exception may cite.
+  - id: js-taint-snippet-table-file
+    desc: Test spec file holds a snippet table
+    crit: notable
+    for: [javascript, typescript]
+    all:
+      - id: metadata/filename/testing::js-test-or-spec-basename
+      - id: js-typed-snippet-expectation-table
+
+  # Exception: a JavaScript test file whose typed table holds snippet/expectation
+  # pairs. Exec-like text inside those snippets is data for the analyzer under
+  # test, not a route the package serves.
+  - id: js-taint-snippet-table-test-context
+    desc: JavaScript test drives analyzer with snippet table
+    crit: exception
+    conf: 0.95
+    for: [javascript, typescript]
+    all:
+      - id: js-taint-snippet-table-file
+      - id: js-test-case-declaration

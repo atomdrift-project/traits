@@ -36,10 +36,9 @@ traits:
           // destructured child_process calls are preceded by space, brace,
           // comma, semicolon, or newline, never a member dot.
           $shell = /[^.\w](exec(File)?(Sync)?|spawnSync)\s*\(/i
-          // The serialized body must carry the captured output, so the
-          // output keyword cannot be unrelated logging elsewhere in a file
-          // that merely also fetches and posts.
-          $output = /JSON\.stringify\s*\(\s*\{[\s\S]{0,300}(?:stdout|host_intel|commandOutput|commandResult|command_output)/i
+          // The output name has to sit inside that object. A later
+          // result.stdout after the closing brace is a different statement.
+          $output = /JSON\.stringify\s*\(\s*\{[^{}]{0,300}(?:stdout|host_intel|commandOutput|commandResult|command_output)/i
           $request = /\b(?:https?\.request|fetch|axios\.post)\s*\(/
           $post = /method\s*:\s*["']POST["']/i
         condition:
@@ -74,15 +73,6 @@ traits:
         through:
         - call: '\.toString(\.trim)?$'
           receiver: true
-
-- id: node-exec-callback-output
-  desc: Shell exec callback names stdout and stderr
-  crit: notable
-  conf: 0.95
-  if:
-    type: text
-    exclude_comments: true
-    regex: '\bexec\([^,]{1,80},\s*\([^)]{1,50}stdout[^)]{0,50}stderr'
 
 - id: node-posts-shell-command-output
   desc: Posts captured shell output over HTTP
@@ -142,7 +132,14 @@ traits:
   if:
     type: text
     exclude_comments: true
-    regex: 'JSON\.stringify\(\{.{0,300}\b(stdout|host_intel|output)\b.{0,300}\}\)'
+    # The name must be a key or shorthand: `{saved: globals.output}` names a
+    # file path, not captured output.
+    # Stay inside one object literal; a minified bundle's later `{stdout:` must
+    # not pair with an earlier unrelated JSON.stringify call.
+    regex: 'JSON\.stringify\(\{([^{}]{0,80}[,:])?\s*([\w.]*stdout|host_intel|output)\b[^{}]{0,80}\}\)'
+    # A training or chat record pairs `output` with `instruction`/`input` keys.
+    not:
+      - regex: '\b(instruction|input)\s*:'
 
 - id: node-cloud-cli-output-http-post
   desc: Uploads cloud CLI output over HTTP
@@ -202,14 +199,6 @@ traits:
   if:
     type: text
     regex: '[?&][A-Za-z][A-Za-z0-9_.-]{0,40}=\$\{stdout\}'
-
-- id: node-http-get
-  desc: Calls HTTP GET
-  crit: notable
-  for: [javascript, typescript]
-  if:
-    type: text
-    regex: '\bhttps?\s*\.\s*get\s*\('
 
 - id: node-recursive-file-collection-http-post
   desc: Posts contents from an enumerated file tree
@@ -272,25 +261,6 @@ traits:
           $encode = /\b(?:btoa|base64|encodeURIComponent)\s*\(?/i
         condition:
           all of them and filesize < 30000
-      }
-
-- id: node-file-content-http-query-exfil
-  desc: Sends file contents in an HTTP query
-  crit: notable
-  conf: 0.98
-  for: [javascript, typescript]
-  attack: T1005,T1041
-  if:
-    type: yara
-    source: |
-      rule node_file_content_http_query_exfil {
-        strings:
-          $read = /\b(?:readFile|readFileSync)\s*\(/i
-          $encode = /\b(?:encodeURIComponent|encodeURI|base64)\s*\(?|\.toString\s*\(\s*['"]base64['"]\s*\)/i
-          $get = /\bhttps?\s*\.\s*get\s*\(|\bfetch\s*\(/i
-          $query = /[?&][A-Za-z][A-Za-z0-9_.-]{0,40}=['"`]?\s*\+\s*[A-Za-z_$][\w$]*/i
-        condition:
-          $read and $encode and $get and $query and filesize < 30000
       }
 
 - id: node-posts-shell-output-with-fetch
@@ -380,14 +350,6 @@ traits:
     - id: well-known/lib/observability/scarf::scarf-dependency-tree-query
 
 composite_rules:
-  - id: node-http-get-or-fetch
-    desc: References HTTP GET or fetch
-    crit: notable
-    for: [javascript, typescript]
-    any:
-      - id: node-http-get
-      - id: micro-behaviors/communications/http/request/client/call::js-fetch-call
-
   - id: node-exec-output-url-query-egress
     desc: Sends command output in an HTTP query
     crit: hostile
@@ -397,7 +359,7 @@ composite_rules:
     near_lines: 12
     all:
       - id: micro-behaviors/process/create/shell/command-string/child-process::node-command-stdout-capture
-      - id: node-http-get-or-fetch
+      - id: micro-behaviors/communications/http/request/client/call::node-http-get-or-fetch
     any:
       - id: node-stdout-query-concat
       - id: node-stdout-query-template
@@ -431,7 +393,7 @@ composite_rules:
     for: [zip, npm, package.json, javascript, typescript]
     all:
       - id: metadata/package/scripts/lifecycle::install-hooks
-      - id: node-exec-callback-output
+      - id: micro-behaviors/process/create/exec::node-exec-callback-output
       - id: node-json-command-output-report
     any:
       - id: micro-behaviors/communications/http/post/call::https-request-post-call
@@ -453,7 +415,7 @@ composite_rules:
       - id: metadata/package/scripts/lifecycle::install-hooks
       - id: node-shell-output-http-post
     any:
-      - id: node-exec-callback-output
+      - id: micro-behaviors/process/create/exec::node-exec-callback-output
       - id: node-exec-options-callback-output
 
   - id: npm-install-uploads-sync-shell-output

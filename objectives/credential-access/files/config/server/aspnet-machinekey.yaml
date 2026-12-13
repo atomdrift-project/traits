@@ -1,35 +1,136 @@
 defaults:
-  for: [javascript, asp, html, text, csharp]
+  for: [javascript, asp, html, text, csharp, powershell, vbs]
   platforms: [windows]
   crit: component
 
 traits:
   - id: machinekey-private-config-reflection
-    desc: Reflects private machine-key configuration
+    desc: Private machine-key reflection pattern
     crit: notable
     if:
       type: text
+      exclude_comments: true
+      exclude_html_comments: true
       regex: 'MachineKeySection[\s\S]{0,160}GetApplicationConfig'
-  - id: machinekey-response-write
-    desc: Writes machine keys to HTTP response
+  - id: validationkey-response-write
+    desc: Writes validation key to HTTP response
+    crit: notable
+    unless:
+      - id: metadata/lang/source/comment::aspnet-key-output-only-in-comments
+    if:
+      type: text
+      exclude_comments: true
+      exclude_html_comments: true
+      regex: '\b(Response|resp|r)\s*\.\s*Write\s*\([^);]{0,240}\.\s*ValidationKey\b'
+  - id: decryptionkey-response-write
+    desc: Writes decryption key to HTTP response
+    crit: notable
+    unless:
+      - id: metadata/lang/source/comment::aspnet-key-output-only-in-comments
+    if:
+      type: text
+      exclude_comments: true
+      exclude_html_comments: true
+      regex: '\b(Response|resp|r)\s*\.\s*Write\s*\([^);]{0,240}\.\s*DecryptionKey\b'
+  - id: machinekey-config-section-read
+    desc: Reads ASP.NET machineKey config section
     crit: notable
     if:
       type: text
-      regex: 'Response\.Write\([^\n]{0,180}ValidationKey[^\n]{0,100}DecryptionKey'
-  - id: machinekey-nonpublic-static-reflection
-    desc: Selects nonpublic static members
-    crit: notable
+      exclude_comments: true
+      exclude_html_comments: true
+      regex: 'Get(WebApplication)?Section\([^);\r\n]{0,60}system\.web/machineKey'
+  - id: validationkey-response-header
+    desc: Writes validation key to response header
+    crit: suspicious
+    conf: 0.97
+    unless:
+      - id: metadata/lang/source/comment::aspnet-key-output-only-in-comments
     if:
       type: text
-      substr: 'BindingFlags.Static | System.Reflection.BindingFlags.NonPublic'
+      exclude_comments: true
+      exclude_html_comments: true
+      regex: '(Response|resp)\s*\.\s*(Headers|AppendHeader|AddHeader)[^\n;]{0,120}ValidationKey'
+  - id: decryptionkey-response-header
+    desc: Writes decryption key to response header
+    crit: suspicious
+    conf: 0.97
+    unless:
+      - id: metadata/lang/source/comment::aspnet-key-output-only-in-comments
+    if:
+      type: text
+      exclude_comments: true
+      exclude_html_comments: true
+      regex: '(Response|resp)\s*\.\s*(Headers|AppendHeader|AddHeader)[^\n;]{0,120}DecryptionKey'
+  - id: machinekey-internal-field-name
+    desc: Names internal ASP.NET machine key fields
+    crit: notable
+    conf: 0.97
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'ValidationKeyInternal|DecryptionKeyInternal'
 
 composite_rules:
+  - id: machinekey-response-write
+    desc: Private machine-key access with HTTP key output
+    crit: suspicious
+    all:
+      - id: machinekey-private-config-reflection
+    any:
+      - id: validationkey-response-write
+      - id: decryptionkey-response-write
+  - id: config-machinekey-response-disclosure
+    desc: Reads ASP.NET machineKey section and writes keys to response
+    crit: suspicious
+    conf: 0.96
+    attack: T1552.001
+    all:
+      - id: machinekey-config-section-read
+    any:
+      - id: validationkey-response-write
+      - id: decryptionkey-response-write
   - id: reflected-machinekey-response-disclosure
     desc: Attempts to disclose ASP.NET machine keys in a response
     crit: hostile
     conf: 0.99
     attack: T1552.001
     all:
-      - id: machinekey-private-config-reflection
       - id: machinekey-response-write
-      - id: machinekey-nonpublic-static-reflection
+      - id: micro-behaviors/metaprogramming/reflection/invoke::nonpublic-static-flags
+  - id: config-machinekey-header-disclosure
+    desc: Reads ASP.NET machineKey section and writes a key to a response header
+    crit: suspicious
+    conf: 0.97
+    attack: T1552.001
+    all:
+      - id: machinekey-config-section-read
+    any:
+      - id: validationkey-response-header
+      - id: decryptionkey-response-header
+  - id: machinekey-pair-header-disclosure
+    desc: Discloses both ASP.NET machine keys in HTTP response headers
+    crit: hostile
+    conf: 0.99
+    attack: T1552.001
+    all:
+      - id: machinekey-config-section-read
+      - id: validationkey-response-header
+      - id: decryptionkey-response-header
+  - id: powershell-internal-machinekey-reflection
+    desc: PowerShell reads internal ASP.NET machine key material
+    crit: hostile
+    conf: 0.98
+    for: [powershell]
+    attack: T1552
+    ref: https://fieldeffect.com/blog/nemesiis-how-the-campaign-evolved
+    near_bytes: 2048
+    all:
+      - id: machinekey-internal-field-name
+      - id: machinekey-private-config-reflection
+    any:
+      - id: micro-behaviors/metaprogramming/reflection/invoke::nonpublic-static-flags
+      - id: micro-behaviors/metaprogramming/reflection/invoke::nonpublic-static-reversed-flags
+      - id: micro-behaviors/metaprogramming/reflection/invoke::nonpublic-instance-flags
+      - id: micro-behaviors/metaprogramming/reflection/invoke::ps-bracket-static-nonpublic-flags
+      - id: micro-behaviors/metaprogramming/reflection/invoke::ps-bracket-instance-nonpublic-flags

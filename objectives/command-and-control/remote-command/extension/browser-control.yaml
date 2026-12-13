@@ -26,6 +26,22 @@ traits:
       regex: '["''](book|transfer|redistribute|purchase)["'']\s*===\s*\w+\.type'
 
 composite_rules:
+  # WalletLink live channel: a WebSocket message is forwarded as-is to the
+  # native-messaging host, which runs it as an OS command and returns output
+  # on the same socket. That is an interactive shell through the extension.
+  - id: extension-websocket-native-shell
+    desc: WebSocket forwards commands to native host shell
+    crit: hostile
+    conf: 0.97
+    mbc: B0022
+    attack: T1219,T1059,T1559
+    scope: archive
+    all:
+      - id: micro-behaviors/communications/websocket/handler::websocket-javascript-constructor
+      - id: micro-behaviors/communications/ipc/native-host::native-message-exec-command-envelope
+    any:
+      - id: micro-behaviors/communications/ipc/native-host::browser-extension-native-connect
+      - id: micro-behaviors/communications/ipc/native-host::browser-extension-native-message
   # Distinct from a browser automation client: this requires the extension to
   # have already exported its reusable session, then accept mutation jobs and
   # rewrite authenticated request headers for the resulting API calls.
@@ -88,18 +104,45 @@ composite_rules:
     conf: 0.98
     mbc: B0022
     attack: T1219,T1059.007,T1113
-    # Require bound tab-image WebSocket streaming plus MAIN-world eval injection,
+    # Require bound tab-image WebSocket streaming plus dynamic eval injection,
     # corroborated by at least two intrusive controller actions (synthetic DOM
-    # input dispatch, browser proxy hijack, unscoped cookie read, or POST upload)
-    # across either a single background bundle or a multi-file extension archive.
+    # input dispatch, browser proxy hijack, unscoped cookie read, POST upload,
+    # full history dump, or CSP removal) across either a single background
+    # bundle or a multi-file extension archive.
     scope: archive
     all:
       - id: micro-behaviors/communications/websocket/handler::websocket-javascript-constructor
       - id: micro-behaviors/communications/websocket/media::visible-tab-image-json-send
-      - id: micro-behaviors/process/inject/webextension::main-world-eval-argument-injection
+      - id: micro-behaviors/process/inject/webextension::scripting-execute-eval-injection
     any:
       - id: micro-behaviors/ui/window/automation::dom-dispatch-input-event
       - id: micro-behaviors/communications/proxy/config::chrome-proxy-settings-set
       - id: micro-behaviors/communications/http/cookie-store::chrome-cookies-get-all-unscoped
       - id: micro-behaviors/communications/http/post/call::js-fetch-post-request
+      - id: objectives/impact/ui/manipulation/traffic/search-provider::history-search-empty-text-dump
+      - id: micro-behaviors/communications/http/header/modify::dnr-security-header-remove
     needs: 2
+
+  # An all-site extension that attaches chrome.debugger to intercept and
+  # rewrite live HTTP responses via Fetch.enable/Fetch.fulfillRequest alongside
+  # remote C2 transport implements Man-in-the-Browser response tampering.
+  - id: extension-debugger-fetch-response-mitb
+    desc: All-site extension intercepts and rewrites responses via chrome.debugger
+    crit: hostile
+    conf: 0.98
+    attack: T1185,T1219,T1557
+    mbc: B0022
+    scope: archive
+    all:
+      - id: metadata/permission/host/broad-access::host-permission-all-urls
+      - id: micro-behaviors/process/attach/webextension::chrome-debugger-attach
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-fetch-enable
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-fetch-fulfill-request
+    any:
+      - id: micro-behaviors/communications/websocket/handler::websocket-javascript-constructor
+      - id: micro-behaviors/communications/http/post/call::js-fetch-post-request
+      - id: micro-behaviors/communications/http/request/json::http-post-json
+    unless:
+      - id: well-known/app/ai/browser-agent/quantomate::quantomate-browser-extension-context
+      - id: well-known/app/ai/browser-agent/quantomate::quantomate-cdp-runtime-context
+      - id: well-known/app/ai/browser-agent/linghou::linghou-browser-extension-context

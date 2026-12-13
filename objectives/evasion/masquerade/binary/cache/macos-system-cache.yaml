@@ -8,9 +8,13 @@ defaults:
   mbc: F0004
 traits:
 - id: objectives/evasion/masquerade/binary/cache::launchagents-fake-apple
-  desc: Fake Apple name in LaunchAgents/Daemons path
-  crit: suspicious
+  # A pathname can also be read or printed by administration tools. The
+  # consuming persistence rules add installation or autorun context.
+  desc: Apple-named launchd property list path
+  crit: notable
   conf: 0.9
+  attack: none
+  mbc: none
   if:
     type: text
     regex: (LaunchAgents|LaunchDaemons)/com\.apple\.[a-z][a-z0-9.-]{2,40}\.plist
@@ -33,6 +37,17 @@ traits:
   if:
     type: text
     regex: /Application Support/\.com\.apple\.[a-z][a-z0-9.-]{2,40}
+  unless:
+  - id: metadata/signature/verified/platform::apple
+- id: objectives/evasion/masquerade/binary/cache::app-support-fake-apple-service
+  desc: Apple-named Application Support service path
+  crit: notable
+  conf: 0.9
+  if:
+    type: text
+    regex: Application Support/com\.apple\.[a-z][a-z0-9.-]{2,40}
+  not:
+  - regex: com\.apple\.(bird|dock|finder|spotlight|siri|sharedfilelist|proactive)$
   unless:
   - id: metadata/signature/verified/platform::apple
 - id: objectives/evasion/masquerade/binary/cache::app-support-google-update
@@ -117,7 +132,9 @@ composite_rules:
   - scripts
   - binaries
   - plist
-  near_lines: 10
+  # Separate protected paths in an array are not a single Finder bundle path.
+  near_lines: 0
+  near_bytes: 40
   all:
   - id: micro-behaviors/fs/path/app-data/platform::user-application-support-path
   - id: objectives/evasion/masquerade/binary/cache::non-system-finder-app-path
@@ -144,7 +161,7 @@ composite_rules:
   - id: objectives/evasion/masquerade/binary/cache::apple-cache-write
   - id: objectives/evasion/masquerade/binary/cache::launchagents-fake-apple
 - id: objectives/evasion/masquerade/binary/cache::macos-payload-staging
-  desc: Hidden tmp drop or fake Apple system path
+  desc: Hidden temporary or vendor-named Application Support path
   crit: suspicious
   conf: 0.88
   # Same product-context lowering as its private-tmp leg, so the composite
@@ -154,7 +171,6 @@ composite_rules:
     any:
       - id: well-known/app/ai/coding-agent/clio-coder::clio-coder-context
   any:
-  - id: objectives/evasion/masquerade/binary/cache::launchagents-fake-apple
   - id: objectives/evasion/masquerade/binary/cache::app-support-hidden-apple
   - id: objectives/evasion/masquerade/binary/cache::app-support-google-update
   - id: objectives/evasion/masquerade/binary/cache::private-tmp-hidden-apple
@@ -166,14 +182,26 @@ composite_rules:
   - id: objectives/evasion/masquerade/binary/cache::app-support-hidden-apple
   - id: objectives/evasion/masquerade/identity/service::apple-helper-namespace
 - id: objectives/evasion/masquerade/binary/cache::fake-apple-launchd-runatload
-  desc: Fake Apple launchd job runs at load
+  desc: Apple-named launchd path with RunAtLoad setting
   crit: hostile
   conf: 0.96
   attack: T1543.004
   near_lines: 40
+  unless:
+  - id: metadata/package/testing/corpus/labeled::guard-command-test-row
   all:
   - id: objectives/evasion/masquerade/binary/cache::launchagents-fake-apple
   - id: micro-behaviors/os/service/launchd/config::source-runatload-key
+- id: objectives/evasion/masquerade/binary/cache::fake-apple-appsupport-and-launchagent
+  desc: Apple-named Application Support and LaunchAgent paths
+  crit: suspicious
+  conf: 0.94
+  attack: T1036.005,T1543.001
+  all:
+  - id: objectives/evasion/masquerade/binary/cache::app-support-fake-apple-service
+  - id: objectives/evasion/masquerade/binary/cache::launchagents-fake-apple
+  unless:
+  - id: metadata/signature/verified/platform::apple
 - id: objectives/evasion/masquerade/binary/cache::applescript-library-cache-drop-chain
   desc: AppleScript curl drop to fake Apple cache path
   crit: hostile
@@ -193,13 +221,15 @@ composite_rules:
   all:
   - id: objectives/evasion/masquerade/binary/cache::applescript-curl-chmod-zsh
   - id: micro-behaviors/fs/delete/command::do-shell-rm-binary
-- id: app-support-finder-app-dropper
-  desc: Downloads and arms Finder.app payload in Application Support
+# Any non-system Finder.app, Application Support included: the location
+# varies by kit (2026 JXA dropper used ~/Library/Caches/com.apple.finder).
+- id: finder-app-dropper
+  desc: Downloads and arms a payload inside a non-system Finder.app
   crit: hostile
   conf: 0.96
   for: [python, ruby, perl, javascript, typescript, applescript]
   attack: T1036.005,T1105
   all:
-  - id: app-support-finder-app
+  - id: non-system-finder-app-path
   - id: micro-behaviors/communications/http/download/helper::script-fetch-to-file
   - id: micro-behaviors/fs/chmod/executable/evidence::script-exec-bit
