@@ -9,10 +9,27 @@ defaults:
   for: [pe]
   attack: T1056.001
 
+traits:
+  - id: exports-hook-api
+    desc: Exports Windows hook API
+    crit: notable
+    if: {type: export, exact: SetWindowsHookExW}
+  - id: exports-keyboard-state-api
+    desc: Exports keyboard state API
+    crit: notable
+    if: {type: export, exact: GetKeyboardState}
+
 composite_rules:
-  - id: windows-keylogger-api-name-pipeline
+  - id: keyboard-hook-api-provider
+    desc: Exports Windows hook and keyboard state APIs
+    crit: notable
+    all:
+      - id: exports-hook-api
+      - id: exports-keyboard-state-api
+
+  - id: windows-keyboard-hook-translation-api-clues
     desc: Keyboard hook, key translation and window title names
-    crit: hostile
+    crit: suspicious
     conf: 0.88
     all:
       - id: micro-behaviors/ui/window/hook::set-windows-hook-text
@@ -21,12 +38,26 @@ composite_rules:
       - id: micro-behaviors/hardware/input/keyboard/layout::get-keyboard-layout-str
       - id: micro-behaviors/ui/window/enumerate::get-foreground-window-name-reference
     unless:
+      - id: metadata/build/bundler/asset::costura-bundle-multiple-embedded-pe
       - id: well-known/lib/platform/wine::wine-builtin-binary
+      - id: keyboard-hook-api-provider
+      - id: well-known/tool/detection/av/mcafee-stinger::scanner-implementation
+      # ScreenConnect translates keyboard input for remote control. Its
+      # native resource launcher also exposes the embedded client's API names.
+      # Keep deployment/configuration detections independent of this profile.
+      - id: well-known/dual-use/remote-admin/screenconnect/installer::screenconnect-remote-control-client-context
+      - id: well-known/dual-use/remote-admin/screenconnect/client::screenconnect-managed-launcher-product
+      # A bulk string table is padding, not a focused API resolution
+      # table: name strings inside it supply no keylogging evidence.
+      - id: metadata/binary/layout/strings::large-pe-many-strings
+    downgrade:
+      any:
+        - id: metadata/package/testing/presence/corpus::binary-test-fixture-member
 
-  - id: windows-keylogger-polling-clipboard-autostart
-    desc: Key polling, clipboard read, window title and Run key
-    crit: hostile
-    conf: 0.88
+  - id: windows-keyboard-clipboard-autostart-api-clues
+    desc: Keyboard, clipboard, window and Run key references
+    crit: suspicious
+    conf: 0.8
     all:
       - id: micro-behaviors/hardware/input/keyboard/poll::get-async-key-state-str
       - id: micro-behaviors/hardware/input/keyboard/poll::get-keyboard-state-str
@@ -34,3 +65,6 @@ composite_rules:
       - id: micro-behaviors/os/clipboard/read::get-clipboard-data-text
       - id: micro-behaviors/ui/window/enumerate::get-foreground-window-name-reference
       - id: micro-behaviors/os/registry/autostart/reference::currentversion-run-key-path
+    unless:
+      - id: metadata/binary/layout/strings::large-pe-many-strings
+      - id: well-known/tool/detection/av/mcafee-stinger::scanner-implementation

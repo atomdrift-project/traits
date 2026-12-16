@@ -675,11 +675,11 @@ the archive of a member, or the document an attachment came from.
 `file.sha256` is the lowercase hex digest of the file's bytes. Use it with
 `exact` to name one known file; it says nothing about files like it.
 A leaf with neither is quoted or carved where it lies. The atoms under
-`metadata/file/parent/<group>` name parents that do not run the code they
+`metadata/parent/<group>` name parents that do not run the code they
 carry, and match only quoted leaves: never a decoded one, which is concealed,
 nor a member, such as a script bundled in a PE. Containers (zip, OOXML, OLE)
 hold files, not quoted code, and are in no group. Use
-`unless: [{id: metadata/file/parent}]` to stand down on a code example in a
+`unless: [{id: metadata/parent}]` to stand down on a code example in a
 document, a data file or a string; name a group or one type to narrow it. When
 the parent alone cannot say whether the code runs, join the leaf's finding
 with the parent's executor under `scope: file`. These facts, and a leaf's
@@ -708,7 +708,9 @@ the given span. The window must cover the required legs and meet the `any`
 threshold. Scope applies first: under `leaf` the window stays in one leaf,
 while under `file` positions in a carved or quoted leaf count in the file's
 own bytes. A decoded leaf's bytes do not map back to the file, so its
-evidence sits where the encoded form starts. Use locations from a common source when claiming proximity. A
+evidence has no position there, like a file-wide fact. Its own legs are
+measured in its own bytes when the leaf runs its rules. Use locations from a
+common source when claiming proximity. A
 compound finding can carry a location from only one of its constituents.
 Two nearby findings do not prove order, ownership, or the direction of a flow.
 

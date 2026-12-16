@@ -1,12 +1,26 @@
-# Trojanized native MSVC/MFC/XPS and junk-export DLL loaders that pair an
-# unsigned carrier image with high-entropy resource payloads or resolved RWX
-# transitions.
+# Structural and API clues observed in unsigned native DLLs.
 defaults:
-  crit: hostile
+  crit: suspicious
   for: [pe, dll]
   platforms: [windows]
-  attack: T1027,T1620
 traits:
+  - id: register-export-mapper-indirect-call
+    desc: Registration export calls mapped entry point
+    crit: suspicious
+    conf: 0.99
+    if:
+      type: yara
+      source: |
+        import "pe"
+        rule register_export_mapper_indirect_call {
+          strings:
+            $entry = { 83 3D ?? ?? ?? ?? 00 75 08 6A 00 FF 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? FF D0 33 C0 C3 }
+            $mapper = { 83 EC 20 A1 ?? ?? ?? ?? 8B 15 ?? ?? ?? ?? 53 55 89 44 24 0C 8B 40 04 56 }
+          condition:
+            pe.exports("DllRegisterServer") and $entry and $mapper and
+            @entry == pe.export_details[pe.exports_index("DllRegisterServer")].offset and
+            @entry + 22 + int32(@entry + 18) == @mapper
+        }
   - id: gibberish-mixed-case-export
     desc: Mixed-case keyboard-mash export symbol
     crit: notable
@@ -37,8 +51,16 @@ traits:
       kind: export
       regex: '[A-Za-z0-9_]{4,}(jjjjjj|xxxxxx|aaaaaa|zzzzzz)'
 composite_rules:
+  - id: mfc-register-export-resource-mapper
+    desc: MFC registration export dispatches mapped payload
+    crit: hostile
+    conf: 0.99
+    all:
+      - id: register-export-mapper-indirect-call
+      - id: mfc-dll-exe-claim-reloc-overhang-loader
+      - id: objectives/anti-static/obfuscation/payload/resource/native::mfc-resource-entropy-pe-signature-api-clues
   - id: gibberish-export-high-entropy-rsrc-loader
-    desc: Unsigned single-export PE carries high-entropy resource payload
+    desc: Single unusual export and opaque resource
     conf: 0.98
     all:
       - id: gibberish-mixed-case-export
@@ -49,19 +71,23 @@ composite_rules:
       - id: metadata/signature/verified/platform/
       - id: metadata/installer/product/
 
-  - id: mfc-resolved-virtualprotect-rwx-loader
-    desc: Unsigned MFC binary executes resolved VirtualProtect RWX stub
-    conf: 0.98
+  - id: unsigned-printer-and-push-40-call-clues
+    desc: Unsigned PE with printer API and push-call pattern
+    crit: suspicious
+    conf: 0.85
     all:
       - id: metadata/signature/absent::unsigned-no-certificate-directory
-      - id: micro-behaviors/mem/protect/modify/executable::x86-resolved-virtualprotect-rwx-call
+      - id: micro-behaviors/mem/protect/modify/executable::x86-push-40-before-indirect-call
       - id: micro-behaviors/os/service/print::winspool-printer-open
     unless:
       - id: metadata/signature/verified/platform/
       - id: metadata/installer/product/
+      # Microsoft's own Win32 Cabinet Self-Extractor (WEXTRACT.EXE) is unsigned
+      # in this engine's view yet carries a printer import and push-0x40 calls.
+      - id: metadata/installer/builder/iexpress::wextract-tool
 
   - id: junk-export-decoy-probe-dll-loader
-    desc: Unsigned DLL pairs junk export with decoy probes and VirtualAlloc
+    desc: Repeated export name with allocation API
     conf: 0.98
     all:
       - id: repeated-tail-export-name
@@ -74,7 +100,7 @@ composite_rules:
       - id: metadata/installer/product/
 
   - id: mfc-dll-exe-claim-reloc-overhang-loader
-    desc: Unsigned DLL claiming EXE has dominant reloc overhang and call-eax stub
+    desc: EXE claim, reloc overhang and call clues
     conf: 0.98
     all:
       - id: metadata/binary/provenance/version-info/name-consistency::pe-dll-version-resource-claims-exe

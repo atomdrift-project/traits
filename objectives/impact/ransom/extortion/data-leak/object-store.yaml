@@ -1,0 +1,63 @@
+# Cloud object-store extortion (the AWS SIRT CloudTrail guide's Scenario 1):
+# a threat actor copies high-value S3 objects to a second, attacker-controlled
+# bucket (REST.COPY.OBJECT) and then destroys the originals
+# (REST.DELETE.OBJECT) so that recovery can be held for ransom. Copy and
+# delete operations also occur in ordinary object moves, so they warrant review
+# rather than proving extortion on their own.
+#
+# These composites are deliberately language- and surface-agnostic: the same
+# chain expressed with boto3, the AWS CLI, or recorded as CloudTrail
+# DeleteObject/CopyObject events all land here, because the legs are the
+# operation umbrellas rather than per-API matchers.
+defaults:
+  crit: hostile
+  platforms: [unix, windows]
+  for: [scripts, source, json]
+  attack: T1486,T1567.002,T1485
+  mbc: F0014,E1567.002
+traits:
+  # A catalog mapping each AWS CLI command to the API calls it makes
+  # (`"s3 mv": {"api_calls": ["aws s3api copy-object", ...delete-object]}`,
+  # awslabs/mcp's aws_api_customization.json) lists `aws s3 mv`; it does not
+  # run it.
+  - id: aws-cli-api-calls-catalog
+    desc: JSON catalog of AWS CLI API calls
+    crit: notable
+    conf: 0.9
+    for: [json]
+    if:
+      type: text
+      regex: '"api_calls"\s*:\s*\['
+
+composite_rules:
+  - id: s3-copy-then-delete-extortion
+    desc: S3 copy and delete operations appear nearby
+    crit: notable
+    attack: none
+    mbc: none
+    conf: 0.95
+    # Proximity alone cannot establish ordering, data flow, or extortion:
+    # separate tests and helper functions can contain both operations.
+    near_lines: 25
+    all:
+      - id: micro-behaviors/communications/http/services/aws/s3::s3-object-copy-operation
+      - id: micro-behaviors/communications/http/services/aws/s3::s3-object-delete-operation
+    unless:
+      - id: aws-cli-api-calls-catalog
+      # Extortion stages the data in a second, attacker-controlled bucket. A
+      # copy whose source and target bucket are the same variable is a move
+      # inside one bucket (staging-to-archive prefix, then cleanup).
+      - id: micro-behaviors/communications/http/services/aws/s3::s3-same-bucket-copy
+  - id: cross-account-s3-copy-then-delete
+    desc: Assumed role and S3 copy/delete operations
+    crit: suspicious
+    conf: 0.97
+    # The assumed-role leg is what makes this the guide's cross-account
+    # incident: a session established through a trusted role ARN (an
+    # AssumeRole call, an AssumeRole event, or a recorded AssumedRole
+    # identity) staging data out before destroying it.
+    near_lines: 40
+    all:
+      - id: micro-behaviors/communications/http/services/aws/iam::aws-assume-role-operation
+      - id: micro-behaviors/communications/http/services/aws/s3::s3-object-copy-operation
+      - id: micro-behaviors/communications/http/services/aws/s3::s3-object-delete-operation

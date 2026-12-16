@@ -1,0 +1,155 @@
+# NativeAOT payload loaders retain type names in native metadata even though
+# their P/Invoke names and managed method bodies are no longer exposed as IL.
+# RunPE plus syscall and embedded-data types, tied to a generated high-entropy
+# payload section, is a high-precision process-hollowing loader profile.
+defaults:
+  for: [pe]
+  platforms: [windows]
+  attack: T1055.012
+  mbc: B0007
+
+traits:
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-appdata-persistence-installer
+    desc: AppData persistence installer type
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      regex: '(?i)\bAppDataPersistenceInstaller\b|\bIPersistenceInstaller\b'
+      section: .rdata
+
+
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-inline-runpe-injection-service
+    desc: Inline RunPE injection service type
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      regex: '(?i)\b(InlineRunpeInjectionService|IRunpeInjectionService)\b'
+      section: .rdata
+
+
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::embedded-data-type-name
+    desc: EmbeddedData payload-access type name
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      exact: EmbeddedData
+      section: .rdata
+
+
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::runpe-type-name
+    desc: RunPE process-hollowing type name
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      exact: RunPE
+      section: .rdata
+
+  - id: nativeaot-wide-hollowing-api-pair
+    desc: NativeAOT wide unmap and process-write APIs
+    crit: notable
+    conf: 0.94
+    if:
+      type: yara
+      source: |
+        rule nativeaot_wide_hollowing_api_pair {
+          strings:
+            $unmap_zw = "ZwUnmapViewOfSectio" wide
+            $unmap_nt = "NtUnmapViewOfSectio" wide
+            $wpm = "WriteProcessMemor" wide
+          condition:
+            ($unmap_zw or $unmap_nt) and $wpm
+        }
+
+  - id: nativeaot-pe-header-getter-cluster
+    desc: NativeAOT custom PE header getter methods
+    crit: notable
+    conf: 0.94
+    if:
+      type: yara
+      source: |
+        rule nativeaot_pe_header_getter_cluster {
+          strings:
+            $ep = "get_AddressOfEntryPoint" ascii
+            $ib = "get_ImageBase" ascii
+            $sz = "get_SizeOfImage" ascii
+          condition:
+            all of them
+        }
+composite_rules:
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-runpe-type-cluster
+    desc: NativeAOT RunPE, syscall, and embedded-data type cluster
+    crit: component
+    conf: 0.95
+    all:
+      - id: objectives/execution/payload/process-inject/hollowing/runtime::runpe-type-name
+      - id: micro-behaviors/os/syscall/invoke::syscall-identifier
+      - id: objectives/execution/payload/process-inject/hollowing/runtime::embedded-data-type-name
+
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-embedded-runpe-loader
+    desc: NativeAOT RunPE loader with an opaque embedded stage
+    crit: hostile
+    conf: 0.98
+    all:
+      - id: metadata/lang/compiler/aot::nativeaot-runtime-markers
+      - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-runpe-type-cluster
+      - id: objectives/anti-static/obfuscation/payload/section/layout::large-high-entropy-gfx-section
+      - id: 
+          objectives/anti-static/obfuscation/payload/section/layout::nativeaot-gfx-embedded-section-descriptor
+      - id: micro-behaviors/process/thread/lifecycle::thread-control-apis-3of4
+    unless:
+      - id: metadata/installer/product/
+
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-inline-runpe-loader
+    desc: NativeAOT inline RunPE loader with executable-memory injection
+    crit: hostile
+    conf: 0.99
+    attack: T1055.012,T1620
+    all:
+      - id: metadata/lang/compiler/aot::nativeaot-runtime-markers
+      - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-inline-runpe-injection-service
+      - id: micro-behaviors/mem/protect/modify/api-reference::integer-loads-protection-thread-apis
+    unless:
+      - id: metadata/installer/product/
+
+  - id: objectives/execution/payload/process-inject/hollowing/runtime::nativeaot-reloc-overhang-hollowing-loader
+    desc: NativeAOT process-hollowing loader with reloc-overhang payload
+    crit: hostile
+    conf: 0.98
+    attack: T1055.012,T1027.009,T1620
+    all:
+      - id: metadata/lang/compiler/aot::nativeaot-runtime-markers
+      - id: metadata/binary/section/reloc::high-entropy-reloc-overhang
+      - id: micro-behaviors/process/thread/lifecycle::thread-control-apis-3of4
+
+  - id: nativeaot-high-entropy-rdata-hollowing-loader
+    desc: Unsigned NativeAOT binary embeds high-entropy .rdata with hollowing APIs
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: metadata/lang/compiler/aot::nativeaot-runtime-markers
+      - id: metadata/binary/section/entropy::very-high-entropy-data-section
+      - id: nativeaot-wide-hollowing-api-pair
+      - id: micro-behaviors/process/info/thread::thread-context-triple-no-suspend
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/
+
+  - id: nativeaot-pe-mapper-hollowing-loader
+    desc: Unsigned NativeAOT PE-mapper with ZwUnmapViewOfSection and thread context APIs
+    crit: hostile
+    conf: 0.98
+    all:
+      - id: metadata/lang/compiler/aot::nativeaot-runtime-markers
+      - id: nativeaot-wide-hollowing-api-pair
+      - id: nativeaot-pe-header-getter-cluster
+      - id: micro-behaviors/process/info/thread::thread-context-triple-no-suspend
+      - id: micro-behaviors/mem/protect/modify/api-reference::virtual-protect-ex
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/

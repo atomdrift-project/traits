@@ -63,15 +63,12 @@ composite_rules:
       - id: metadata/installer/product/
       - id: metadata/binary/section/label/custom::cape-sandbox-dump-section
 
-  # Post-signing grafts that add executable sections with nonstandard names
-  # (packer stubs, parasite code) break the Authentihash while keeping the
-  # vendor PKCS#7 blob intact — the same trust-abuse pairing as above, with
-  # layout evidence that the image is not merely re-stamped configuration.
-  - id: vendor-signed-image-nonstandard-section-graft
-    desc: Vendor-signed PE grafted with nonstandard executable sections
-    crit: hostile
+  # Section names do not establish their permissions, origin, or the reason
+  # for the digest mismatch; legitimate products can contain custom sections.
+  - id: vendor-signature-mismatch-custom-sections
+    desc: Vendor certificate digest mismatch and custom PE section names
+    crit: suspicious
     conf: 0.96
-    attack: T1553.002,T1027.002
     all:
       - id: metadata/signature/certificate/integrity::pe-signature-digest-mismatch
       - id: metadata/binary/section/layout::multiple-nonstandard-section-names
@@ -108,11 +105,10 @@ composite_rules:
   # CAPE-reconstructed images lose the overlay certificate (certs are not
   # mapped) and gain a synthetic section, so a dangling cert directory there
   # is a sandbox artifact, not a transplant.
-  - id: cert-transplant-file-walker-infector
-    desc: Transplanted-cert PE enumerates files and timestomps
-    crit: hostile
-    conf: 0.97
-    attack: T1553.002,T1554,T1070.006
+  - id: invalid-cert-directory-file-walker-api-clues
+    desc: Invalid certificate directory and file API clues
+    crit: suspicious
+    conf: 0.85
     all:
       - id: metadata/binary/layout/checksum::invalid-cert-directory-checksum
       - id: micro-behaviors/fs/directory/readdir/native::find-file-walker
@@ -160,8 +156,8 @@ composite_rules:
       - id: metadata/binary/layout/checksum::certificate-directory-checksum-mismatch
       - id: metadata/binary/layout/entropy::high-entropy-overlay
       - id: metadata/binary/layout/ratio::overlay-over-90pct
-      - id: metadata/lang/encoding/shape/character::managed-pe-format-marker-population-206d
-      - id: metadata/lang/encoding/shape/character::managed-pe-format-marker-population-206f
+      - id: metadata/encoding/shape/character::managed-pe-format-marker-population-206d
+      - id: metadata/encoding/shape/character::managed-pe-format-marker-population-206f
     any:
       - id: metadata/signature/verified/signer::microsoft-corporation
       - id: metadata/signature/verified/platform::microsoft
@@ -180,8 +176,8 @@ composite_rules:
       - id: metadata/binary/layout/entropy::high-entropy-overlay
       - id: metadata/binary/layout/ratio::overlay-over-90pct
       - id: metadata/installer/builder/inno-setup::inno-delphi-installer-foundation
-      - id: metadata/lang/encoding/shape/character::managed-pe-format-marker-population-206d
-      - id: metadata/lang/encoding/shape/character::managed-pe-format-marker-population-206f
+      - id: metadata/encoding/shape/character::managed-pe-format-marker-population-206d
+      - id: metadata/encoding/shape/character::managed-pe-format-marker-population-206f
 
   # Keep identity-based product/runtime exceptions in one context. Each leg is
   # a notable identity; the composite is used only as a benign suppressor.
@@ -214,7 +210,7 @@ composite_rules:
       - id: metadata/binary/section/permission::executable-rsrc-section
       - id: metadata/binary/section/ratio::largest-section-at-least-90-percent
     unless:
-      - id: well-known/lib/runtime/compiled/protection/enigma::pic-loader-stub
+      - id: well-known/dual-use/packaging/enigma::pic-loader-stub
 
   # Epic Games does not publish Huorong/Inno Setup installers.  The signer is
   # an abuse anchor here; the hostile verdict also requires a verified legacy
@@ -228,7 +224,7 @@ composite_rules:
       - id: metadata/signature/certificate/integrity::pe-signature-verified-kv
       - id: metadata/signature/certificate/integrity::pe-cert-leaf-sha1-signature
       - id: metadata/installer/builder/inno-setup::inno-delphi-installer-foundation
-      - id: metadata/binary/layout/overlay::overlay-80kb-high-entropy
+      - id: metadata/binary/layout/overlay/measurement::overlay-80kb-high-entropy
       - id: metadata/binary/layout/ratio::overlay-over-90pct
       - id: metadata/binary/layout/checksum::cert-data-zeroed-checksum
     any:
@@ -268,7 +264,7 @@ composite_rules:
     attack: T1553.002,T1036.005,T1055.003
     all:
       - id: metadata/binary/provenance/version-info/name-consistency::pe-basename-differs-from-original-filename
-      - id: metadata/binary/layout/overlay::signed-pe-large-noncertificate-overlay
+      - id: metadata/binary/layout/overlay/certificate::signed-pe-large-noncertificate-overlay
       - id: metadata/signature/certificate/integrity::pe-signature-digest-mismatch
       - id: micro-behaviors/process/inject/remote-thread::remote-alloc-write-thread-api-set
     unless:
@@ -279,8 +275,8 @@ composite_rules:
     conf: 0.98
     attack: T1553.002,T1027.002,T1620
     all:
-      - id: metadata/binary/layout/overlay::signed-pe-large-noncertificate-overlay
-      - id: metadata/binary/layout/overlay::overlay-80kb-high-entropy
+      - id: metadata/binary/layout/overlay/certificate::signed-pe-large-noncertificate-overlay
+      - id: metadata/binary/layout/overlay/measurement::overlay-80kb-high-entropy
       - id: micro-behaviors/os/api-resolution/dynamic::loader-api-surface
     unless:
       - id: metadata/binary/layout/debug-symbol::embedded-pdb-overlay-marker
@@ -295,8 +291,8 @@ composite_rules:
     conf: 0.98
     attack: T1027.002
     all:
-      - id: metadata/binary/layout/overlay::signed-pe-large-noncertificate-overlay
-      - id: metadata/file/entropy::overall-entropy-78
+      - id: metadata/binary/layout/overlay/certificate::signed-pe-large-noncertificate-overlay
+      - id: metadata/entropy::overall-entropy-78
       - id: micro-behaviors/mem/write/arbitrary::write-process-memory-binary
     any:
       - id: micro-behaviors/mem/sync/cache::flush-instruction-cache
@@ -307,11 +303,10 @@ composite_rules:
 
   # A vendor-signed binary with a mismatched image digest that extracts an
   # oversized high-entropy resource payload and executes a process.
-  - id: tampered-signed-resource-process-dropper
-    desc: Tampered signed PE with opaque resource and process APIs
-    crit: hostile
+  - id: signed-digest-mismatch-resource-process-clues
+    desc: Signature mismatch, resource and process API clues
+    crit: suspicious
     conf: 0.98
-    attack: T1553.002,T1027.009,T1106
     all:
       - id: metadata/signature/certificate/integrity::vendor-signature-digest-mismatch
       - id: metadata/binary/resource/entropy::dominant-high-entropy-resources
@@ -330,8 +325,8 @@ composite_rules:
     attack: T1553.002,T1027.002,T1620
     all:
       - id: metadata/signature/certificate/integrity::vendor-signature-digest-mismatch
-      - id: metadata/binary/layout/overlay::signed-pe-large-noncertificate-overlay
-      - id: metadata/binary/layout/overlay::overlay-80kb-high-entropy
+      - id: metadata/binary/layout/overlay/certificate::signed-pe-large-noncertificate-overlay
+      - id: metadata/binary/layout/overlay/measurement::overlay-80kb-high-entropy
     any:
       - id: micro-behaviors/data/control-flow/return::stack-ret-fallthrough-trampoline-x64
       - id: objectives/anti-static/obfuscation/instruction/junk::dense-call-pop-stack-thunk-stubs
@@ -339,3 +334,30 @@ composite_rules:
     unless:
       - id: metadata/signature/verified/platform/
       - id: recognized-signed-component-overlay-known-benign-context
+
+  - id: tampered-signature-blank-rwx-packer
+    desc: Tampered-signed PE packs payload into anonymous high-entropy RWX sections
+    crit: hostile
+    conf: 0.98
+    attack: T1553.002,T1027.002
+    all:
+      - id: metadata/signature/certificate/integrity::pe-signature-digest-mismatch
+      - id: metadata/binary/section/permission::three-plus-wx-sections
+      - id: metadata/binary/section/permission::anonymous-pe-section-high-entropy
+      - id: metadata/binary/symbols/count::imported-functions-under-10
+    unless:
+      - id: metadata/signature/verified/platform/
+      - id: metadata/installer/product/
+
+  - id: tampered-cert-duplicate-high-entropy-rsrc-graft
+    desc: Broken-cert PE has grafted high-entropy duplicate .rsrc and reloc overhang
+    crit: hostile
+    conf: 0.97
+    attack: T1027.009,T1553.002
+    all:
+      - id: metadata/binary/resource/entropy::reloc-overhang-unverified-resource
+      - id: metadata/signature/certificate/integrity::no-parsed-authenticode-signatures
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/
+      - id: metadata/binary/section/label/custom::cape-sandbox-dump-section

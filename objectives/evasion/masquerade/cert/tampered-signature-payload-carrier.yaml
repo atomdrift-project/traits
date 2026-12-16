@@ -1,18 +1,43 @@
 # A valid signature proves the signed bytes were not changed. When the
 # Authenticode digest no longer matches the image, the file was modified after
-# signing; if it also carries extra PE images after the signed region, or
-# bytes in front of the MZ header, the signature is being used as cover for
-# appended payloads rather than as proof of origin.
+# signing. Embedded images alone do not establish their purpose or execution.
 defaults:
   platforms: [windows]
   for: [pe]
-  attack: T1036.001,T1553.002
 
 composite_rules:
   - id: signed-pe-modified-with-multi-pe-overlay
     desc: Signature digest mismatch with multi-PE overlay carrier
-    crit: hostile
+    crit: suspicious
     conf: 0.88
     all:
       - id: metadata/signature/certificate/integrity::pe-signature-digest-mismatch
-      - id: metadata/binary/layout/overlay::unverified-certificate-carrier-multi-pe-overlay
+      - id: metadata/binary/layout/overlay/certificate::unverified-certificate-carrier-multi-pe-overlay
+
+  - id: sigthief-zeroed-checksum-rsrc-rwx-loader
+    desc: Stolen-cert PE with zeroed checksum, high-entropy resources, and RWX alloc
+    crit: hostile
+    conf: 0.97
+    attack: T1553.002,T1027
+    all:
+      - id: metadata/signature/certificate/integrity::pe-signature-digest-mismatch
+      - id: metadata/binary/layout/checksum::cert-data-zeroed-checksum
+      - id: metadata/binary/resource/entropy::large-high-entropy-rsrc-section
+      - id: micro-behaviors/data/embedded/payload/resource/native-api::pe-resource-loader-api-chain
+      - id: metadata/binary/instruction/call::push-40-1000-near-call
+    unless:
+      - id: metadata/signature/verified/platform/
+
+  - id: broken-cert-microsoft-masquerade-rwx-high-entropy
+    desc: Broken-cert Microsoft-claim PE has zeroed checksum and >7.4-entropy RWX code
+    crit: hostile
+    conf: 0.98
+    attack: T1553.002,T1036.005,T1027.002
+    all:
+      - id: metadata/binary/layout/checksum::cert-data-zeroed-checksum
+      - id: metadata/signature/certificate/integrity::no-parsed-authenticode-signatures
+      - id: objectives/evasion/masquerade/naming::microsoft-company-claim-non-microsoft-signer
+      - id: metadata/binary/code/entropy::code-entropy-over-7p4
+      - id: objectives/anti-static/pack/detect::pe-wx-section
+    unless:
+      - id: metadata/signature/verified/platform/

@@ -186,7 +186,148 @@ traits:
       type: text
       regex: '(?m)^\s*Severity:\s*"[a-z]+",$'
 
+  # A scanner hides dangerous function names from naive byte scans by
+  # Base64-encoding them in a keyed map; the decoded values are only used
+  # to compare against scanned content, never to invoke the functions.
+  - id: php-scanner-encoded-name-map
+    desc: PHP scanner encoded function-name map
+    crit: notable
+    conf: 0.93
+    for: [php]
+    size_max: 5000000
+    count_min: 3
+    if:
+      type: text
+      regex: '[''"][a-z0-9_]+[''"]\s*=>\s*base64_decode\s*\(\s*''[A-Za-z0-9+/]{4,}={0,2}'''
+
+  # A scanner ships its signature database as a single Base64 JSON blob
+  # returned by one file, so the dangerous strings never appear in the
+  # clear. The decoded layer carries the signature-store keys.
+  - id: php-scanner-base64-return-store
+    desc: PHP returns a single long Base64 string
+    crit: notable
+    conf: 0.93
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      regex: 'return\s+[''"][A-Za-z0-9+/=\s]{200,}[''"]'
+
+  - id: php-scanner-signature-json-layer
+    desc: Base64 layer holds signature database JSON
+    crit: notable
+    conf: 0.93
+    for: [php]
+    size_max: 5000000
+    if:
+      type: encoded
+      encoding: base64
+      substr: high_risk_functions
+
+  # A scanner may build its encoded dangerous names at runtime instead of
+  # storing a literal map: a quoted danger-name list plus base64_encode of
+  # a variable feeds a pattern that is only compared with scanned content.
+  - id: php-scanner-runtime-encode-call
+    desc: PHP runtime-encodes a variable as Base64
+    crit: notable
+    conf: 0.9
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      regex: 'base64_encode\s*\(\s*\$[A-Za-z_]'
+
+  # Atomic quoted dangerous names; php-scanner-danger-name-list joins
+  # them so three distinct names mark the list.
+  - id: php-scanner-danger-name-eval
+    desc: PHP quoted dangerous name eval
+    crit: component
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      substr: "'eval'"
+
+  - id: php-scanner-danger-name-system
+    desc: PHP quoted dangerous name system
+    crit: component
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      substr: "'system'"
+
+  - id: php-scanner-danger-name-shell-exec
+    desc: PHP quoted dangerous name shell_exec
+    crit: component
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      substr: "'shell_exec'"
+
+  - id: php-scanner-danger-name-passthru
+    desc: PHP quoted dangerous name passthru
+    crit: component
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      substr: "'passthru'"
+
+  - id: php-scanner-danger-name-create-function
+    desc: PHP quoted dangerous name create_function
+    crit: component
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      substr: "'create_function'"
+
+  - id: php-scanner-danger-name-preg-replace
+    desc: PHP quoted dangerous name preg_replace
+    crit: component
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      substr: "'preg_replace'"
+
+  - id: php-scanner-danger-name-call-user-func
+    desc: PHP quoted dangerous name call_user_func
+    crit: component
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    if:
+      type: text
+      substr: "'call_user_func'"
+
 composite_rules:
+  # Former count_min list; three distinct quoted dangerous names keep
+  # the list signal without a many-alternative count.
+  - id: php-scanner-danger-name-list
+    desc: PHP lists quoted dangerous function names
+    crit: notable
+    conf: 0.88
+    for: [php]
+    size_max: 5000000
+    any:
+      - id: php-scanner-danger-name-eval
+      - id: php-scanner-danger-name-system
+      - id: php-scanner-danger-name-shell-exec
+      - id: php-scanner-danger-name-passthru
+      - id: php-scanner-danger-name-create-function
+      - id: php-scanner-danger-name-preg-replace
+      - id: php-scanner-danger-name-call-user-func
+    needs: 3
+
   - id: go-threat-signature-rule-table
     desc: Go ported YARA threat rule table
     crit: exception
@@ -258,3 +399,41 @@ composite_rules:
     all:
       - id: sigma-binary-falsepositives-field
       - id: sigma-binary-logsource-field
+  # The encoded dangerous names are comparison data for scanned content,
+  # not invoked code; the map plus the comparison use carry that meaning.
+  - id: php-scanner-obfuscated-name-table
+    desc: PHP scanner hides dangerous names for comparison
+    crit: exception
+    conf: 0.95
+    for: [php]
+    size_max: 5000000
+    all:
+      - id: php-scanner-encoded-name-map
+    any:
+      - id: micro-behaviors/data/string/search/regex::php-preg-match-call
+      - id: micro-behaviors/data/string/search/substring::php-substring-test-call
+  # Same meaning, runtime spelling: the names are encoded from a list when
+  # the pattern is built, then only compared with scanned content.
+  - id: php-scanner-runtime-name-encoder
+    desc: PHP scanner builds encoded names at runtime
+    crit: exception
+    conf: 0.95
+    for: [php]
+    size_max: 5000000
+    all:
+      - id: php-scanner-runtime-encode-call
+      - id: php-scanner-danger-name-list
+    any:
+      - id: micro-behaviors/data/string/search/regex::php-preg-match-call
+      - id: micro-behaviors/data/string/search/substring::php-substring-test-call
+  # The file's only payload is a signature database blob; it is detection
+  # data, not a deployed shell.
+  - id: php-scanner-signature-store
+    desc: PHP signature database stored as Base64
+    crit: exception
+    conf: 0.95
+    for: [php]
+    size_max: 5000000
+    all:
+      - id: php-scanner-base64-return-store
+      - id: php-scanner-signature-json-layer

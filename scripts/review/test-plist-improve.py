@@ -41,10 +41,10 @@ def main():
     repo = Path(__file__).resolve().parents[2]
     engine = os.environ.get("CLEAVE", str(repo.parent / "cleave/target/release/cleave"))
     uri = "micro-behaviors/communications/url/reference::plist-url-field"
-    bookmark = "metadata/filename/identity::apple-webloc-filename"
-    strings = "metadata/filename/identity::apple-localization-strings-filename"
-    remote = "metadata/file/format/serialization::remote-device-class"
-    resx = "metadata/file/format/managed-runtime::resx-resource-mime-declaration"
+    bookmark = "metadata/path/ext/identity::apple-webloc-filename"
+    strings = "metadata/path/ext/identity::apple-localization-strings-filename"
+    remote = "metadata/format/serialization::remote-device-class"
+    resx = "metadata/format/managed-runtime::resx-resource-mime-declaration"
     expansion = "metadata/archive/compression::archive-high-overall-compression-expansion"
     ignored = "metadata/archive/layout::dmg-ignored-extents"
     masquerade = "objectives/evasion/masquerade/identity/bundle::generic-utils-bundle-id"

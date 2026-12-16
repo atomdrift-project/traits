@@ -112,7 +112,7 @@ traits:
     if:
       type: encoded
       encoding: xor
-      regex: (?i)^(InternetOpen(A|W)?|HttpSendRequest(A|W)?)$
+      regex: 'InternetOpen[AW]?|HttpSendRequest[AW]?'
 
   - id: xor-decoded-socket-api
     desc: XOR-decoded socket networking APIs
@@ -149,7 +149,23 @@ traits:
     if:
       type: encoded
       encoding: xor
-      exact: DuplicateTokenEx
+      substr: DuplicateTokenEx
+
+  - id: xor-decoded-ftp-api
+    desc: XOR-decoded WinINet FTP APIs
+    platforms: [windows]
+    if:
+      type: encoded
+      encoding: xor
+      regex: 'Ftp(Open|Get|Put)File[AW]|FtpFindFirstFile[AW]'
+
+  - id: xor-decoded-urlmon-api
+    desc: XOR-decoded URLDownloadToFile API
+    platforms: [windows]
+    if:
+      type: encoded
+      encoding: xor
+      regex: 'URLDownloadTo(File|CacheFile)[AW]'
 
   - id: xor-decoded-rundll32-host
     desc: XOR-decoded rundll32 host process name
@@ -252,6 +268,8 @@ composite_rules:
       - id: objectives/anti-static/obfuscation/decoders::xor-decoded-crypt-api
       - id: objectives/anti-static/obfuscation/decoders::xor-decoded-exec-api
       - id: objectives/anti-static/obfuscation/decoders::xor-decoded-http-api
+      - id: objectives/anti-static/obfuscation/decoders::xor-decoded-ftp-api
+      - id: objectives/anti-static/obfuscation/decoders::xor-decoded-urlmon-api
       - id: objectives/anti-static/obfuscation/decoders::xor-decoded-load-library-api
       - id: objectives/anti-static/obfuscation/decoders::xor-decoded-proc-lookup-api
       - id: objectives/anti-static/obfuscation/decoders::xor-decoded-shellexec-api
@@ -267,15 +285,17 @@ composite_rules:
   # The encoding observation excludes the host PE's plaintext DOS stub.
   # The API table supplies concealment context; the decoded message alone
   # establishes neither packing nor a complete, executable PE image.
+  # Concealment also occurs in legitimate protectors and embedded resources;
+  # require separate attack evidence before assigning hostile criticality.
   - id: xor-api-table-accompanies-xor-decoded-pe-dos-stub
     desc: XOR-obfuscated API table accompanies an XOR-decoded PE DOS stub
-    crit: hostile
-    conf: 0.97
-    attack: T1027.002,T1027.013
+    crit: suspicious
+    conf: 0.9
     for: [pe]
+    platforms: [windows]
     all:
       - id: xor-encoded-api-table
-      - id: metadata/file/encoding/xor::xor-decoded-pe-dos-stub
+      - id: metadata/encoding/xor::xor-decoded-pe-dos-stub
     unless:
       - id: well-known/lib/ui/directx-windower::directx-windower-embedded
       - id: metadata/installer/product/
@@ -289,18 +309,16 @@ composite_rules:
       - id: xor-decoded-kernel-process-notify-api
       - id: xor-decoded-kernel-section-api
 
-  # A PE whose XOR-decoded image carries kernel-mode process and section
-  # APIs is an embedded driver, which the host has no reason to ship.
-  # Requires the decoded image's DOS stub as well as the decoded names.
-  - id: xor-decoded-kernel-driver-payload
-    desc: XOR-decoded kernel driver image hidden in PE
-    crit: hostile
+  # Decoded driver API names and a DOS stub do not establish that they
+  # belong to the same image or that an embedded driver is malicious.
+  - id: xor-decoded-driver-api-and-pe-stub-clues
+    desc: XOR-decoded driver API and PE stub clues
+    crit: suspicious
     conf: 0.95
-    attack: T1027.002,T1014
     for: [pe]
     all:
       - id: xor-decoded-kernel-driver-api
-      - id: metadata/file/encoding/xor::xor-decoded-pe-dos-stub
+      - id: metadata/encoding/xor::xor-decoded-pe-dos-stub
     unless:
       - id: well-known/lib/ui/directx-windower::directx-windower-embedded
 
@@ -356,3 +374,74 @@ composite_rules:
     any:
       - id: micro-behaviors/communications/http/client/winhttp::xor-decoded-winhttp-request-flow
       - id: xor-decoded-wininet-request-flow
+
+  - id: xor-overlay-pe-hollowing-unpacker
+    desc: Unsigned RWX unpacker decodes XOR overlay PE with hollowing APIs
+    crit: hostile
+    conf: 0.98
+    platforms: [windows]
+    for: [pe, dll]
+    scope: outer
+    attack: T1027,T1055.012
+    all:
+      - id: xor-encoded-api-table
+      - id: objectives/execution/payload/process-inject/hollowing/process::process-creation-remote-memory-context-api-clues
+      - id: objectives/anti-static/pack/entropy::unsigned-multisection-rwx-unpacker
+      - id: metadata/encoding/xor::decoded-from-overlay-encoded-layer
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/
+
+  - id: xor-overlay-pe-rwx-shellexec-dropper
+    desc: Unsigned RWX PE decodes XOR overlay PE with file write and ShellExecute
+    crit: hostile
+    conf: 0.97
+    platforms: [windows]
+    for: [pe, dll]
+    scope: outer
+    attack: T1027,T1105
+    mbc: B0023,E1027
+    all:
+      - id: metadata/encoding/xor::decoded-from-overlay-encoded-layer
+      - id: metadata/binary/section/permission::wx-section
+      - id: metadata/binary/layout/ratio::overlay-at-least-half
+      - id: metadata/signature/absent::unsigned-missing-signature-record
+      - id: micro-behaviors/os/handler/open::shell-execute-api-text
+      - id: micro-behaviors/fs/write/file/handle/call::write--fwrite
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/
+
+  - id: xor-hidden-pe-process-write-dominant-data-loader
+    desc: Unsigned PE hides cyclic-XOR PE and WriteProcessMemory in >7.8-entropy .data
+    crit: hostile
+    conf: 0.98
+    platforms: [windows]
+    for: [pe, dll]
+    attack: T1027,T1055
+    mbc: B0032,E1055
+    all:
+      - id: metadata/encoding/xor::visible-key-cyclic-xor-pe
+      - id: xor-decoded-process-write-api
+      - id: metadata/binary/section/entropy::large-writable-data-entropy-78
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/
+
+  - id: xor-decoded-exec-dynamic-hollower-rsrc-loader
+    desc: Unsigned PE XOR-encodes CreateProcess with dynamic hollowing and opaque resource
+    crit: hostile
+    conf: 0.98
+    platforms: [windows]
+    for: [pe, dll]
+    attack: T1027,T1055.012
+    mbc: B0032,E1055
+    all:
+      - id: xor-decoded-createprocess-api
+      - id: objectives/execution/payload/process-inject/hollowing/process::dynamic-context-unmap-api-clues
+      - id: metadata/binary/resource/entropy::custom-resource-large-high-entropy
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/

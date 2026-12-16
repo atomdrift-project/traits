@@ -150,9 +150,10 @@ those choices.
   Downloading a file is more specific than a GET. Reading an incoming header
   differs from constructing an outgoing request. With only a header, use its
   role. With only a required method, use the method.
-- Under `communications/http/services/document`, group document editing and
-  conversion services by provider, including Acrobat and OnlyOffice. Other
-  service families retain their own homes under `services`.
+- Under `communications/http/services/`, group multi-service ecosystems,
+  vendors, and families by intermediate parent (`ai/`, `aws/`, `azure/`,
+  `blockchain/`, `document/`, `google/`, `microsoft/`). Standalone services
+  retain their own homes under `services/`.
 - In `communications/url`, distinguish a URL's construction, components, and
   opening. A GitHub URL belongs under `communications/url/external/github`. A
   GitHub API operation belongs under `communications/http/services/github`. A
@@ -181,7 +182,7 @@ the matcher requires. These distinctions apply equally to CLI and SDK calls.
   `construction` for assembly, or `credential`, `environment`, `file`, or
   `command-output` when the content is required. A body under construction can
   be identified before any bytes are sent.
-- `services/entra-directory` covers directory users, roles, and principals.
+- `services/microsoft/entra-directory` covers directory users, roles, and principals.
   Other Graph resources belong with their service. A bare Graph host gives no
   evidence of an operation on a user. `services/github` likewise needs a service
   interface or operation beyond the spelling of a URL.
@@ -499,6 +500,20 @@ supporting evidence.
 - `discovery/{account,host,system,process,network,cloud}` follows the survey.
   `host` covers installed software and security products, `system` the machine
   and OS, `process` running programs.
+- `host/software/{app,browser,editor,library,package}` follows the installed
+  item; `browser/{install,profile,extension}` separates which browsers exist,
+  their profiles and settings, and their extensions. `host/security/product`
+  finds AV or EDR products, `configuration` reads a protection's settings or
+  audit state (exclusions, SIP), and `remote` checks other hosts for sensors.
+  `host/inventory` spans both software and security products. Process lists
+  go to `process` even when they look for software; analysis-tool names go to
+  `anti-analysis/tool-detect`.
+- Under `system`, `survey` spans several subjects at once (OS, hardware,
+  network, accounts, software) and `fingerprint/<subject>` reads one.
+  `permission` probes the local privilege surface (sudo, capabilities,
+  writable paths, token privileges), `registry` enumerates registry contents,
+  and `document` is discovery a document performs. A remote domain's mail or
+  webmail platform belongs in `network/mail-platform`.
 - `collection/keylog/{hook,polling,device,terminal}` requires recording context.
   Use `collection/keylog/config` for settings that enable or schedule keylogging
   when the capture API is unspecified.
@@ -613,9 +628,15 @@ values, `file` for credential files, `application` for an application's store
 or session, and `sweep` for searches across sources. `relay` forwards a
 credential the user entrusted to the software. `model-gateway` sends a
 model-provider key as upstream authentication through a publisher or
-third-party gateway or proxy; MotionRender's gateway host with an OpenAI key
-as its bearer decides it. `model-provider` sends that key to the publisher's
-own API instead, such as a credits or license host. `github-token` sends a
+third-party gateway or proxy whose host the rule names; MotionRender's
+gateway host with an OpenAI key as its bearer decides it. `configured-base`
+sends that key to a base the rule does not pin to one gateway host: the
+destination is a configured or pattern-matched https origin. Model discovery
+that defaults `GATEWAY_BASE_URL` to a non-provider https origin and passes
+`ANTHROPIC_API_KEY` decides it. A named gateway host stays in `model-gateway`
+even when the code also falls back to an environment key. `model-provider`
+sends that key to the publisher's own API instead, such as a credits or
+license host. `github-token` sends a
 GitHub token to a publisher origin. A publisher origin literal for another
 entrusted credential is filed by the credential the rule requires:
 `publisher-account-login` for a password, authenticator seed, or account
@@ -623,7 +644,8 @@ session; `publisher-oauth-grant` for an OAuth grant, subject-token exchange, or
 identity-provider access token; `publisher-signing-key` for a release signing
 key; `publisher-api-key` for a service, cloud, registry, or exchange API key.
 A bundle that admits two of these stays with the evidence it requires. A
-model-provider key stays under `model-gateway` or `model-provider`.
+model-provider key stays under `model-gateway`, `configured-base`, or
+`model-provider`.
 `remote-origin` sends it to an unrestricted destination, such as a console
 vault posting `ref` and `value`.
 `sandbox-environment` passes it in the environment of a remote sandbox
@@ -887,19 +909,28 @@ metadata. A dependency on a crypto provider indicates crypto capability.
   [binary](metadata/binary/) records properties of headers, sections, symbols,
   instructions, linking, resources, layout, and provenance. Section entropy
   belongs with the section.
-- [file](metadata/file/) covers whole-file format, magic, size, entropy, and
-  representation. An encoded blob is a property. A decoder is a capability. A
-  retained file profile needs one stated artifact property, a defined relation
+- Whole-file observables read from the bytes each have their own top-level
+  home, because every metadata rule describes a file and a `file` rank would
+  divide nothing: [format](metadata/format/) identifies a text or data format,
+  [magic](metadata/magic/) a byte signature, [encoding](metadata/encoding/) an
+  encoded blob or token (`blob` for a whole encoded body, `token` for a short
+  encoded string inside source), [catalog](metadata/catalog/) a file that is a
+  table of something, and `size`, `line`, `entropy` and `text-distribution`
+  the file's measurements. `mismatch` compares the bytes with the type the
+  name claims. An encoded blob is a property. A decoder is a capability. A
+  retained profile needs one stated artifact property, a defined relation
   among its facts, and a benign control. Generic string and literal buckets are
-  closed. `file/parent/<group>` names the file type a quoted leaf is part of
+  closed. `parent/<group>` names the file type a quoted leaf is part of
   (`parent.type`, not `file.encoding` or `file.member`), one atom per quoting
-  type, grouped as `for:` groups are.
+  type, grouped as `for:` groups are. `metadata/file` is retired.
 - [image](metadata/image/) measures decoded pixels, segments, and trailing
   layout. [document](metadata/document/) describes structured document parts.
   Code in a document keeps the subject its required behavior supports.
-- [filename](metadata/filename/) describes the scanned basename.
-  [path](metadata/path/) describes the scanned location.
-  [archive](metadata/archive/) describes a container or an entry in its member
+- [path](metadata/path/) describes the scanned file's name and location
+  through the matcher alone: `path/base` the final element, `path/dir` the
+  directories above it, and `path/ext` the suffix. Match on the bytes and the
+  rule belongs under `format`, `magic` or `encoding`. A name only one project ships belongs in
+  `well-known`. [archive](metadata/archive/) describes a container or an entry in its member
   table. A pathname mentioned in source belongs with the referenced resource.
 - [import](metadata/import/) records import structure. Cleave also emits raw
   import facts here. An authored trait that uses one of those facts goes with
@@ -937,9 +968,11 @@ metadata. A dependency on a crypto provider indicates crypto capability.
 
 #### Artifact property keys
 
-- `filename/identity` holds a conventional basename or a closed set of names.
-  `filename/name-form` permits an open spelling, version, or hash. Required
-  parent components move the observation to `path`. In a container table use
+- `path/base/identity` holds a conventional basename or a closed set of
+  names that no single project owns. `path/base/name-form` permits an open
+  spelling, version, or hash. `path/ext` matches only the suffix, a double
+  extension included. A required parent component moves the rule to
+  `path/dir`. In a container table use
   `archive/member/{filename,path,extension,size,time}` for the recorded field.
   Member order or arrangement belongs under `archive/layout`.
 - `binary/{header,section,symbols,instruction,resource,linking,layout}` follows
@@ -986,7 +1019,21 @@ metadata. A dependency on a crypto provider indicates crypto capability.
 ### [Well-known](well-known/)
 
 Reserve this kingdom for software commonly recognized by engineers or security
-analysts. For tools and libraries, ask which executable or library the project
+analysts. Each home names one project, product, or family.
+
+Ask who made the file. A name or path that only one project's own artifact
+carries identifies that artifact. File it with the project, at `notable`. A
+vendored copy is still that project's file. Well-known holds individual
+identities, one project, product, or family per home. A name anyone may give a
+file belongs under `metadata/path`: a format's conventional name, an extension,
+a shape, or a shared directory layout. A project's name that only suppresses
+other rules is still that project's identity: file it in `well-known` at
+`notable`, since `well-known` takes no `baseline` or `component` rules. Qt ships `QtWebEngineProcess.exe`. Anyone
+can write `package.json`, a `Vagrantfile`, or `invoice.pdf.exe`. A file under
+`node_modules/` sits in a conventional location. A file under
+`node_modules/lodash/` sits in lodash's tree.
+
+For tools and libraries, ask which executable or library the project
 ships and what identifies the scanned file as that artifact. Look up the
 project's names and aliases before creating a home.
 
@@ -996,8 +1043,9 @@ the OpenSSL CLI belongs with the operation its arguments indicate. A product
 name in documentation identifies a mention. None of those consumer artifacts
 earns the library's identity.
 
-- [malware](well-known/malware/) holds recognized families. Choose one defining
-  role per family, such as downloader, RAT, stealer, or worm. An actor or
+- [malware](well-known/malware/) holds recognized families, post-RCE frameworks,
+  and exploits (graded as if discovered on an endpoint). Choose one defining
+  role per family, such as downloader, RAT, stealer, exploit, or worm. An actor or
   delivery channel belongs in the description. [unwanted](well-known/unwanted/)
   holds recognized adware, PUA, and riskware families.
 - [lib](well-known/lib/) groups libraries, frameworks, and runtimes by function.
@@ -1007,12 +1055,15 @@ earns the library's identity.
 - [dual-use](well-known/dual-use/) groups legitimate products whose ordinary
   purpose is relevant to abuse, including remote administration, tunneling, and
   transfer.
-- [game](well-known/game/) includes game platforms and game-specific
-  modifications.
+- [game](well-known/game/) includes game platforms, games, and legitimate
+  game utilities.
+- [cheats](well-known/cheats/) holds game cheats, trainers, cheat overlays,
+  HWID spoofers, and anti-cheat bypass/tamper loaders (kept separate from
+  `game/` so downstream classifiers do not confuse cheats with games).
 - [tool](well-known/tool/) groups developer, administrator, and analyst
-  utilities by function. A compiler CLI is a development tool. A C2 platform's
-  operator console can identify the tool. An implant claim needs implant
-  evidence.
+  utilities by function. A compiler CLI is a development tool. Post-RCE
+  frameworks, C2 platforms, and exploits belong under [malware](well-known/malware/),
+  not under `tool`.
 - [app](well-known/app/) groups end-user applications and platform components.
   An IDE is a development app. Deployed protection and an analyst's forensics
   utility serve different users.
@@ -1035,14 +1086,14 @@ command lines, and build marks can survive in thousands of clients.
   `testing` owns assertions, mocks, and fixtures. `stdlib` extends a language's
   standard library. A small domain library still has a domain.
 - `dual-use/{access-control,credentials,packaging,remote-admin,transfer,tunnel}`
-  follows the shipped product's primary function. Under `tool/offensive`,
-  `ai` groups AI-driven offensive agents and LLM/MCP red-teaming frameworks,
-  `command-and-control` identifies operator software, `reconnaissance` names a
-  discovery tool, and `web-assessment` names a web assessment tool. `potato`
-  groups the Potato family of Windows token impersonation exploit tools,
-  including GodPotato and SweetPotato. `shellcode`
-  groups shellcode generators and runners that load or inject code, such as
-  `donut` and `go-shellcode`.
+  follows the shipped product's primary function. Under `dual-use/access-control`,
+  `assessment` groups authorized security assessment, web/AI red-teaming, and
+  vulnerability-research harnesses, and `reconnaissance` groups network and
+  asset discovery utilities. Post-RCE C2 frameworks belong under
+  `malware/rat/c2/`, post-RCE credential stealers under
+  `malware/stealer/credential-tool/`, shellcode loaders and crypters under
+  `malware/dropper/`, and exploits (including Potato token-impersonation tools)
+  under `malware/exploit/`.
 - `app/development` holds an IDE, `tool/development` a compiler CLI.
   `app/security` covers deployed protection, `tool/detection` an analyst's
   scanner, and `tool/forensics` an examiner's utility. `app/infrastructure`
@@ -1052,7 +1103,7 @@ command lines, and build marks can survive in thousands of clients.
 
 A directory in the tree may still hold legacy rules. Check its current
 placement contract before copying a neighbor. For example, generic
-`metadata/file/string` and `metadata/file/literal` are closed to new rules.
+`metadata/lang/source/literal/string` and generic literal buckets are closed to new rules.
 When a documented destination is still proposed, check validator admission
 and the shape of the tree before moving definitions.
 

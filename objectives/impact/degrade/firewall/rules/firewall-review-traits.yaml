@@ -29,16 +29,21 @@ traits:
       - id: well-known/app/utility/cmdchamp/
       - id: objectives/impact/degrade/firewall/rules::benign-firewall-test-context
       - id: objectives/impact/degrade/firewall/rules::opt-in-iptables-flush-cleanup
+      - id: micro-behaviors/os/firewall/iptables::input-output-policy-drop
       # Distro firewall service scripts (BLFS-style /etc/systemd/scripts/iptables
       # and its .stop companion) flush every chain, then apply their own
       # default-DROP policy or reopen the host on stop. That is the service's
       # lifecycle, not a degrade step.
       - type: text
         substr: 'Begin /etc/systemd/scripts/iptables'
+    # The inline path is tested on this member; a service elsewhere in the
+    # archive must not demote an unrelated script that also flushes rules.
     downgrade:
+      scope: archive
       all:
-        - id: micro-behaviors/os/firewall/iptables::iptables-input-policy-drop
-        - id: micro-behaviors/os/firewall/iptables::iptables-output-policy-drop
+        - id: micro-behaviors/os/service/unit-field::firewall-restore-flush-lifecycle
+        - type: path
+          regex: '/file\.include/etc/firewall/ipv4_flush\.sh$'
   # FORWARD is deliberately absent: `iptables -P FORWARD ACCEPT` is how a
   # router, NAT gateway, VPN exit node or container host enables packet
   # forwarding, and it leaves the host's own INPUT/OUTPUT filtering alone.
@@ -54,6 +59,9 @@ traits:
       # Containerd enables forwarding on the bridge (ExecStartPost iptables -P
       # FORWARD ACCEPT). AKS Engine bakes this into cloud-init via go-bindata.
       - id: metadata/build/recognized-contexts::containerd-service-provisioning-marker
+      # A rules builder whose persistent chain policy is DROP does not
+      # open the firewall with its transient load-time ACCEPT.
+      - id: objectives/impact/degrade/firewall/rules::firewall-rules-builder-final-drop
     if:
       type: string_literal
       regex: \biptables\s+-P\s+(INPUT|OUTPUT)\s+ACCEPT\b
@@ -66,6 +74,7 @@ traits:
     unless:
       - id: objectives/impact/degrade/firewall/rules::openvpn-sample-firewall-script
       - id: micro-behaviors/os/syscall/invoke::linux-kernel-spdx-source-context
+      - id: metadata/path/dir/name::test-directory-component
       - type: text
         regex: \bip6tables\s+(-P|--policy)\s+(INPUT|OUTPUT|FORWARD)\s+DROP\b
     if:
@@ -74,9 +83,14 @@ traits:
       # `ip6tables -F FORWARD` or `ip6tables -F "${CHAIN}"` only clear one
       # named chain (ordinary reconfiguration / private-chain teardown).
       regex: \bip6tables\s+-F(\s*$|\s+-|\s*;)
+    # The inline path is tested on this member; a service elsewhere in the
+    # archive must not demote an unrelated script that also flushes rules.
     downgrade:
-      any:
-        - id: metadata/path/directory::test-directory-component
+      scope: archive
+      all:
+        - id: micro-behaviors/os/service/unit-field::firewall-restore-flush-lifecycle
+        - type: path
+          regex: '/file\.include/etc/firewall/ipv6_flush\.sh$'
 composite_rules:
   - id: ufw-reset-reconfigured
     desc: UFW reset with allow rules and re-enabling
@@ -93,9 +107,9 @@ composite_rules:
     conf: 0.9
     for: [shell]
     unless:
-      - id: metadata/file/parent/documents::markdown
+      - id: metadata/parent/documents::markdown
       - id: metadata/package/documentation/source::fenced-example-walkthrough
-      - id: metadata/file/extension/identity::md-extension
+      - id: metadata/path/ext/identity::md-extension
     if:
       id: objectives/impact/degrade/firewall/rules::ufw-reset-command
     downgrade:

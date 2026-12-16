@@ -97,9 +97,9 @@ traits:
   # hand it to powershell.exe (observed in @a11ign/screenreader-worker
   # windows-trim.mjs); the technique is identical, so script-embedded
   # spellings share this home with implementation carried in `for:`.
-  - id: defender-disable-realtime
+  - id: defender-disable-realtime-command
     desc: Defender realtime-disable command text
-    crit: suspicious
+    crit: component
     conf: 0.95
     for: [pe, dll, batch, powershell, vbs, python, pyc]
     if:
@@ -108,17 +108,7 @@ traits:
       case_insensitive: true
       exclude_comments: true
     unless:
-      - id: well-known/tool/sysadmin/gce-image-build::gce-windows-disk-bootstrap
-      - id: well-known/app/ai/media/comfy-test::generated-vm-template
-      - id: well-known/tool/sysadmin/kubernetes/bootstrap::kubernetes-windows-gce-test-defender-exception
-      - id: micro-behaviors/os/security/command-policy/implementation-context::command-policy-implementation-context
-      - id: micro-behaviors/os/security/command-policy/gate::native-command-guard-policy
-    downgrade:
-      any:
-        - id: defender-build-infrastructure-context
-        - id: metadata/package/testing/compiled::go-compiled-test-binary
-        - id: well-known/tool/sysadmin/kubernetes/bootstrap::kubernetes-windows-gce-node-setup-defender-context
-        - id: metadata/package/testing/security-tests/command::pytest-defender-realtime-policy-case
+      - id: metadata/catalog/threat-pattern::python-command-guard-catalog
 
   - id: defender-disable-realtime-source
     desc: Defender realtime-disable command text in source
@@ -131,7 +121,6 @@ traits:
       case_insensitive: true
       exclude_comments: true
     unless:
-      - id: well-known/app/development/a11ign-screenreader-worker::windows-trim-routine
       # This source-only rule needs source policy context, not native classifiers
       # or Python guards from the broader implementation aggregator.
       - id: micro-behaviors/os/security/command-policy/gate::non-python-command-policy-implementation-context
@@ -148,6 +137,51 @@ traits:
       case_insensitive: true
 
 composite_rules:
+  - id: defender-disable-realtime
+    desc: Defender realtime-disable command text
+    crit: suspicious
+    conf: 0.95
+    for: [pe, dll, batch, powershell, vbs, python, pyc]
+    all:
+      - id: defender-disable-realtime-command
+    unless:
+      - id: defender-realtime-disable-benign-context
+    downgrade:
+      any:
+        - id: defender-realtime-disable-test-context
+        - id: metadata/package/testing/presence/path::smoke-test-source-path
+
+  # The realtime-disable command is benign inside these shared contexts:
+  # provisioning templates that restore monitoring, image-build and test-VM
+  # bootstrap, guarded GCE test-node setup, and command-guard code or test
+  # data that carries the literal as a policy case. Grouping them keeps the
+  # rule at two references instead of one per surviving context.
+  - id: defender-realtime-disable-benign-context
+    desc: Defender realtime disable in benign provisioning or policy context
+    crit: exception
+    conf: 0.95
+    for: [pe, dll, batch, powershell, vbs, python, pyc]
+    any:
+      - id: ec2-user-data-defender-restoration
+      - id: well-known/tool/sysadmin/gce-image-build::gce-windows-disk-bootstrap
+      - id: well-known/tool/sysadmin/kubernetes/bootstrap::kubernetes-windows-gce-test-defender-exception
+      - id: micro-behaviors/os/security/command-policy/implementation-context::command-policy-implementation-context
+      - id: micro-behaviors/os/security/command-policy/gate::native-command-guard-policy
+
+  # Build/test contexts where the realtime disable is a test artifact rather
+  # than a live defense change; the alert stays, at lower criticality.
+  - id: defender-realtime-disable-test-context
+    desc: Defender realtime disable in build or test context
+    crit: exception
+    conf: 0.95
+    for: [pe, dll, batch, powershell, vbs, python, pyc]
+    any:
+      - id: well-known/app/ai/media/comfy-test::generated-vm-template
+      - id: defender-build-infrastructure-context
+      - id: metadata/package/testing/compiled::go-compiled-test-binary
+      - id: well-known/tool/sysadmin/kubernetes/bootstrap::kubernetes-windows-gce-node-setup-defender-context
+      - id: metadata/package/testing/security-tests/command::pytest-defender-realtime-policy-case
+
   # These build-time contexts already downgrade the realtime command. Keep
   # their union separate from CI alone, which has other consumers.
   - id: defender-build-infrastructure-context
@@ -156,6 +190,9 @@ composite_rules:
     for: [batch, powershell]
     any:
       - id: defender-ci-workflow-context
+      # A Kokoro step script reads an injected KOKORO_ variable, proving
+      # the CI runner environment.
+      - id: metadata/build/ci/step::kokoro-job-variable-reference
       - id: well-known/tool/development/toolchain/go-x-build::go-x-build-infra-context
       - id: metadata/build/ci/agent::buildkite-windows-agent-setup
 

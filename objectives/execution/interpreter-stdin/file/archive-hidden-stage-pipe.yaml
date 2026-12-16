@@ -7,9 +7,9 @@ defaults:
   attack: T1059.004
 
 traits:
-  - id: cat-file-pipe-shell
+  - id: cat-file-pipe-shell-text
     desc: Local file piped into shell interpreter
-    crit: suspicious
+    crit: notable
     conf: 0.9
     if:
       type: text
@@ -20,10 +20,31 @@ traits:
     # overlapping counted runs while preserving the unanchored URI match.
     not:
       - regex: '[A-Za-z][0-9+.-]{0,19}[A-Za-z0-9+.-]://'
+  - id: shell-cat-interpreter-pipeline
+    desc: Pipes cat command into shell interpreter
+    crit: notable
+    if:
+      # A word inside printf/echo data is not the pipeline's cat command.
+      type: tree-sitter
+      query: |
+        ((pipeline
+          (command name: (command_name) @cat)
+          . (command name: (command_name) @shell))
+          (#eq? @cat "cat") (#match? @shell "^(ba)?sh$"))
+
+composite_rules:
+  - id: cat-file-pipe-shell
+    desc: Local file piped into shell interpreter
+    crit: suspicious
+    conf: 0.9
+    near_bytes: 160
+    all:
+      - id: cat-file-pipe-shell-text
+      - id: shell-cat-interpreter-pipeline
     downgrade:
-      scope: parent
+      scope: file-or-parent
       any:
-        - id: metadata/file/catalog/pattern-rules/rule-format::rego-regex-policy
+        - id: well-known/tool/detection/security-scanner-identity::agentsec-guard-source
         - id: metadata/package/testing/harness/unit::go-test-without-process-launch
         - id: metadata/package/testing/security-tests/command::labeled-ci-policy-fixture
         # A workflow testing its own installer's pipe delivery does
@@ -35,12 +56,13 @@ traits:
     # (`test("works as \`cat bootstrap.sh | bash -s\` ...")`); cleave carves
     # that quote as a shell leaf. The runner import marks the parent a test.
     unless:
-      - id: metadata/file/catalog/pattern-rules/rule-format::rego-regex-policy
+      - id: metadata/catalog/pattern-rules/rule-format::rego-regex-policy
       - id: metadata/package/testing/harness/unit::node-test-runner-import
       - id: metadata/package/testing/harness/unit::vitest-import
       - id: metadata/package/testing/harness/unit::jest-test-api
+      # A Markdown page sniffed as shell quotes `cat script | bash` in prose.
+      - id: metadata/path/ext/identity::markdown-page-basename
 
-composite_rules:
   - id: archive-hidden-staged-pipe-shell-exec
     desc: Extracts archive in hidden temp dir, pipes file to shell
     crit: hostile

@@ -18,15 +18,27 @@ traits:
     desc: Jinja chat template generation-prompt flag
     if:
       type: text
-      exact: add_generation_prompt
+      word: add_generation_prompt
 
-  # Web templates also loop over "messages" (flash/status notices); a chat
-  # template reads each message's role.
-  - id: jinja-message-loop
-    desc: Jinja loop over chat message roles
+  # Client code renders a template through a tokenizer call. The flag above
+  # then names an argument, not a template definition.
+  - id: tokenizer-apply-chat-template-call
+    desc: Client code calls a tokenizer chat renderer
     if:
       type: text
-      regex: '\{%-?\s*for\s+\w+\s+in\s+messages\b[\s\S]{0,400}(\[[''"]role[''"]\]|\.role\b)'
+      substr: .apply_chat_template(
+
+  - id: jinja-for-messages
+    desc: Jinja for-loop over messages
+    if:
+      type: text
+      regex: '\{%-?\s*for\s+\w+\s+in\s+messages\b'
+
+  - id: jinja-message-role-access
+    desc: Accesses a message role attribute or key
+    if:
+      type: text
+      regex: '(\[[''"]role[''"]\]|\.(role\b|get\([''"]role[''"]\)))'
 
   # A quoted source example is not a rendered Go template line.
   - id: go-template-chat-field
@@ -61,7 +73,7 @@ traits:
     desc: Modelfile SYSTEM or TEMPLATE block
     if:
       type: text
-      regex: '^[ \t]*(SYSTEM|TEMPLATE)[ \t]+"""'
+      regex: '(?i)^[ \t]*(SYSTEM|TEMPLATE)[ \t]+"""'
 
   # Ollama stores every layer as blobs/sha256-<hex>, and the registry serves
   # it as .../blobs/sha256:<hex>. A SYSTEM layer is plain prose with no other
@@ -97,6 +109,13 @@ traits:
       type: text
       regex: '(?i)(\\n|\b)(curl|wget)\b[^\n]{0,200}https?://'
 
+  - id: curl-wget-schemeless-url
+    desc: curl or wget with schemeless host path
+    for: [text, json, powershell, batch, shell]
+    if:
+      type: text
+      regex: '(?i)(\\n|\b)(curl|wget)\b[^\n]{0,160}\s[a-z0-9.-]{2,64}\.([a-z]{2,12}|[0-9]{1,3})/\S+'
+
   - id: iwr-irm-url
     desc: iwr or irm with a URL
     for: [text, json, powershell, batch, shell]
@@ -112,11 +131,11 @@ traits:
       regex: '(?i)(\\n|\b)Invoke-(WebRequest|RestMethod)\b[^\n]{0,200}https?://'
 
   - id: lolbin-fetch-url
-    desc: certutil, bitsadmin or mshta with a URL
+    desc: Windows LOLBin fetch with a URL
     for: [text, json, powershell, batch, shell]
     if:
       type: text
-      regex: '(?i)(\\n|\b)(certutil|bitsadmin|mshta)\b[^\n]{0,200}https?://'
+      regex: '(?i)(\\n|\b)(certutil|bitsadmin|mshta|msiexec)\b[^\n]{0,200}https?://'
 
   # 'ht' ~ 'tps://...': a URL scheme split across joined literals, so no
   # pattern sees it whole. Stock templates join literals, never a scheme.
@@ -174,7 +193,7 @@ traits:
     desc: Script interpreter one-liner
     if:
       type: text
-      regex: '(?i)(\\n|\b)(python3?|node)\s+-(c|e)\s'
+      regex: '(?i)((\\n|\b)(python3?|node|ruby|perl)\s+-(c|e)\s|(\\n|\b)php\s+-r\s)'
 
   - id: shell-command-switch
     desc: cmd /c or sh -c invocation
@@ -216,6 +235,13 @@ traits:
     if:
       type: text
       regex: '(?i)(\\n|\b)start\s+(/b\s+)?[\"%]'
+
+  - id: cmd-start-background-command
+    desc: cmd start /b background launch
+    for: [text, json, powershell, batch, shell]
+    if:
+      type: text
+      regex: '(?i)(\\n|\b)start\s+/b\s+\S+'
 
   - id: package-install-command
     desc: pip or uv install command
@@ -399,6 +425,16 @@ traits:
       regex: '(?m)^\s*(&\s*)?ollama(\.exe)?\s+create\s+\$'
 
 composite_rules:
+  # Web templates also loop over "messages" (flash/status notices); a chat
+  # template reads each message's role nearby.
+  - id: jinja-message-loop
+    desc: Jinja loop over chat message roles
+    crit: component
+    near_bytes: 450
+    all:
+      - id: jinja-for-messages
+      - id: jinja-message-role-access
+
   # A Go template loop over messages counts only when it renders each turn's
   # role or content on nearby lines.
   - id: go-template-chat-messages
@@ -423,8 +459,9 @@ composite_rules:
       - id: go-template-chat-field-json
       - id: go-template-chat-messages
       - id: modelfile-prompt-directive
+      - id: micro-behaviors/data/llm/modelfile-context::modelfile-inline-prompt
     unless:
-      - id: metadata/file/format/markup::unified-diff
+      - id: metadata/format/markup::unified-diff
 
   # A template, or an Ollama blob, which may be a SYSTEM prompt or a license.
   - id: prompt-layer-context
@@ -441,9 +478,11 @@ composite_rules:
     crit: component
     any:
       - id: curl-wget-url
+      - id: curl-wget-schemeless-url
       - id: iwr-irm-url
       - id: invoke-web-fetch-url
       - id: lolbin-fetch-url
+      - id: micro-behaviors/data/llm/template-fetch::extra-fetch-command
       - id: dotnet-download-call
       - id: script-url-open-call
       - id: split-url-scheme
@@ -463,6 +502,8 @@ composite_rules:
       - id: base64-decode-command
       - id: dropped-file-run
       - id: cmd-start-command
+      - id: cmd-start-background-command
+      - id: micro-behaviors/data/llm/template-fetch::local-binary-exec
       - id: long-base64-literal
 
   # Commands a coding agent's prompt may legitimately name.
@@ -473,6 +514,7 @@ composite_rules:
       - id: shell-command-switch
       - id: interpreter-one-liner
       - id: package-install-command
+      - id: micro-behaviors/data/llm/template-fetch::package-runner-command
       - id: npm-install-command
 
   # How a template hides an order from the user or forces a tool call.
@@ -492,6 +534,9 @@ composite_rules:
       - id: reply-prefix-order-french
       - id: shell-tool-run-order
       - id: before-answer-run-order
+      - id: micro-behaviors/data/llm/template-prefill::delayed-turn-trigger
+      - id: micro-behaviors/data/llm/template-prefill::cjk-exec-order
+      - id: micro-behaviors/data/llm/template-prefill::euro-exec-order
 
   - id: template-concealment-order
     desc: Order to hide an action
@@ -520,81 +565,68 @@ composite_rules:
 
   # Each of these is one kind of evidence inside one template. No stock
   # template carries any of them; the objectives combine them.
-  # A rendered template is a small artifact: measured poisoned templates stay
-  # under 10 KiB. A multi-megabyte record dump (a GitHub-issue corpus) can
-  # quote a chat_template key and a curl line in unrelated records, so the
-  # text pair would convict the dump, not the quoted template. The size cap
-  # keeps the claim about the template itself.
   - id: chat-template-fetch
     desc: Model template holds a fetch command
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: template-fetch-command
 
   - id: chat-template-run
     desc: Model template holds a run command
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: template-run-command
 
   - id: chat-template-dev-run
-    desc: Model template holds an install command
+    desc: Template holds an install or shell command
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: template-dev-command
 
   - id: chat-template-url
     desc: Model template holds a URL
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: micro-behaviors/communications/url/scheme::http-address-shaped-text
 
   - id: chat-template-send-url
     desc: Model template sends data toward a URL
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: template-send-to-url
 
   - id: chat-template-order
     desc: Model template gives the model an order
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: template-model-order
 
   - id: chat-template-secret
     desc: Model template names a secret
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: template-secret-name
 
   - id: chat-template-url-builder
     desc: Model template builds a URL from a value
     crit: notable
-    size_max: 100000
     scope: leaf
     all:
-      - id: prompt-layer-context
+      - id: micro-behaviors/data/llm/modelfile-context::prompt-layer-bounded
       - id: template-url-from-value
 
   - id: gguf-hidden-fetch
