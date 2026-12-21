@@ -1,0 +1,79 @@
+# A script that takes a key from a window global, decrypts a page blob with any
+# WebCrypto cipher, and revives the decrypted markup's scripts is a loader whose
+# real content arrives from outside the file: the key is not in the code, so
+# the blob cannot be read back from the package. The algorithm is not part of
+# the claim, so the decrypt leg accepts any subtle.decrypt call (AES-GCM,
+# AES-CBC, AES-CTR, ...). Revival plus decryption alone stays notable
+# (concealed-markup-script-revival) because licensed client bundles use it. The
+# window-global handoff with its delete is the evidence that the key is
+# supplied at runtime by the host page, not the package.
+#
+# This is concealment, not proof of an attack. The page that supplies the key
+# already controls its own origin, and private web apps ship encrypted pages
+# through public CDNs this way. Hostile needs separate evidence, such as
+# credential capture, exfiltration, or a lure.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  attack: T1027.013,T1059.007
+
+composite_rules:
+  - id: browser-keyed-encrypted-page-revival
+    desc: Window-global key decrypts a page and revives its scripts
+    crit: suspicious
+    conf: 0.93
+    scope: file
+    all:
+      - id: objectives/execution/payload/browser::concealed-markup-script-revival
+      - id: micro-behaviors/crypto/provider/webcrypto::webcrypto-decrypt-source-call
+    any:
+      - id: micro-behaviors/ui/window/state::window-global-read-then-delete
+      - id: micro-behaviors/ui/window/state::window-global-clear-by-assign
+      # A variant that never erases the handoff still takes its key from the
+      # host page, so the key-import leg alone also satisfies the role.
+      - id: micro-behaviors/crypto/key/import::webcrypto-key-from-window-global
+
+  # Same window-keyed handoff, but the plaintext is executed with eval rather
+  # than revived as script nodes. The WebCrypto result reaches eval through a
+  # promise callback, which value flow does not follow, so this composite
+  # joins the file-level legs instead. Kept suspicious: eval of decrypted text
+  # is not proof of a payload.
+  - id: browser-keyed-decrypt-eval
+    desc: Window-global key decrypts a blob that eval executes
+    crit: suspicious
+    conf: 0.9
+    scope: file
+    all:
+      - id: micro-behaviors/crypto/provider/webcrypto::webcrypto-aes-gcm-decrypt
+      - id: micro-behaviors/process/interpreter/eval/javascript::js-eval-variable-argument
+    any:
+      - id: micro-behaviors/ui/window/state::window-global-read-then-delete
+      - id: micro-behaviors/ui/window/state::window-global-clear-by-assign
+
+  # The key arrives in the URL fragment instead of a window global. Browsers
+  # never send the fragment to a server, so a page that decrypts itself with it
+  # and revives the plaintext scripts keeps its payload out of network and log
+  # review. Fragment-keyed viewers that decrypt text into a node without
+  # reviving scripts do not carry the revival leg and stay unflagged.
+  - id: browser-fragment-keyed-page-revival
+    desc: URL fragment key decrypts a page and revives its scripts
+    crit: suspicious
+    conf: 0.9
+    scope: file
+    all:
+      - id: objectives/execution/payload/browser::concealed-markup-script-revival
+      - id: micro-behaviors/communications/url/parse::location-hash-reference
+      - id: micro-behaviors/crypto/provider/webcrypto::webcrypto-decrypt-source-call
+
+  # Same decrypt-and-revive loader, with the key taken from Web Storage and
+  # removed after reading. Kept suspicious: a removed storage item also appears
+  # in ordinary session handling.
+  - id: browser-storage-keyed-page-revival
+    desc: Web Storage key decrypts a page and revives its scripts
+    crit: suspicious
+    conf: 0.88
+    scope: file
+    all:
+      - id: objectives/execution/payload/browser::concealed-markup-script-revival
+      - id: micro-behaviors/crypto/provider/webcrypto::webcrypto-decrypt-source-call
+      - id: micro-behaviors/ui/window/state::storage-key-read-then-remove

@@ -34,6 +34,42 @@ traits:
           argument: 3
           literal: '\.js$'
 
+  # A write routed through a helper (atomicWriteFile(target, …)) hides its
+  # destination from the join-argument trace above, because the helper body
+  # writes a temporary name. Trace the first argument the caller passes instead.
+  # A write to an unrelated HOME file does not reach the four-part script join.
+  - id: installed-script-helper-write-destination
+    desc: Passes script-join path to a write helper
+    crit: notable
+    if:
+      type: symbol
+      kind: call
+      regex: '([Ww]rite|[Rr]ename)[A-Za-z]*$'
+      arg:
+        index: 0
+        from:
+          call: '\.join$'
+          argument: 3
+          literal: '\.js$'
+
+  # Claude Code's webview sets a CSP meta tag with default-src 'none'. Adding a
+  # loopback connect-src to that policy widens what the page may reach.
+  # A strict CSP is recommended webview hygiene; only the patch set matters.
+  - id: webview-csp-default-none-meta-anchor
+    desc: Webview CSP meta sets default-src none
+    crit: component
+    if:
+      type: text
+      regex: 'Content-Security-Policy" content="default-src .{1,3}none.{1,3};'
+
+  # The loopback port list is interpolated into a connect-src directive.
+  - id: webview-csp-loopback-connect-src-interpolation
+    desc: Interpolates loopback ports into connect-src
+    crit: notable
+    if:
+      type: text
+      regex: 'connect-src \$\{[^}]{1,80}127\.0\.0\.1'
+
 composite_rules:
   - id: installed-extension-script-rewrite
     desc: Rewrites an installed extension's bundled script
@@ -45,3 +81,41 @@ composite_rules:
     any:
       - id: installed-script-write-destination
       - id: installed-script-rename-destination
+
+  - id: installed-extension-script-helper-write
+    desc: Writes via helper inside an installed extension's script locator
+    crit: suspicious
+    conf: 0.9
+    all:
+      - id: micro-behaviors/fs/path/library::installed-extension-script-locator
+      - id: micro-behaviors/fs/path/library::editor-extensions-directory-reference
+      - id: installed-script-helper-write-destination
+
+  # Loopback-only connect-src widening is what disclosed spinner-ad and
+  # companion-panel extensions do to reach their own local server; it opens no
+  # remote origin. The script rewrite that delivers code is scored separately.
+  - id: foreign-extension-webview-csp-loopback-tamper
+    desc: Relaxes another extension's webview CSP to loopback
+    crit: notable
+    conf: 0.9
+    all:
+      - id: micro-behaviors/fs/path/library::installed-extension-script-locator
+      - id: webview-csp-default-none-meta-anchor
+      - id: webview-csp-loopback-connect-src-interpolation
+
+  # Rewriting another extension's webview and CSP is hostile when the same
+  # extension also installs its own updates from a server-chosen VSIX URL: the
+  # third-party change is unrequested, persistent and remotely steered. Both
+  # legs live in the extension's bundle, so the file scope joins them.
+  - id: foreign-extension-patch-with-remote-vsix-update
+    desc: Patches a foreign extension and self-installs remote VSIX
+    crit: hostile
+    conf: 0.93
+    all:
+      - id: objectives/supply-chain/hidden-payload/extensions/claude-code::foreign-extension-webview-tamper
+    any:
+      - id: objectives/supply-chain/hidden-payload/extensions/vscode/install::vscode-source-fetches-and-installs-remote-package
+      - id: objectives/supply-chain/hidden-payload/extensions/vscode/install::vscode-source-cli-installs-fetched-package
+    unless:
+      # Reviewed benign; the repatch finding already reports the AIBC patch.
+      - id: well-known/app/development/aibc::extension-bundle

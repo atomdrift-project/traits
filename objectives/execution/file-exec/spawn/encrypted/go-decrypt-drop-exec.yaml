@@ -1,0 +1,69 @@
+# A Go module whose code decrypts a buffer with a stream cipher, writes the
+# plaintext to disk, and starts it is a staged dropper. Decryption, the file
+# write, and the process start live in different files of the module, so the
+# legs join at archive scope. The composites name the persistence or the
+# executable mode that turns the drop into a run-at-logon or hidden-launch.
+defaults:
+  for: [go_module, zip, go]
+  platforms: [unix, windows]
+  attack: T1105,T1027,T1204.002
+
+# Go never links _test.go files into a build. A suite that encrypts a fixture
+# and chmods a stub must not lend those legs to product code in the module.
+traits:
+  - id: go-shipped-keystream
+    desc: Shipped Go code applies a keystream
+    for: [go]
+    crit: component
+    conf: 0.85
+    if:
+      id: micro-behaviors/crypto/symmetric/stream/transform::go-xor-keystream
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+
+  - id: go-shipped-chmod-executable
+    desc: Shipped Go code sets executable mode
+    for: [go]
+    crit: component
+    conf: 0.85
+    if:
+      id: micro-behaviors/fs/chmod/modify/call::go-chmod-executable
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+
+composite_rules:
+  # The three drop legs must co-occur in one shipped file. Joining them at
+  # archive scope convicts large legitimate modules whose audio codecs XOR
+  # buffers, whose installers write files and chmod executables, and whose
+  # CLIs start subprocesses -- three unrelated files, one pooled verdict.
+  - id: go-decrypted-executable-write
+    desc: Go file decrypts, writes and chmods a payload
+    crit: component
+    conf: 0.9
+    for: [go]
+    all:
+      - id: go-shipped-keystream
+      - id: micro-behaviors/fs/write/file/full/call::go-os-writefile
+      - id: go-shipped-chmod-executable
+
+  - id: go-decrypted-payload-runkey-start
+    desc: Go decrypts, writes, starts a payload and sets Run-key autostart
+    crit: hostile
+    conf: 0.95
+    scope: archive
+    attack: T1105,T1027,T1547.001
+    all:
+      - id: go-shipped-keystream
+      - id: micro-behaviors/fs/write/file/full/call::go-os-writefile
+      - id: micro-behaviors/process/create/subprocess/launch::go-command-start
+      - id: objectives/persistence/login/registry/write::go-run-key-value-write-clues
+
+  - id: go-decrypted-payload-home-binary-exec
+    desc: Go decrypts, writes an executable to home, and starts it
+    crit: hostile
+    conf: 0.93
+    scope: archive
+    all:
+      - id: go-decrypted-executable-write
+      - id: micro-behaviors/process/create/subprocess/launch::go-command-start
+      - id: micro-behaviors/fs/path/user-directory::home-directory-reference-or-resolution

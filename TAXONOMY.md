@@ -227,6 +227,13 @@ ICE policy stays under `communications/proxy/turn`. Protocol families such as `c
   Base64 module import indicates a codec with direction unresolved. Indexed
   arithmetic, an XOR transformation, and a keyed cipher each require their own
   distinguishing evidence.
+- Under `data/llm`, `permission` is a standing grant: which tools an agent may
+  run without asking. `agent/approval` answers one request, or is wording about
+  consent. `sandbox` bounds what a command may reach once it runs. A flag that
+  drops both consent and the sandbox belongs in `sandbox`.
+- A model prompt layer is identified by `data/llm/template-context`. Command
+  text inside it belongs in `template-command`, and orders, secrets, and URLs
+  in `response-injection`.
 - File contents, database records, configuration, and streams keep their
   resource when it matters. A database read that selects a column is more
   specific than a generic query. Use `process/stdio` for identified standard
@@ -720,13 +727,31 @@ alternatives span classes.
 - In `execution/payload/module-load`, prefer `network` for fetched input, then
   `embedded` for a resource, `transformed` for reconstructed input, and `input`
   when origin remains open. Loading a decoded network response still identifies
-  the network source.
+  the network source. Under `network`, use `in-memory` when fetched bytes are
+  loaded directly in memory (for example via `Assembly.Load`, `DefineClass`,
+  `Module._compile`, or executable memory mapping), and `file-staged` when the
+  fetched module is written or extracted to a path on disk before loading. Under
+  `transformed`, use `decrypt` when cryptographic decryption is required and
+  `decode` for non-cipher decoding, decompression, XOR unmasking, or byte
+  reconstruction.
 - Under `execution/file-exec`, `command` requires shell-mediated launch,
   `spawn` a child-process API, `replace` image replacement, and `installer` an
   installer transaction. The `detached` children distinguish
   `archive-extraction`, `remote-download`, `install-hook`, `runtime-loader`, and
   `embedded-stage`. An encoded executable launched by a required preinstall hook
   belongs with the hook.
+- Under `execution/autoinstall/package`, file by the surface that performs the
+  install. `hook` requires a package lifecycle script or install-hook
+  declaration, such as an npm, pnpm, or yarn script field or a plugin hook,
+  that installs or launches another package. `runner` requires a source,
+  makefile, or build command that invokes a transient package runner, such as
+  npx, npm exec, pnpx, or bunx, and does not require a lifecycle field.
+  `extension` requires an editor-extension package. `activation` requires an
+  agent-session or plugin-apply hook. `toolchain` requires a script that
+  bootstraps another runtime, such as Node fetching pip or a bun sidecar.
+  Python that invokes pip belongs in the sibling `pip` leaf. A launch that
+  passes the caller environment to an unpinned npx child belongs in
+  `runtime-launch`.
 - `execution/staging/reconstruct` requires preparation of an executable stage.
   `acquire` covers acquisition—split by mechanism across `cli-fetch` (CLI
   transfer, VCS, and archive commands), `api-fetch` (in-process HTTP/network
@@ -823,7 +848,8 @@ alternatives span classes.
   advisory-listed coordinates whose identity is the evidence.
   `npm-stage-identity` holds advisory-listed npm names whose inspected bytes
   are the inert 0.0.0-stage holder, split out because `withdrawn` is near
-  the leaf cap.
+  the leaf cap. `npm-holder-identity` holds advisory-listed npm names whose
+  inspected bytes are the inert 0.0.1-security holder, split for the same cap.
 
 ##### Objective boundaries
 
@@ -862,8 +888,9 @@ alternatives span classes.
   deletion, `ransom` for extortion, `dos` for exhaustion, and `infect` for
   insertion into a host file. `degrade/firewall` separates disabling the
   control, changing rules or policy, and stopping the service. Under
-  `ui/manipulation/traffic`, `search-provider` takes search-result rewriting and
-  `navigation` takes other redirects.
+  `ui/manipulation/traffic`, `search-provider` takes search-result rewriting,
+  `navigation` takes other redirects, and `page-injection` takes third-party
+  links, images, or tracker boxes written into a visited page.
 - Under `ui/manipulation/harassment`, `window` takes disruption of browser or
   window state: modal and popup loops, focus and movement loops, click floods,
   and exit traps. `desktop` takes system-wide display, pointer, volume, and
@@ -891,7 +918,11 @@ alternatives span classes.
   `ticket-forgery` covers Kerberos ticket construction and signing with forged
   or compromised authority, including Golden Tickets and RODC-key commands.
 - Under `supply-chain/trojanized`, `build-pipeline` requires a compromised build
-  and `ci-pipeline` the CI trust boundary. Under `trojanized/app`,
+  and `ci-pipeline` the CI trust boundary. Under `ci-pipeline`, `github-actions`
+  takes workflow, action, or Actions-cache evidence; `gitlab` takes GitLab CI
+  jobs and GitLab addresses; `script` takes shell, Groovy, or Python payloads
+  that run in any CI pipeline without a service-specific trigger or API. Under
+  `trojanized/app`,
   `config-injection` covers application settings surfaces, while
   `build-config-injection` covers malicious behavior placed in JavaScript build
   configuration files. Under `hidden-payload` in

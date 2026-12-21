@@ -1,0 +1,82 @@
+# A JavaScript host that carries a PowerShell ProtectedData::Unprotect script
+# and points it at a Chromium os_crypt key in Local State. Unwrapping that key
+# with the user's DPAPI context yields the AES key that protects every saved
+# cookie and password, so the key unwrap is the theft step even before a
+# cookie row is read. The PowerShell-file form is in powershell-key-unprotect.
+defaults:
+  platforms: [windows]
+  for: [javascript, typescript]
+  attack: T1555.003
+
+composite_rules:
+  - id: js-browser-key-unprotect
+    desc: JavaScript DPAPI-unwraps a Chromium os_crypt browser key
+    crit: hostile
+    conf: 0.95
+    scope: file
+    all:
+      - id: micro-behaviors/fs/path/application/browser/profile::local-state
+      - id: micro-behaviors/data/config/browser-preference::chromium-os-crypt-field
+    # The unwrap can run through a PowerShell script carried as a string, or
+    # through a Node DPAPI binding that calls unprotectData directly.
+    any:
+      - id: micro-behaviors/os/security/dpapi::powershell-unprotect-template-literal
+      - id: micro-behaviors/os/security/dpapi::node-dpapi-unprotect-data-call
+      - id: micro-behaviors/os/security/dpapi::node-dpapi-obfuscated-unprotect-data-call
+    # The file-local exception below keeps a consented profile import out of
+    # the hostile finding. An archive-wide downgrade would let a cookie write in
+    # one member lower an unwrap in another member.
+    unless:
+      - id: objectives/credential-access/browser/web-storage::js-policy-gated-electron-cookie-import
+      # The local login decryption profile still reports the credential read.
+      - id: well-known/app/ai/assistant/openautark::autark-owner-browser-login-import
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: well-known/app/ai/usage/agentusage::openusage-browser-key-helper-context
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
+      - id: objectives/credential-access/browser/web-storage::js-session-cookie-write-only
+    # A documented Pi extension gates Gemini Web access on the user's
+    # browserCookieAccess opt-in and uses the user's own signed-in session.
+    # Keep the key unwrap visible as suspicious; ungated or destination-bearing
+    # hosts retain the hostile finding.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
+        - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        # Session import into a local Playwright context only: the unwrapped
+        # key decrypts the user's cookies for their own automation browser.
+        - id: objectives/credential-access/browser/web-storage::js-playwright-cookie-import-destination
+
+  # File-local import context must not lower a credential operation in a
+  # different archive member. Keep this branch disjoint from the one above.
+  - id: js-browser-key-unprotect-local-import
+    desc: DPAPI browser key unwrap for local session import
+    crit: suspicious
+    conf: 0.95
+    scope: file
+    all:
+      - id: objectives/credential-access/browser/web-storage::js-policy-gated-electron-cookie-import
+      - id: micro-behaviors/fs/path/application/browser/profile::local-state
+      - id: micro-behaviors/data/config/browser-preference::chromium-os-crypt-field
+    any:
+      - id: micro-behaviors/os/security/dpapi::powershell-unprotect-template-literal
+      - id: micro-behaviors/os/security/dpapi::node-dpapi-unprotect-data-call
+      - id: micro-behaviors/os/security/dpapi::node-dpapi-obfuscated-unprotect-data-call
+
+  # Consented profile import: the unwrap and a local Electron cookie write share
+  # one file with no network send. The unwrap stays visible as suspicious.
+  - id: js-browser-key-unprotect-session-import
+    desc: Browser key unwrap for local cookie write
+    crit: suspicious
+    conf: 0.95
+    scope: file
+    all:
+      - id: objectives/credential-access/browser/web-storage::js-electron-session-cookie-set
+      - id: micro-behaviors/fs/path/application/browser/profile::local-state
+      - id: micro-behaviors/data/config/browser-preference::chromium-os-crypt-field
+    any:
+      - id: micro-behaviors/os/security/dpapi::powershell-unprotect-template-literal
+      - id: micro-behaviors/os/security/dpapi::node-dpapi-unprotect-data-call
+      - id: micro-behaviors/os/security/dpapi::node-dpapi-obfuscated-unprotect-data-call
+    unless:
+      - id: micro-behaviors/communications/http/request/client/call::js-fetch-call

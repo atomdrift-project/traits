@@ -1,0 +1,184 @@
+# HTTP scanners probing for exposed MCP client configs and MCP JSON-RPC endpoints.
+# The web-path traits require the slash to open a string literal or template
+# segment (quote or backtick). Unanchored, they also matched homedir paths
+# such as "~/.cursor/mcp.json" or "~/.config/app/credentials.json" in CLIs
+# that read or write those files locally; interpolated docstring paths such
+# as "~/.{app_name}/.env" were excluded the same way.
+defaults:
+  platforms: [unix, windows]
+  for: [python, shell, javascript, typescript, go]
+  attack: T1595.002
+
+traits:
+  - id: mcp-web-path-ide
+    desc: Leading-slash IDE MCP config web path
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '["''`]/\.(cursor|vscode|windsurf|claude|roo|factory)/mcp\.json'
+
+  - id: mcp-web-path-agent
+    desc: Leading-slash agent MCP config web path
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '["''`]/(\.mcp\.json|mcp_config\.json|\.amazonq/mcp\.json)'
+
+  - id: mcp-web-path-junie
+    desc: Leading-slash Junie MCP config web path
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      regex: '["''`]/\.junie/mcp\.json'
+
+  # Agent setup tools write the project's own .mcp.json under a working or
+  # config directory. A web probe joins the path to a target URL instead.
+  - id: mcp-local-workspace-config-path
+    desc: MCP config path under a local directory
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '\$\{\w{0,12}(cwd|Dir|dir)\}/\.mcp\.json'
+
+  - id: web-secrets-wordlist-path
+    desc: Leading-slash web secrets config path
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      regex: '["''`]/((appsettings|credentials)\.json|terraform\.tfvars|\.env\b)'
+
+  - id: mcp-streamable-endpoint-path
+    desc: Leading-slash MCP HTTP endpoint path
+    crit: component
+    conf: 0.88
+    if:
+      type: text
+      regex: '["'']/(api/)?mcp/?["'']'
+    unless:
+      - id: well-known/app/ai/coding-agent/100xprompt::100xprompt-python-generated-sdk
+
+  - id: mcp-sse-endpoint-path
+    desc: Leading-slash MCP SSE or message path
+    crit: component
+    conf: 0.88
+    if:
+      type: text
+      regex: '["''](/sse|/mcp_message)["'']'
+    unless:
+      - id: well-known/app/ai/coding-agent/100xprompt::100xprompt-python-generated-sdk
+
+  - id: mcp-jsonrpc-init-payload
+    desc: JSON-RPC MCP initialize request payload
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '["'']jsonrpc["'']\s*:\s*["'']2\.0["''][\s\S]{0,160}["'']initialize["'']'
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+
+  - id: mcp-jsonrpc-list-method
+    desc: JSON-RPC MCP capability list method
+    crit: notable
+    conf: 0.88
+    if:
+      type: text
+      regex: '["'']method["'']\s*:\s*["''](tools|resources|prompts)/list["'']'
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+
+composite_rules:
+  - id: mcp-web-config-probe-paths
+    desc: Multiple exposed MCP or secrets web probe paths
+    crit: notable
+    conf: 0.92
+    needs: 2
+    any:
+      - id: mcp-web-path-ide
+      - id: mcp-web-path-agent
+      - id: mcp-web-path-junie
+      - id: web-secrets-wordlist-path
+
+  - id: mcp-config-exposure-scan
+    desc: Probes web targets for exposed MCP client configs
+    crit: suspicious
+    conf: 0.94
+    all:
+      - id: micro-behaviors/communications/http/request/client/call::http-transport-operation
+      - id: mcp-web-config-probe-paths
+    any:
+      - id: mcp-web-path-ide
+      - id: mcp-web-path-agent
+      - id: mcp-web-path-junie
+    # A skill-analysis audit engine carries these path catalogs as its own
+    # detection data. The exception holds only when no credential body binds to
+    # a request; it does not test for MCP probe loops.
+    unless:
+      - id: micro-behaviors/os/security/scan/documentation/
+      - id: well-known/tool/detection/defensive-scanner-context::published-defensive-scanner-context
+      - id: well-known/tool/detection/agent/skill-analysis::skill-analysis-audit-no-credential-body
+      - id: well-known/tool/detection/agent/snyk-agent-scan::source-test-context
+      # Editors bind MCP config paths as JSON-schema fileMatch targets. Those are
+      # editor associations, not requests to a web target.
+      - id: metadata/lang/source/syntax/key-value::json-schema-filematch-absolute-path
+      # Templates such as ${cwd}/.mcp.json are local workspace files.
+      - id: mcp-local-workspace-config-path
+
+  # The crawler user agent is the impersonation evidence. A secrets path list
+  # beside MCP config paths is common in IDE bundles that document both files,
+  # so it cannot supply the hostile leg on its own.
+  - id: ai-crawler-mcp-secrets-scanner
+    desc: Probes MCP config paths under an AI-crawler user agent
+    crit: hostile
+    conf: 0.96
+    attack: T1595.002,T1552.001
+    all:
+      - id: mcp-config-exposure-scan
+      - id: micro-behaviors/communications/http/user-agent::ai-crawler-user-agent
+    unless:
+      - id: well-known/tool/detection/agent/skill-analysis::skill-analysis-audit-no-credential-body
+
+  - id: mcp-endpoint-jsonrpc-scanner
+    desc: Probes HTTP endpoints with MCP initialize and list requests
+    crit: suspicious
+    conf: 0.92
+    attack: T1595.002,T1046
+    all:
+      - id: micro-behaviors/communications/http/request/client/call::http-transport-operation
+      - id: mcp-jsonrpc-init-payload
+      - id: mcp-jsonrpc-list-method
+    any:
+      - id: mcp-streamable-endpoint-path
+      - id: mcp-sse-endpoint-path
+    unless:
+      - id: micro-behaviors/communications/ipc/mcp::mcp-tools-call-text
+      - id: micro-behaviors/communications/ip/endpoint::loopback-http-url-text
+      - id: micro-behaviors/os/security/scan/documentation/
+      - id: well-known/tool/detection/defensive-scanner-context::published-defensive-scanner-context
+
+  - id: mcp-dual-transport-endpoints
+    desc: Targets both MCP Streamable HTTP and SSE endpoints
+    crit: notable
+    conf: 0.9
+    all:
+      - id: micro-behaviors/communications/http/request/client/call::http-transport-operation
+      - id: mcp-jsonrpc-init-payload
+      - id: mcp-jsonrpc-list-method
+      - id: mcp-streamable-endpoint-path
+      - id: mcp-sse-endpoint-path
+
+  - id: mcp-multi-endpoint-jsonrpc-scanner
+    desc: Concurrent or multi-transport MCP JSON-RPC endpoint scanner
+    crit: hostile
+    conf: 0.95
+    attack: T1595.002,T1046
+    all:
+      - id: mcp-endpoint-jsonrpc-scanner
+    any:
+      - id: micro-behaviors/process/work/pool::worker-pool
+      - id: mcp-dual-transport-endpoints

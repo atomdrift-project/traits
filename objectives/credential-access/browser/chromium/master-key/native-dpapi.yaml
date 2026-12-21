@@ -1,5 +1,5 @@
 # Unsigned native PE/DLL helpers that unwrap DPAPI-protected Chromium master
-# keys across multiple browsers' Local State files without touching Login Data
+# keys from a browser's Local State file without touching Login Data
 # directly. Covers static Win32 imports (C/C++/Rust), dynamic/LazyDLL lookups
 # (Go/C++), and CLR ProtectedData.Unprotect metadata (C#/.NET).
 defaults:
@@ -18,9 +18,12 @@ composite_rules:
       - id: micro-behaviors/os/security/dpapi::crypt-unprotect-data-text
       - id: micro-behaviors/os/security/dpapi::dotnet-protected-data-unprotect-metadata
 
-  - id: pe-dpapi-multi-browser-masterkey-helper
-    desc: Unsigned PE unprotects DPAPI master keys across multiple browsers
-    crit: hostile
+  # Unwrapping the Local State master key is how unsigned importers and
+  # forensic helpers decrypt Chromium cookies. Hostile conviction needs a
+  # staging or export sink; see native-chromium-masterkey-staged-export.
+  - id: pe-dpapi-chromium-masterkey-helper
+    desc: Unsigned PE unprotects Chromium DPAPI master key
+    crit: suspicious
     conf: 0.96
     all:
       - id: pe-dpapi-unprotect-capability
@@ -29,19 +32,34 @@ composite_rules:
       - id: micro-behaviors/data/config/browser-preference::chromium-os-crypt-field
       - id: micro-behaviors/data/config/schema::encrypted-key-field-common-formats
     unless:
-      - id: metadata/signature/verified/
-      - id: well-known/app/browser/chromium::chromium-browser-identity
-      - id: well-known/lib/ui/cef::cef-runtime-binary-context
-      - id: well-known/lib/runtime/scripted/nwjs::windows-library-runtime-context
-      - id: well-known/app/system/microsoft/platform::microsoft-signed-edge-runtime-context
+      # Verified PE publishers. The generic intact Authenticode leg covers the
+      # anthropic and nanosystems identity rules; crx, xpi, and macho groups
+      # cannot match pe/dll.
+      - id: metadata/signature/verified/authenticode/
+      - id: metadata/signature/verified/microsoft/
+      - id: metadata/signature/verified/tencent/
+      # Stock Chromium-family runtimes, including the chromium identity, CEF,
+      # NW.js, and Edge runtime contexts.
+      - id: well-known/app/browser/chromium::stock-chromium-runtime-context
       - id: well-known/app/security/bitwarden::verified-bitwarden-windows-binary
+      - id: well-known/dual-use/credentials/webaiprovider-browser-auth::webaiprovider-browser-auth
+      # webai-provider's browser-auth add-on unprotects Chromium-family cookie
+      # keys to extract only the selected provider's own session cookies.
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+    # Electron application hosts embed the Chromium os_crypt key helper.
+    downgrade:
+      any:
+        - id: well-known/lib/runtime/scripted/electron::chromium-engine-capability-context
 
+  # Enumerating several Chromium profile roots while unwrapping the master
+  # key is common to local multi-browser cookie importers. Keep this
+  # suspicious unless a separate staging or exfil rule convicts.
   - id: pe-dpapi-multi-browser-profile-sweep
     desc: Unsigned PE targets multiple Chromium browser profiles with DPAPI
-    crit: hostile
+    crit: suspicious
     conf: 0.97
     all:
-      - id: pe-dpapi-multi-browser-masterkey-helper
+      - id: pe-dpapi-chromium-masterkey-helper
     needs: 2
     any:
       - id: micro-behaviors/fs/path/application/browser/profile::chrome-google-profile-path

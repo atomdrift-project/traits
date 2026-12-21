@@ -7,14 +7,117 @@ defaults:
   attack: T1547.009,T1574
   mbc: F0012
 
+traits:
+  # A .desktop entry is launched by the desktop session, so an Exec line that
+  # carries --remote-debugging-port opens the same unauthenticated DevTools
+  # socket for the target app on every launch. The literal may sit in the
+  # launcher file itself or in source that writes it.
+  - id: desktop-entry-remote-debugging-exec
+    desc: Desktop entry Exec enables remote debugging port
+    crit: notable
+    conf: 0.95
+    platforms: [unix]
+    for: [javascript, typescript, shell, python, desktop-entry]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\[Desktop Entry\][\s\S]{0,320}Exec=[^\n]{0,160}--remote-debugging-port'
+
+  # A macOS wrapper app bundle whose launcher starts the real application with
+  # the same flag is the macOS counterpart of a shortcut edit. Require the
+  # bundle executable declaration and the open -na launch in one region so an
+  # unrelated Info.plist template beside a debug flag does not qualify.
+  - id: macos-app-wrapper-remote-debugging-port
+    desc: macOS app wrapper enables remote debugging port
+    crit: notable
+    conf: 0.94
+    platforms: [unix]
+    for: [javascript, typescript, shell, python]
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'CFBundleExecutable[\s\S]{0,600}open\s+-na[^\n]{0,120}--remote-debugging-port'
+
 composite_rules:
+  - id: unix-launcher-remote-debugging-port-write
+    desc: Writes Unix launcher enabling remote debugging port
+    crit: suspicious
+    conf: 0.94
+    attack: T1574
+    platforms: [unix]
+    for: [javascript, typescript]
+    near_bytes: 2048
+    # The extension lists its launcher edits in its README.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/development/vscode-extension/anti-tools::package-identity
+    all:
+      - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
+    any:
+      - id: desktop-entry-remote-debugging-exec
+      - id: macos-app-wrapper-remote-debugging-port
+    unless:
+      - id: metadata/path/dir/name::test-helper-directory-component
+
   - id: shortcut-remote-debugging-port-inject
     desc: Configures Windows shortcut arguments with remote debugging port
     crit: suspicious
     conf: 0.95
     for: [powershell, javascript, typescript, python, go, pe]
+    # The port must sit with the shortcut edit. A launch-time port in another
+    # part of the same script does not configure the shortcut.
+    near_lines: 10
+    # The extension lists its shortcut edits in its README.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/development/vscode-extension/anti-tools::package-identity
     all:
       - id: micro-behaviors/fs/file/create::shortcut-creation
       - id: micro-behaviors/fs/file/create::shortcut-save
       - id: micro-behaviors/fs/file/create::shortcut-arguments
+      - id: micro-behaviors/os/application/config::chromium-remote-debugging-port
+    # A disposable-runner smoke test that rewrites its own launcher and
+    # restores it; the script refuses to run outside GitHub-hosted CI.
+    unless:
+      - id: metadata/build/ci/agent::powershell-github-hosted-only-guard
+
+  # Electron and VS Code-style IDEs read remote-debugging-port from argv.json
+  # on every launch. An extension that writes the key, rather than a shortcut,
+  # turns on the same unauthenticated DevTools socket for all later starts.
+  - id: argv-json-remote-debugging-port-write
+    desc: Writes remote-debugging-port into an IDE argv config
+    crit: suspicious
+    conf: 0.93
+    attack: T1574
+    platforms: [windows, unix]
+    for: [javascript, typescript]
+    # The extension lists its argv.json edit in its README.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/development/vscode-extension/anti-tools::package-identity
+    all:
+      - id: micro-behaviors/os/application/config::chromium-remote-debugging-port-json-key
+      - id: micro-behaviors/fs/write/file/full/call::write-file-sync-text-call
+    unless:
+      - id: metadata/path/dir/name::test-helper-directory-component
+
+  # Explorer verbs such as "Open with" start the IDE from a registry command.
+  # Rewriting them keeps the debugging socket open for those launches too.
+  - id: shell-verb-remote-debugging-port-inject
+    desc: Adds a remote debugging port to Explorer commands
+    crit: suspicious
+    conf: 0.94
+    attack: T1112,T1574
+    for: [powershell, javascript, typescript, python]
+    near_bytes: 4096
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/development/vscode-extension/anti-tools::package-identity
+    all:
+      - id: micro-behaviors/os/registry/association/reference::classes-shell-verb-command-path
+      - id: micro-behaviors/os/registry/write::registry-value-write
       - id: micro-behaviors/os/application/config::chromium-remote-debugging-port

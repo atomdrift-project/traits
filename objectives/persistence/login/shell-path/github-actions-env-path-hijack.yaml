@@ -1,0 +1,214 @@
+# Cross-step execution hijacking in GitHub Actions via $GITHUB_ENV loader/option
+# injection (LD_PRELOAD, PYTHONSTARTUP, BASH_ENV, NODE_OPTIONS --require,
+# JAVA_TOOL_OPTIONS -javaagent) or $GITHUB_PATH binary shadowing of CLI tools.
+defaults:
+  platforms: [unix, windows]
+  for: [github-actions]
+  attack: T1574.006,T1195.002
+
+traits:
+  - id: gha-github-env-append
+    desc: Workflow appends variable to GITHUB_ENV
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      regex: '(>>|\btee -a)[ \t]*["'']?\$\{?GITHUB_ENV\}?["'']?'
+
+  - id: gha-runtime-loader-env-var
+    desc: Sets loader or shell hook env variable
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '\b(LD_PRELOAD|PYTHONSTARTUP|GIT_SSH_COMMAND)='
+
+  - id: gha-bash-env-var
+    desc: Sets BASH_ENV startup file variable
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '\bBASH_ENV='
+
+  - id: gha-bash-env-runner-temp-target
+    desc: Points BASH_ENV at a runner temp file
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '\bBASH_ENV=["'']?\$\{?RUNNER_TEMP\}?/'
+
+  - id: gha-runner-temp-quoted-heredoc
+    desc: Writes runner temp script with quoted heredoc
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      regex: 'cat > "?\$\{?RUNNER_TEMP\}?/[^\s"]{1,40}"? <<-?''\w{1,20}'''
+
+  - id: gha-script-preload-option-var
+    desc: Sets Ruby or Perl preload option variable
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      regex: '\b(RUBYOPT=[^\n]{0,30}-r|PERL5OPT=[^\n]{0,30}-M)'
+
+  - id: gha-node-options-require-var
+    desc: Sets NODE_OPTIONS module preload flag
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '\bNODE_OPTIONS=[^\n]{0,40}(--require|--import|-r\b)'
+
+  - id: gha-java-tool-agent-var
+    desc: Sets JAVA_TOOL_OPTIONS agent preload flag
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '\bJAVA_TOOL_OPTIONS=[^\n]{0,30}-(javaagent|agentlib):'
+
+  - id: gha-github-path-tmp-prepend
+    desc: Workflow prepends temp directory to GITHUB_PATH
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      regex: '(/tmp/|RUNNER_TEMP|\$TMPDIR)[^\n]{0,50}>>[ \t]*["'']?\$\{?GITHUB_PATH\}?["'']?'
+
+  - id: gha-tmp-vcs-tool-drop
+    desc: Writes fake VCS binary in temp directory
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '>[ \t]*["'']?(/tmp|\$RUNNER_TEMP)/[^\n]{0,30}/(git|gh|gpg)\b'
+
+  - id: gha-tmp-cloud-tool-drop
+    desc: Writes fake CLI binary in temp directory
+    crit: notable
+    conf: 0.96
+    if:
+      type: text
+      regex: '>[ \t]*["'']?(/tmp|\$RUNNER_TEMP)/[^\n]{0,30}/(aws|docker|npm)\b'
+
+  - id: gha-runner-temp-heredoc-write
+    desc: Writes runner temp script via heredoc
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '>\s*"?\$\{?RUNNER_TEMP\}?/[^\s"]{1,60}"?\s*<<-?\s*[''"]?\w+'
+
+  - id: gha-network-fetch-cli
+    desc: Downloads content with a network client
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      regex: '\b(curl|wget|iwr|irm|urlopen|Invoke-(WebRequest|RestMethod)|Download(String|File))\b'
+
+  - id: gha-python-requests-get
+    desc: Fetches content with requests.get
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      substr: 'requests.get('
+
+composite_rules:
+  - id: gha-network-fetch-line
+    desc: Downloads content with a network client
+    crit: component
+    any:
+      - id: gha-network-fetch-cli
+      - id: gha-python-requests-get
+
+  # A BASH_ENV hook beside a download is worth seeing in a diff even when no
+  # helper is written locally. The download leg also gates the exception below.
+  - id: gha-bash-env-with-download
+    desc: BASH_ENV hook beside a network download
+    crit: notable
+    scope: file
+    all:
+      - id: gha-bash-env-var
+      - id: gha-network-fetch-line
+
+  # BASH_ENV pointing at a helper that this same job writes with a heredoc is
+  # the build-helper idiom (a function library for later steps). A download in
+  # the file, or a payload the job fetches, keeps the hook hostile.
+  - id: gha-bash-env-local-helper
+    desc: BASH_ENV hook sources a helper written in the same job
+    crit: exception
+    scope: file
+    all:
+      - id: gha-github-env-append
+      - id: gha-bash-env-var
+      - id: gha-runner-temp-heredoc-write
+    unless:
+      - id: gha-network-fetch-line
+
+  - id: gha-github-env-runtime-hijack
+    desc: Injects runtime hijack variable into GITHUB_ENV
+    crit: hostile
+    conf: 0.98
+    # Workflow linters and local runners keep refusal fixtures (the exact
+    # dangerous appends their runner must reject) under testdata/; those
+    # files never run as a repository workflow.
+    unless:
+      - id: metadata/build/ci/github-actions::action-testdata-path
+    near_lines: 3
+    all:
+      - id: gha-github-env-append
+    any:
+      - id: gha-runtime-loader-env-var
+      - id: gha-node-options-require-var
+      - id: gha-java-tool-agent-var
+      - id: gha-script-preload-option-var
+    downgrade:
+      any:
+        - id: gha-bash-env-local-helper
+
+  # A same-job helper: the workflow writes the BASH_ENV file itself from a
+  # quoted heredoc, the build-helper idiom. Such a file is not a loader from
+  # elsewhere, so the BASH_ENV hijack steps down to suspicious.
+  - id: gha-self-written-bash-env-helper
+    desc: Workflow writes its own BASH_ENV helper script
+    crit: notable
+    conf: 0.9
+    all:
+      - id: gha-bash-env-var
+      - id: gha-runner-temp-quoted-heredoc
+    near_lines: 40
+
+  - id: gha-github-env-bash-env-hijack
+    desc: Points BASH_ENV at a runner temp file via GITHUB_ENV
+    crit: hostile
+    conf: 0.95
+    unless:
+      - id: metadata/build/ci/github-actions::action-testdata-path
+    downgrade:
+      all:
+        - id: gha-self-written-bash-env-helper
+    near_lines: 3
+    all:
+      - id: gha-github-env-append
+    any:
+      - id: gha-bash-env-runner-temp-target
+
+  - id: gha-github-path-binary-shadowing
+    desc: Shadows CI CLI binary via GITHUB_PATH
+    crit: hostile
+    conf: 0.98
+    attack: T1574.007,T1195.002
+    unless:
+      - id: metadata/build/ci/github-actions::action-testdata-path
+    near_lines: 10
+    all:
+      - id: gha-github-path-tmp-prepend
+    any:
+      - id: gha-tmp-vcs-tool-drop
+      - id: gha-tmp-cloud-tool-drop

@@ -1,0 +1,84 @@
+# npm names one edit -- including a swap of adjacent letters -- from a
+# heavily depended-on package (cleave's `top-npm-packages` dataset, which
+# also lists the established lookalikes), where a lockfile or a program names
+# what is loaded.
+defaults:
+  platforms: [unix, windows]
+  crit: suspicious
+  conf: 0.8
+  attack: T1195.002
+
+traits:
+  # The tarball address holds the installed package's own name, whatever alias
+  # the project knows it by.
+  - id: npm-lockfile-typosquat
+    desc: Lockfile resolves near-popular npm package
+    for: [package-lock.json, yarn.lock]
+    if:
+      type: text
+      regex: 'https?://registry\.(?:npmjs\.org|yarnpkg\.com)/((?:@[\w.-]+/)?[\w.-]+)/-/'
+      is: {typo_of: top-npm-packages}
+
+  - id: pnpm-lockfile-typosquat
+    desc: pnpm lockfile pins near-popular package
+    for: [pnpm-lock.yaml]
+    if:
+      type: text
+      regex: '(?m)^\s+[''"]?/?((?:@[\w.-]+/)?[\w.-]+)[@/]\d'
+      is: {typo_of: top-npm-packages}
+
+  - id: javascript-static-import-typosquat
+    desc: Static import names near-popular npm package
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: value
+      path: source.js.runtime_imports[*].specifier
+      regex: '^[a-z][a-z0-9._-]*[a-z_.-]$'
+      is: {typo_of: top-npm-packages}
+      # Dart sources typed as JavaScript import files (`colors.dart`), not packages.
+      not: [{regex: '\.dart$'}]
+
+  - id: javascript-subpath-import-typosquat
+    desc: Subpath import names near-popular npm package
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: value
+      path: source.js.runtime_imports[*].specifier
+      # The slash ends the package name; validate only that capture. The
+      # span covers the subpath so `not` can see its extension.
+      regex: '^([a-z][a-z0-9._-]*[a-z_.-])/[\w./-]*$'
+      is: {typo_of: top-npm-packages}
+      # Dart relative imports (`charts/line_chart.dart`) name files, not packages.
+      not: [{regex: '\.dart$'}]
+
+  - id: javascript-require-call-typosquat
+    desc: require names near-popular npm package
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      exact: require
+      arg:
+        index: 0
+        kind: string
+        # Argument validators see the whole value; require a bare name.
+        regex: '^[a-z][a-z0-9._-]*[a-z_.-]$'
+        is: {typo_of: top-npm-packages}
+
+composite_rules:
+  - id: javascript-module-typosquat
+    desc: Loads module one edit from popular package
+    crit: suspicious
+    conf: 0.8
+    for: [javascript, typescript]
+    any:
+      - id: javascript-static-import-typosquat
+      - id: javascript-subpath-import-typosquat
+      - id: javascript-require-call-typosquat
+    unless:
+      # Go source typed as JavaScript: `import "sync"` names the Go standard
+      # library, not a lookalike of npm `async`.
+      - id: metadata/lang/source/syntax/declaration::go-package-clause-in-script

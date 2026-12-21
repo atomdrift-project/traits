@@ -28,9 +28,18 @@ composite_rules:
       - id: micro-behaviors/process/replace::execveat-empty-path-syscall
       - id: micro-behaviors/process/replace::fexecve-import
     # Bun single-file executables open O_TMPFILE temp files (with a fallback).
+    # Static libc builds vendored into large Rust/C binaries carry both the
+    # O_TMPFILE open sequence (temp-file helpers) and the /proc/self/fd exec
+    # sequence (fexecve/posix_spawn) as ordinary library code; the static
+    # musl strerror table and the glibc fatal-error banner mark that shape.
     unless:
       - id: well-known/lib/runtime/scripted/bun-runtime::bun-compiled-elf-context
+      - id: well-known/lib/native/musl::musl-strerror-table
+      - id: metadata/binary/linking/runtime::glibc-fatal-error-marker
 
+  # A high-entropy section is ordinary in static Rust and Go runtimes (regex and
+  # Unicode tables, compressed assets), so it cannot stand in for a covert payload.
+  # The O_TMPFILE exec stage needs a network, anti-debug, or persistence leg.
   - id: native-otmpfile-covert-loader
     desc: Native ELF combines O_TMPFILE execution with covert payload or persistence
     crit: hostile
@@ -38,7 +47,6 @@ composite_rules:
     all:
       - id: native-otmpfile-proc-fd-exec
     any:
-      - id: objectives/evasion/fileless/memfd::native-any-high-entropy-elf-payload
       - id: micro-behaviors/communications/url/host/oob-http::url-external-ip-port-binary
       - id: micro-behaviors/process/control/prctl::prctl-set-dumpable-zero-syscall
       - id: micro-behaviors/os/syscall/invoke::ptrace-traceme-syscall
@@ -57,17 +65,27 @@ composite_rules:
     desc: Native ELF stages in /dev/shm, unlinks via syscall, and executes or dlopens
     crit: suspicious
     conf: 0.93
+    size_max: 1048576
     all:
       - id: native-dev-shm-path-ref
       - id: micro-behaviors/fs/delete/file/syscall::unlink-syscall
     any:
       - id: objectives/evasion/fileless/memfd::native-any-execve-syscall
       - id: micro-behaviors/dylib/load/runtime::dlopen
+    # Sanitizer runtimes carry /dev/shm, unlink, and exec/dlopen sites for
+    # their own shared-memory and symbolizer plumbing (oss-fuzz fuzzer fixtures).
     unless:
       - id: well-known/lib/native/glibc::libc-soname
       - id: well-known/lib/native/musl::musl-loader-banner
+      - id: metadata/binary/linking/runtime::glibc-fatal-error-marker
       - id: well-known/tool/sysadmin/boxlite::boxlite-runtime
+      - id: well-known/lib/platform/libkrun::libkrun-embedded-init
+      - id: well-known/tool/sysadmin/container::container-runtime-binary
+      - id: well-known/lib/development/sanitizer-runtime::sanitizer-runtime-library
 
+  # A high-entropy .rodata/.data section is ordinary in static runtimes (compression
+  # dictionaries, embedded tables). It is component evidence and cannot stand in for
+  # a covert payload, so the /dev/shm stage needs a network or anti-debug leg here.
   - id: native-dev-shm-unlink-covert-dropper
     desc: Native ELF stages in /dev/shm with unlink, exec, and covert payload or network
     crit: hostile
@@ -75,7 +93,6 @@ composite_rules:
     all:
       - id: native-dev-shm-unlink-exec-stage
     any:
-      - id: objectives/evasion/fileless/memfd::native-any-high-entropy-elf-payload
       - id: micro-behaviors/communications/socket/connect/attempt::socket-create-and-connect-syscalls
       - id: micro-behaviors/communications/url/host/oob-http::url-external-ip-port-binary
       - id: micro-behaviors/process/control/prctl::prctl-set-dumpable-zero-syscall
@@ -101,6 +118,9 @@ composite_rules:
       - id: native-kernel-keyring-rw-syscalls
       - id: metadata/binary/linking/dynamic::elf-needed-libs-zero
       - id: objectives/evasion/fileless/memfd::native-any-high-entropy-elf-payload
+    # Independent stressors exercise these APIs without an attack chain.
+    unless:
+      - id: well-known/tool/sysadmin/stress-ng::stress-ng-binary
 
   - id: native-kernel-keyring-exec-loader
     desc: Static ELF pairs kernel keyring payload staging with in-memory execution

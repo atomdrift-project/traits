@@ -1,0 +1,82 @@
+# A PowerShell source file, or a Go generator that writes one as a raw string,
+# can carry a beacon: an endless loop that posts a check-in, takes a task from
+# the reply, runs it through cmd.exe, and sleeps before the next poll. Remote
+# administration tools share the poll-and-sleep shape, so each leg alone is
+# notable. The composite needs a poll loop, a shell-task dispatch, and a
+# cmd.exe execution of the task command in one window.
+defaults:
+  for: [go, powershell]
+  platforms: [windows]
+  crit: notable
+
+traits:
+  - id: ps-beacon-post-request
+    desc: PowerShell Invoke-RestMethod POST request
+    if:
+      type: text
+      regex: 'Invoke-RestMethod\b[^\r\n]{0,80}\s-Method\s+Post\b'
+      case_insensitive: true
+
+  - id: ps-beacon-tcp-stream
+    desc: PowerShell TCP stream channel
+    if:
+      type: text
+      regex: '\$\w{1,12}\.GetStream\(\)'
+
+  - id: ps-beacon-shell-task-dispatch
+    desc: Dispatches a PowerShell shell task
+    if:
+      type: text
+      regex: '\$\w{1,12}\.type\s+-eq\s+[''"]shell[''"]'
+
+  - id: ps-beacon-cmd-exec-command
+    desc: Runs task command through cmd.exe /c
+    if:
+      type: text
+      regex: '\bcmd(\.exe)?\s+/c\s+\$\w{1,24}\.command\b'
+      case_insensitive: true
+
+  - id: ps-beacon-poll-sleep
+    desc: Sleeps for the beacon interval
+    if:
+      type: text
+      regex: 'Start-Sleep\s+-Seconds\s+\(?(\[int\])?\$\w{1,24}(\.interval)?\)?'
+      case_insensitive: true
+
+  # A response can carry a task collection instead of a single typed task.
+  # The composite still requires the task command, HTTP POST and paced loop.
+  - id: ps-beacon-task-collection
+    desc: Iterates a response task collection
+    if:
+      type: text
+      regex: 'foreach\s*\(\s*\$\w{1,24}\s+in\s+@?\(?\$\w{1,24}\.tasks\b'
+      case_insensitive: true
+
+composite_rules:
+  - id: powershell-shell-task-beacon
+    desc: PowerShell polling loop executes cmd.exe task commands
+    crit: hostile
+    conf: 0.95
+    attack: T1071.001,T1059.001
+    near_lines: 40
+    all:
+      - id: micro-behaviors/data/control-flow/loop/unconditional::powershell-while-true-block
+      - id: ps-beacon-shell-task-dispatch
+      - id: ps-beacon-cmd-exec-command
+      - id: ps-beacon-poll-sleep
+    any:
+      - id: ps-beacon-post-request
+      - id: ps-beacon-tcp-stream
+
+  - id: powershell-task-collection-beacon
+    desc: PowerShell HTTP polling loop executes cmd.exe task commands
+    crit: hostile
+    conf: 0.97
+    attack: T1071.001,T1059.003
+    near_lines: 90
+    all:
+      - id: micro-behaviors/data/control-flow/loop/unconditional::powershell-while-true-block
+      - id: ps-beacon-task-collection
+      - id: ps-beacon-cmd-exec-command
+      - id: ps-beacon-poll-sleep
+      - id: ps-beacon-post-request

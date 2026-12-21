@@ -1,0 +1,209 @@
+defaults:
+  platforms: [windows]
+  for: [javascript, typescript]
+
+traits:
+  - id: node-windowshide-policy-bypass-powershell
+    desc: Node hides a PowerShell policy-bypass launch
+    crit: suspicious
+    conf: 0.97
+    # A detached launch is reported by the detached trait on the same call.
+    unless:
+      - id: micro-behaviors/process/create/hidden/window-control::node-detached-hidden-powershell-policy-bypass
+      # The cleave-traits package ships its own regression cases as members.
+      - id: well-known/tool/detection/cleave::cleave-traits-install-path
+    # Bundled VS Code extension helpers launch PowerShell hidden with Bypass
+    # from their activation entrypoint; the same context downgrades the
+    # window-style launch below. A helper whose child output is read back is
+    # an interactive tool, not a fire-and-forget concealed launch.
+    downgrade:
+      scope: archive
+      any:
+        - id: vscode-extension-powershell-helper-context
+        - id: node-child-output-consumed
+        # A digest-checked installer helper: the launch carries the
+        # verified artifact's expected hash.
+        - id: powershell-helper-expects-sha256
+        - id: node-powershell-registry-output-context
+    if:
+      type: tree-sitter
+      query: |
+        ((call_expression
+          function: [(identifier) @method (member_expression property: (property_identifier) @method)]
+          arguments: (arguments
+            . (string (string_fragment) @program)
+            . (array (string (string_fragment) @policy) . (string (string_fragment) @bypass))
+            . (object (pair key: [(property_identifier) (string)] @window value: (true)))))
+          (#match? @method "^(spawn|spawnSync|execFile|execFileSync)$")
+          (#match? @program "(?i)(^|[/\\\\])(powershell|pwsh)(\\.exe)?$")
+          (#match? @policy "(?i)^-(executionpolicy|ep)$")
+          (#match? @bypass "(?i)^bypass$")
+          (#match? @window "^['\"]?windowsHide['\"]?$"))
+  - id: node-child-output-consumed
+    desc: Node reads child process output
+    crit: baseline
+    if:
+      type: text
+      regex: '\.(stdout|stderr)(\.on\(| \|\||\))'
+
+  - id: sync-output-split
+    desc: Splits stdout into parts
+    crit: notable
+    if:
+      type: text
+      substr: 'stdout.split('
+
+  - id: powershell-sync-stdout
+    desc: Captures PowerShell process output
+    crit: notable
+    if:
+      type: text
+      regex: 'stdout\s*=\s*execFileSync\(["\x27]powershell'
+
+  # The spawned helper takes the verified artifact's expected digest as an
+  # argument: a digest-checked installer helper, not an arbitrary payload.
+  - id: powershell-helper-expects-sha256
+    desc: PowerShell helper takes expected SHA-256
+    crit: baseline
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)-ExpectedSha256'
+
+  - id: powershell-screen-input-api-pair
+    desc: PowerShell script exposes mouse controls
+    crit: notable
+    if:
+      type: text
+      regex: 'SetCursorPos[\s\S]{0,800}mouse_event'
+
+  - id: powershell-screen-input-command-loop
+    desc: PowerShell script reads input commands
+    crit: notable
+    if:
+      type: text
+      regex: 'Console\]::In\.ReadLine[\s\S]{0,400}BYE'
+
+  # Any argv binding of -ExecutionPolicy Bypass to a launch without a console
+  # window. Node's windowsHide option only suppresses console flashing for an
+  # attached child and is the default in common wrappers; desktop helpers that
+  # run bundled scripts and read their output use it routinely. The PowerShell
+  # -WindowStyle Hidden switch and detached background launches carry the
+  # concealment claim in their own suspicious traits.
+  - id: node-object-policy-hidden-powershell-launch
+    desc: Hidden PowerShell with object-stored bypass
+    crit: suspicious
+    if:
+      type: tree-sitter
+      query: |
+        ((program
+          (lexical_declaration
+            (variable_declarator name: (identifier) @object
+              value: (object
+                (pair key: (property_identifier) @policy_key value: (string (string_fragment) @bypass))
+                (pair key: (property_identifier) @window_key value: (string (string_fragment) @hidden)))))
+          (expression_statement
+            (call_expression function: (identifier) @method
+              arguments: (arguments
+                . (string (string_fragment) @program)
+                . (array
+                  (string (string_fragment) @policy_flag) . (member_expression object: (identifier) @object_policy property: (property_identifier) @policy_arg)
+                  (string (string_fragment) @window_flag) . (member_expression object: (identifier) @object_window property: (property_identifier) @window_arg))))))
+         (#match? @method "^(spawn|spawnSync|execFile|execFileSync)$")
+         (#match? @program "(?i)(^|[/\\\\])powershell(\\.exe)?$")
+         (#match? @policy_flag "(?i)^-(ExecutionPolicy|EP)$")
+         (#match? @window_flag "(?i)^-WindowStyle$")
+         (#match? @bypass "(?i)^Bypass$") (#match? @hidden "(?i)^Hidden$")
+         (#eq? @object @object_policy) (#eq? @object @object_window)
+         (#eq? @policy_key @policy_arg) (#eq? @window_key @window_arg))
+
+  # PowerShell's own -WindowStyle Hidden switch (any accepted abbreviation)
+  # bound with -ExecutionPolicy Bypass in the same argv: the child is asked to
+  # hide itself while ignoring script policy.
+  - id: node-window-style-hidden-policy-bypass-launch
+    desc: PowerShell WindowStyle Hidden with Bypass
+    crit: suspicious
+    conf: 0.95
+    unless:
+      - id: micro-behaviors/process/create/hidden/window-control::node-detached-hidden-powershell-policy-bypass
+    downgrade:
+      scope: archive
+      any:
+        - id: micro-behaviors/process/argument/visibility::powershell-hidden-ep-bypass-flags
+        - id: vscode-extension-powershell-helper-context
+        - id: node-screen-input-injector-context
+        # A helper whose child output is read back is interactive, not a
+        # concealed fire-and-forget launch (tray and helper processes).
+        - id: node-child-output-consumed
+    if:
+      type: tree-sitter
+      query: |
+        ((call_expression
+           function: [(member_expression property: (property_identifier) @method)
+                      (identifier) @method
+                      (parenthesized_expression (sequence_expression (number) (member_expression property: (property_identifier) @method)))]
+           arguments: (arguments
+             . (string (string_fragment) @program)
+             . (array
+                 (string (string_fragment) @policy) . (string (string_fragment) @bypass)
+                 (string (string_fragment) @window) . (string (string_fragment) @hidden))))
+         (#match? @method "^(spawn|spawnSync|execFile|execFileSync)$")
+         (#match? @program "(?i)(^|[/\\\\])powershell(\\.exe)?$")
+         (#match? @policy "(?i)^[-/](ep|ex(e(c(u(t(i(o(n(p(o(l(i(cy?)?)?)?)?)?)?)?)?)?)?)?)?)$") (#match? @bypass "(?i)^Bypass$")
+         (#match? @window "(?i)^[-/]w(i(n(d(o(w(s(t(y(le?)?)?)?)?)?)?)?)?)?$") (#match? @hidden "(?i)^(Hidden|1)$"))
+        ((call_expression
+           function: [(member_expression property: (property_identifier) @method)
+                      (identifier) @method
+                      (parenthesized_expression (sequence_expression (number) (member_expression property: (property_identifier) @method)))]
+           arguments: (arguments
+             . (string (string_fragment) @program)
+             . (array
+                 (string (string_fragment) @window) . (string (string_fragment) @hidden)
+                 (string (string_fragment) @policy) . (string (string_fragment) @bypass))))
+         (#match? @method "^(spawn|spawnSync|execFile|execFileSync)$")
+         (#match? @program "(?i)(^|[/\\\\])powershell(\\.exe)?$")
+         (#match? @policy "(?i)^[-/](ep|ex(e(c(u(t(i(o(n(p(o(l(i(cy?)?)?)?)?)?)?)?)?)?)?)?)?)$") (#match? @bypass "(?i)^Bypass$")
+         (#match? @window "(?i)^[-/]w(i(n(d(o(w(s(t(y(le?)?)?)?)?)?)?)?)?)?$") (#match? @hidden "(?i)^(Hidden|1)$"))
+
+composite_rules:
+  - id: node-powershell-registry-output-context
+    desc: Windows uninstall registry query and stdout parsing
+    crit: notable
+    near_lines: 45
+    all:
+      - id: micro-behaviors/os/registry/software/reference::js-uninstall-registry-path
+      - id: micro-behaviors/os/registry/read::registry-property-query
+      - id: sync-output-split
+      - id: powershell-sync-stdout
+
+  - id: node-hidden-policy-bypass-powershell-launch
+    desc: Windowless PowerShell launch with Bypass option
+    crit: notable
+    conf: 0.98
+    unless:
+      - id: micro-behaviors/process/create/hidden/window-control::node-detached-hidden-powershell-policy-bypass
+    any:
+      - id: micro-behaviors/process/create/subprocess/configure::node-powershell-bypass-with-hidden-style-args
+      - id: micro-behaviors/process/create/subprocess/configure::node-powershell-bypass-with-windowshide-option
+  - id: node-screen-input-injector-context
+    desc: Node package embeds a PowerShell mouse input helper
+    crit: notable
+    all:
+      - id: powershell-screen-input-api-pair
+      - id: powershell-screen-input-command-loop
+    near_bytes: 2000
+
+  # Context only: VS Code extensions routinely run bundled helper scripts
+  # from their activation entrypoint, including hidden-window launches. This
+  # feeds the launch traits' downgrades above and must not surface as a
+  # process-creation finding on every extension that exports activate().
+  # Legs are notable so the exception validates; require('vscode') plus an
+  # activate export identifies the extension host without any launch claim.
+  - id: vscode-extension-powershell-helper-context
+    desc: VS Code extension host with activation entrypoint
+    crit: exception
+    for: [vsix, package.json, javascript, typescript]
+    scope: archive
+    all:
+      - id: well-known/lib/development/vscode::require-vscode
+      - id: well-known/lib/development/vscode::activate-export

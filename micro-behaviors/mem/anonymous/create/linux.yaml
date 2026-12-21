@@ -96,6 +96,22 @@ traits:
       type: symbol
       kind: call
       regex: '^(os|libc)\.memfd_create$'
+  - id: python-memfd-allow-sealing
+    desc: Creates memfd with sealing enabled
+    conf: 0.95
+    platforms: [linux]
+    for: [python]
+    if:
+      type: text
+      substr: MFD_ALLOW_SEALING
+  - id: python-memfd-write-seal
+    desc: Adds write seal to memfd descriptors
+    conf: 0.95
+    platforms: [linux]
+    for: [python]
+    if:
+      type: text
+      regex: 'F_ADD_SEALS[^\n]{0,120}F_SEAL_WRITE'
   - id: source-libc-memfd-create
     desc: Invokes SYS_memfd_create via syscall()
     conf: 0.96
@@ -104,15 +120,41 @@ traits:
     if:
       type: text
       regex: '\bsyscall\s*\(\s*SYS_memfd_create\b'
+  # Clang's CloexecMemfdCreateCheck contains the substring without a word
+  # boundary; require the standalone API name so toolchain strings do not
+  # look like a Go memfd creation reference.
   - id: memfd-create-go
     desc: MemfdCreate API name reference
-    conf: 0.8
-    for: [elf, go]
+    conf: 0.85
     platforms:
       - linux
     if:
       type: text
-      substr: MemfdCreate
+      word: MemfdCreate
+
+  - id: go-memfd-create-call
+    desc: Go calls MemfdCreate API
+    conf: 0.92
+    for: [go]
+    platforms:
+      - linux
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)MemfdCreate$'
+  - id: go-x64-memfd-syscall-args
+    desc: Go x64 memfd_create syscall argument setup
+    crit: component
+    conf: 0.94
+    arch: [x86-64]
+    platforms: [linux]
+    if:
+      type: hex
+      section: .text
+      # Go 1.17+ register ABI: syscall.Syscall(319, namePtr, flags=0|1, 0) loads
+      # trap=0x13f in eax, flags in ecx (0 or MFD_CLOEXEC=1), and a3=0 in rdi
+      # right before calling syscall.Syscall.
+      pattern: '( B8 3F 01 00 00 31 C9 48 89 CF E8 | B8 3F 01 00 00 31 C9 89 CF E8 | B8 3F 01 00 00 31 C9 31 FF E8 | B8 3F 01 00 00 B9 01 00 00 00 31 FF E8 | B8 3F 01 00 00 31 FF 31 C9 E8 | B8 3F 01 00 00 31 FF B9 01 00 00 00 E8 | B8 3F 01 00 00 31 DB 89 D9 48 89 CF E8 )'
 
 composite_rules:
   - id: memfd-create-syscall-number-x64
@@ -123,6 +165,15 @@ composite_rules:
     all:
       - id: x64-memfd-call-arguments
       - id: micro-behaviors/os/syscall/invoke::syscall-wrapper-import
+  - id: go-memfd-create-syscall-x64
+    desc: Go ELF invokes memfd_create via raw x86-64 syscall.Syscall(319)
+    conf: 0.94
+    arch: [x86-64]
+    platforms: [linux]
+    all:
+      - id: go-x64-memfd-syscall-args
+      - id: micro-behaviors/os/syscall/invoke::go-elf-syscall-wrapper-symbol
+      - id: metadata/lang/compiler/systems::go-binary
   - id: anonymous-memfd-creation
     desc: Creates in-memory file via memfd_create
     conf: 0.92
@@ -133,7 +184,9 @@ composite_rules:
       - id: source-libc-memfd-create
       - id: memfd-create-python
       - id: memfd-create-go
+      - id: go-memfd-create-call
       - id: memfd-create-syscall-number-x64
+      - id: go-memfd-create-syscall-x64
       - id: memfd-create-direct-syscall-x64
       - id: memfd-create-direct-syscall-aarch64
       - id: syscall-memfd-create

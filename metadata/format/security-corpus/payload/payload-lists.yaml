@@ -50,7 +50,7 @@ traits:
     for: [text, data, javascript, shell]
     if:
       type: text
-      regex: '(?im)^#[ \t]+[^\n]{0,80}?(injection|attack (corpus|payloads?)|payloads?\s*$)'
+      regex: '(?im)^#[ \t]+[^\n]{0,80}?(\binjection\b|attack (corpus|payloads?)|payloads?\s*$)'
     unless:
       # RDF message payloads are data graphs, not attack strings: "payload
       # graph" and "payload triples" name semantic-web content in N3/Turtle
@@ -73,8 +73,24 @@ traits:
     if:
       type: text
       regex: '(?is)\A.{0,80}"""[\s\S]{0,220}\bAttackLM\b'
+  # A synthetic training-data generator names its dataset in the module
+  # docstring. Its quoted command strings are labelled examples, not commands
+  # the module runs; a bare "dataset" word alone does not establish this.
+  # Fragment: ML data-pipeline modules routinely say "synthetic dataset" in
+  # their docstrings, so this is only a suppressor or composite leg.
+  - id: python-synthetic-dataset-docstring
+    desc: Docstring names a synthetic dataset generator
+    crit: component
+    for: [python]
+    if:
+      type: text
+      regex: '(?is)\A.{0,80}"""[\s\S]{0,220}\bsynthetic\b[\s\S]{0,120}\bdataset\b'
+  # Fragment: any data-pipeline module docstring can mention a dataset (42
+  # ordinary modules in one wheel match). Only the attack-corpus composite
+  # reads it, together with the AttackLM project docstring.
   - id: python-module-dataset-docstring
     desc: Module docstring describes dataset output
+    crit: component
     for: [python]
     if:
       type: text
@@ -153,6 +169,27 @@ traits:
     if:
       type: text
       regex: '(?m)^<!--[ \t]?#[a-z]{4,10}[ \t]'
+  # One labelled ML benchmark record per line: id, class label, train or
+  # holdout split. The payload field carries attack strings that a scorer
+  # reads; no page or shell executes them. Records with a label and a split
+  # are dataset rows, so only the dataset composite reads this leg.
+  - id: labeled-attack-record-line
+    desc: JSONL row has label and split
+    crit: component
+    for: [text, data, json]
+    if:
+      type: text
+      regex: '^\{"id":\s?"[^"]{1,40}",\s?"label":\s?"[A-Za-z]{2,30}",\s?"split":\s?"[a-z_]{2,24}"'
+  # A Go doc comment that names a benchmark dataset, hard negatives or a
+  # training split. Generators of test vectors and detector corpora write
+  # their payload literals beside such comments; ordinary Go code does not.
+  - id: go-payload-benchmark-doc
+    desc: Go doc names benchmark or training split
+    crit: component
+    for: [go]
+    if:
+      type: text
+      regex: '(?im)^//[^\n]{0,120}\b(hard negatives?|benchmark dataset|training splits?)\b'
 composite_rules:
   - id: template-injection-probe-list
     desc: Line-oriented probes for several template engines
@@ -187,6 +224,7 @@ composite_rules:
       - id: browser-injection-probe-list
       - id: template-injection-probe-list
       - id: metadata/format/command-input-corpus::command-injection-recon-probe-lines
+      - id: metadata/format/security-corpus/payload::directory-traversal-probe-list
       - id: attack-payload-docstring-corpus
       - id: python-attacklm-training-dataset-docstring
       - id: php-attack-payload-catalog
@@ -220,3 +258,13 @@ composite_rules:
     - id: metadata/catalog/pattern-rules/source-table::js-quoted-catalog-context
     - id: metadata/format/security-corpus/payload::attack-payload-corpus
     - id: metadata/package/documentation/structured-security-testing::vulnerability-reference-catalog-record
+
+  # A labelled ML benchmark: attack-payload rows in a JSONL dataset or a Go
+  # generator whose doc comments name the hard negatives and training split.
+  # Callers that report payload strings suppress through this one reference.
+  - id: attack-payload-dataset-source
+    desc: Labelled attack benchmark dataset source
+    crit: baseline
+    any:
+      - id: labeled-attack-record-line
+      - id: go-payload-benchmark-doc

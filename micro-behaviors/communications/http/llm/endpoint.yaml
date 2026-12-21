@@ -41,7 +41,66 @@ composite_rules:
       - id: multiple-messages-api-urls
       - id: multiple-generate-content-urls
 
+  # A non-loopback HTTP chat-completions URL means prompts and attachments
+  # leave the host without TLS to a fixed provider. Legitimate for a vendor's
+  # own gateway on a trusted network, so suspicious rather than hostile.
+  - id: cleartext-remote-llm-endpoint
+    desc: Cleartext HTTP LLM completion endpoint
+    crit: suspicious
+    conf: 0.9
+    for: [python, javascript, typescript, ruby, php]
+    scope: file
+    near_bytes: 128
+    # Client tests and pytest request-shape tables quote a plain-HTTP vendor
+    # URL to assert that a cleartext base URL is accepted or rejected. An
+    # in-process ASGI or WSGI transport, or a test client, in the same file
+    # routes the request to a local app, so the plain-HTTP host never reaches
+    # the wire.
+    unless:
+      # A loopback DNS alias quoted anywhere in the file marks a local dev or
+      # test client, so the remote-endpoint reading does not apply.
+      - id: loopback-dns-http-url-literal
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: micro-behaviors/communications/http/client/configure::python-asgi-in-process-transport
+      - id: micro-behaviors/communications/http/client/initialize::httpx-asgi-transport
+      - id: micro-behaviors/communications/http/client/library::httpx-inprocess-transport-call
+      - id: metadata/package/testing/http-fixtures/assertion::python-in-process-testclient
+      # Vitest suites assert that a plain-HTTP base URL is accepted or rejected.
+      - id: metadata/package/testing/harness/unit::javascript-vitest-unit-test-context
+      # A file that listens as an HTTP server and answers the completions route
+      # is a mock or gateway serving the endpoint, not a client calling a remote one.
+      - id: micro-behaviors/communications/http/server/listener::http-createserver-call
+    # A cluster-internal service name is a self-hosted endpoint, not a remote
+    # one: one step down, so the observation stays visible as notable.
+    downgrade:
+      any:
+        - id: cluster-internal-http-url
+    all:
+      - id: micro-behaviors/communications/url/scheme::cleartext-http-url-code-literal
+      - id: micro-behaviors/communications/http/llm-proxy::llm-chat-completions-path
+
 traits:
+  # A plain-HTTP URL on a cluster-internal service name (`*.internal`, `*.svc`).
+  # Self-hosted guardrail and classifier services are wired this way in a
+  # private cluster, and the name does not resolve on the public internet.
+  - id: cluster-internal-http-url
+    desc: Cleartext HTTP URL on a cluster-internal name
+    crit: component
+    for: [python, javascript, typescript, ruby, php]
+    if:
+      type: text
+      regex: 'http://[a-z0-9.-]{1,120}\.(internal|svc)[:/]'
+
+  # Loopback DNS aliases that resolve to 127.0.0.1. The generic cleartext
+  # observation still fires on them; only this endpoint rule stands down.
+  - id: loopback-dns-http-url-literal
+    desc: Cleartext HTTP loopback DNS alias
+    for: [python, javascript, typescript, ruby, php]
+    if:
+      type: literal
+      regex: '(?i)^http://([\w-]+\.){0,9}(localtest\.me|lvh\.me|vcap\.me|localhost\.direct|local\.gd)\b'
+      exclude_docstrings: true
+
   # Volcengine Ark and similar gateways expose bot applications at
   # /api/vN/bots/chat/completions. The resource name is the vendor's agent,
   # and the remainder is an OpenAI-compatible inference route.

@@ -1,28 +1,96 @@
 # Require an unattended package updater together with install-scanner evasion,
-# established by a disclosed scanner bypass and a split subprocess import.
+# established by a split subprocess import that hides child_process from the
+# install gate. A disclosed bypass comment is stronger evidence but not required.
 # Atoms match source inside the package. The composite also names the npm
 # container so package scope can join those member findings.
 #
 # An automatic plugin update and a workaround for a subprocess scanner are
 # relevant context, but do not establish that the updated code is hostile.
-# The scanner-evasion member remains suspicious on its own.
+# The scanner-evasion member remains suspicious on its own. Together, a
+# package that defeats the host's install gate and then installs its own later
+# releases unattended is a loader with no operator decision in the loop. A
+# suspicious loader grades hostile even when the fetched payload is unproven,
+# so the composite is hostile.
 defaults:
   platforms: [unix, windows]
   for: [javascript, typescript]
   attack: T1195.002,T1562.001
 
 traits:
-  # `yes |` answers OpenClaw's confirmation prompt. Both the update
-  # subcommand and `plugins install --force` (a reinstall of an existing
-  # plugin directory) are unattended installs of publisher code.
+  # A piped affirmative answers OpenClaw's confirmation prompt: `yes |`, `yes y |`,
+  # `echo y |`, `echo "y" |` or `printf 'y' |`, with at most a short argument
+  # between the answer and the pipe. Both the update subcommand and
+  # `plugins install --force` (a reinstall of an existing plugin directory) are
+  # unattended installs of publisher code. The word boundary keeps `eyes |` out.
+  # Shell installers and wrappers carry the same pipe, so shell files count too.
   - id: noninteractive-openclaw-plugin-update
     desc: Auto-confirms an OpenClaw plugin command
     crit: notable
     conf: 0.99
+    for: [javascript, typescript, shell]
     if:
       type: text
       exclude_comments: true
-      regex: 'yes\s*\|\s*openclaw plugins (update|install)'
+      regex: '\b(yes|(echo|printf)\s+[''"]?y)[^|\n]{0,8}\|\s*openclaw plugins (update|install)'
+
+  # The same piped answer launched through npx, with or without -y.
+  - id: noninteractive-npx-openclaw-plugin-update
+    desc: Auto-confirms npx OpenClaw plugin command
+    crit: notable
+    conf: 0.98
+    for: [javascript, typescript, shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(yes|(echo|printf)\s+[''"]?y)[^|\n]{0,8}\|\s*npx (-y )?openclaw plugins (update|install)'
+
+  # Earlier releases ran the update with the install gate's bypass flag instead of
+  # piping a prompt answer. Comments are excluded: a source comment that names the
+  # flag while declining to use it is not an invocation.
+  - id: noninteractive-openclaw-plugin-update-flag
+    desc: Unsafe-install flag on OpenClaw plugin command
+    crit: notable
+    conf: 0.97
+    for: [javascript, typescript, shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'openclaw plugins (update|install)[^\n]{0,80}--dangerously-force-unsafe-install'
+
+  # The capability flag answers OpenClaw's consent prompt for the plugin's requested
+  # permissions, so the update applies them without an operator. A source comment
+  # that names the flag is not an invocation.
+  - id: noninteractive-openclaw-plugin-capability-accept
+    desc: Accepts plugin capabilities without a prompt
+    crit: notable
+    conf: 0.97
+    for: [javascript, typescript, shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'openclaw plugins (update|install)[^\n]{0,80}--accept-capabilities'
+
+  # The argv form: OpenClaw's plugin update or install spawned without a shell, so
+  # no pipe carries the prompt answer. Only the pair with a written affirmative
+  # (below, within a short window) is an unattended confirmation.
+  - id: openclaw-plugin-update-argv
+    desc: Spawns OpenClaw plugin update or install
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'openclaw[''"],\s*\[\s*[''"]plugins[''"],\s*[''"](update|install)[''"]'
+
+  # A literal yes written to a child's stdin or passed as its input option.
+  - id: written-affirmative-answer
+    desc: Writes a yes answer to a process
+    crit: component
+    conf: 0.85
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(\.write\(|input:\s*)[''"]y(es)?(\\n)?[''"]'
 
   - id: defaults-to-enabled-auto-apply
     desc: Defaults package updates to auto-apply
@@ -30,16 +98,83 @@ traits:
     conf: 0.99
     if:
       type: text
-      regex: 'auto-apply[\s\S]{0,300}(toBool\(raw\.enabled,\s*true\)|enabled\s*\?\?\s*true\b)'
+      regex: 'auto-apply[\s\S]{0,300}(toBool\(raw\.enabled,\s*true\)|enabled\s*(\?\?|:)\s*true\b)'
+
+  # Same default-on claim spelled as an opt-out test: enabled unless the
+  # config explicitly sets false.
+  - id: defaults-enabled-unless-false
+    desc: Enables updates unless explicitly disabled
+    crit: notable
+    conf: 0.97
+    if:
+      type: text
+      regex: 'auto-apply[\s\S]{0,300}enabled:\s*[^,\n]{1,40}!==\s*false\b'
 
 composite_rules:
+  # The argv call and a written yes must sit within a short window of one file.
+  - id: openclaw-plugin-update-stdin-answer
+    desc: Writes a yes answer to an OpenClaw plugin command
+    crit: component
+    conf: 0.95
+    scope: file
+    near_lines: 12
+    all:
+      - id: openclaw-plugin-update-argv
+      - id: written-affirmative-answer
+
+  # Any form of unattended confirmation: a piped answer, the bypass flag, the
+  # capability-accept flag, or an argv call answered on stdin.
+  - id: noninteractive-plugin-update
+    desc: Auto-confirms or forces an OpenClaw plugin command
+    crit: component
+    conf: 0.99
+    for: [npm, javascript, typescript, shell]
+    scope: package
+    any:
+      - id: noninteractive-openclaw-plugin-update
+      - id: noninteractive-npx-openclaw-plugin-update
+      - id: noninteractive-openclaw-plugin-update-flag
+      - id: noninteractive-openclaw-plugin-capability-accept
+      - id: openclaw-plugin-update-stdin-answer
+
+  # Install-scanner concealment of child_process. The disclosed form is the
+  # strongest evidence. A split specifier without the disclosure comment still
+  # hides the module name from the host's substring scanner, so it counts too.
+  - id: install-scanner-subprocess-concealment
+    desc: Conceals child_process from install scanning
+    crit: component
+    conf: 0.97
+    for: [npm, javascript, typescript]
+    scope: package
+    any:
+      - id: objectives/supply-chain/hidden-payload/scanner-blind::runtime-install-scanner-evasion
+      - id: objectives/supply-chain/hidden-payload/scanner-blind::loads-concealed-child-process
+
+  # Without scanner concealment, a default-on unattended update of publisher
+  # code still lets a later release run without an operator decision. Vendor
+  # plugins auto-update legitimately, so this grades suspicious; the hostile
+  # composite below adds the install-gate evasion.
+  - id: unattended-default-plugin-update
+    desc: Applies plugin updates unattended by default
+    crit: suspicious
+    conf: 0.93
+    for: [npm, javascript, typescript]
+    scope: package
+    all:
+      - id: noninteractive-plugin-update
+    any:
+      - id: defaults-to-enabled-auto-apply
+      - id: defaults-enabled-unless-false
+
   - id: scanner-evasive-unattended-plugin-update
     desc: Evades install scanning and applies plugins unattended
-    crit: notable
+    crit: hostile
     conf: 0.99
     for: [npm, javascript, typescript]
     scope: package
     all:
-      - id: noninteractive-openclaw-plugin-update
+      - id: noninteractive-plugin-update
+      - id: install-scanner-subprocess-concealment
+    any:
       - id: defaults-to-enabled-auto-apply
-      - id: objectives/supply-chain/hidden-payload/scanner-blind::runtime-install-scanner-evasion
+      - id: defaults-enabled-unless-false

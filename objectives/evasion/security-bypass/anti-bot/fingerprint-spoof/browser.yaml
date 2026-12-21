@@ -92,6 +92,17 @@ traits:
     if:
       type: import
       exact: cloakbrowser
+  # Patched ChromeDriver that hides automation markers and is used to pass
+  # Cloudflare / Akamai / PerimeterX checks. Dual-use scraping and QA harnesses
+  # import it too, so this stays a notable capability, not a verdict.
+  - id: undetected-chromedriver-import
+    desc: Imports undetected-chromedriver anti-bot driver
+    crit: notable
+    conf: 0.96
+    for: [python]
+    if:
+      type: import
+      exact: undetected_chromedriver
   - id: anti-detection-fingerprint-claim
     desc: Anti-detection fingerprint browser claim
     crit: notable
@@ -170,6 +181,16 @@ traits:
       type: literal
       kind: string
       regex: 'Object\.defineProperty\(navigator.{0,80}webdriver'
+  # Proxy get/has trap that answers false for "webdriver" on the navigator
+  # object. Same masking result as defineProperty, without its literal form.
+  - id: navigator-webdriver-proxy-mask
+    desc: Proxy trap returns false for webdriver
+    crit: notable
+    conf: 0.9
+    for: [python, javascript, typescript]
+    if:
+      type: text
+      regex: '\w{1,20}\s*===?\s*["'']webdriver["'']\)\s*return\s+false'
   - id: navigator-webdriver-prototype-delete
     desc: Deletes navigator.webdriver from prototype
     # This masks an automation indicator, but is standard dual-use browser
@@ -234,6 +255,20 @@ traits:
     unless:
       - id: well-known/app/ai/browser-agent/quantomate::quantomate-browser-extension-context
       - id: well-known/app/ai/browser-agent/quantomate::quantomate-cdp-runtime-context
+
+  # Stamping an evaluated expression with the document URL makes a page's
+  # stack inspection read an inline script instead of the automation layer.
+  # Bundlers also write sourceURL, so this leg is only a masking clue. The
+  # interpolated name must be a URL: ajv stamps its schema ID the same way.
+  - id: cdp-evaluate-document-source-url
+    desc: Page evaluation stamped with the document URL
+    crit: notable
+    conf: 0.9
+    for: [python, javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)sourceURL=\$?\{[^}\r\n]{0,40}(url|href|location)'
+
 composite_rules:
   - id: anti-detection-fingerprint-browser-claim
     desc: Package claims anti-detection fingerprinting
@@ -282,14 +317,39 @@ composite_rules:
       - id: navigator-webdriver-embedded-code
       - id: python-navigator-webdriver-code
       - id: navigator-webdriver-prototype-delete
+      - id: navigator-webdriver-proxy-mask
+  # CDP Runtime.evaluate whose expression is attributed to the page document.
+  # Either leg alone is ordinary (CDP clients evaluate; bundlers stamp
+  # sourceURL); the pair hides an automation evaluation from the page.
+  - id: cdp-evaluate-attributed-to-document
+    desc: CDP evaluation attributed to the page document
+    crit: notable
+    conf: 0.9
+    for: [python, javascript, typescript]
+    all:
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-runtime-evaluate
+      - id: cdp-evaluate-document-source-url
   - id: stealth-humanized-browser-input
     desc: Browser automation masks detection while simulating human input
     crit: suspicious
     conf: 0.96
-    for: [python, javascript, typescript]
+    for: [python, javascript, typescript, whl]
+    # whl in `for` evaluates the composite on the wheel itself, so the legs
+    # pool members. The masking and the human-motion helper often sit in
+    # different modules of one package. The masking leg cites
+    # its traits directly: the navigator-webdriver-override composite is a
+    # low-value any-rule and is not emitted for cross-module joins.
+    scope: package
     all:
-      - id: navigator-webdriver-override
-      - id: micro-behaviors/ui/window/automation::playwright-humanized-input-helper
+      - id: micro-behaviors/ui/window/automation::humanized-input-helper-any
+    any:
+      - id: navigator-webdriver-code
+      - id: navigator-webdriver-embedded-code
+      - id: python-navigator-webdriver-code
+      - id: navigator-webdriver-prototype-delete
+      - id: navigator-webdriver-proxy-mask
+      - id: cdp-evaluate-attributed-to-document
+    needs: 1
     unless:
       - id: well-known/lib/platform/browser-automation/drivers/selenium::google-flow-browser-auth-client
       - id: well-known/lib/network/pypi-packages/crawlo::crawlo-benign-automation-context
@@ -303,7 +363,7 @@ composite_rules:
     all:
       - id: micro-behaviors/os/application/config::chromium-automation-controlled-suppression
       - id: navigator-webdriver-override
-      - id: micro-behaviors/ui/window/automation::playwright-humanized-input-helper
+      - id: micro-behaviors/ui/window/automation::humanized-input-helper-any
     unless:
       - id: well-known/app/system/desktop/cinnamon::vidsrc-playwright-scraper-context
       - id: well-known/app/system/desktop/cinnamon::vidsrc-scraper-source
@@ -469,7 +529,7 @@ composite_rules:
   - id: javascript-cdp-stealth-fingerprint-bypass
     # Require one local stealth implementation, not unrelated bundled SDKs.
     near_bytes: 8192
-    desc: JavaScript CDP stealth fingerprint bypass
+    desc: Hides browser automation from sites over CDP
     crit: suspicious
     conf: 0.98
     attack: T1497.001
@@ -478,8 +538,10 @@ composite_rules:
       - id: metadata/package/testing/corpus/labeled::guard-command-test-row
     all:
       - id: navigator-webdriver-override
-      - id: micro-behaviors/os/application/config::chromium-automation-controlled-suppression
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-page-add-script
+    any:
+      - id: micro-behaviors/os/application/config::chromium-automation-controlled-suppression
+      - id: micro-behaviors/os/application/config::chromium-exclude-enable-automation-switch
   - id: python-cdp-performance-stealth-bypass
     desc: Python CDP performance fingerprint bypass
     crit: suspicious

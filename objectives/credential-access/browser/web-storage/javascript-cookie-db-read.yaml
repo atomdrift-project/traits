@@ -30,7 +30,86 @@ traits:
       type: text
       regex: 'Network["''`,\s/\\]{1,12}Cookies["''`]'
 
+  # A full-table SELECT of the cookie columns. Importers and inventory code
+  # read the host and name columns without a host filter, so the WHERE form
+  # above does not cover them.
+  - id: js-cookie-table-scan
+    desc: SELECT reads rows from the cookies table
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      regex: 'SELECT[^`"'';]{0,400}\bFROM\s+cookies\b'
+
+  # Browser-automation session import hands decrypted cookies to a local
+  # Playwright context (PlaywrightCookie values / addCookies), not a sender.
+  - id: js-playwright-cookie-import-destination
+    desc: Cookies bound for a Playwright browser context
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      regex: 'PlaywrightCookie|addCookies'
+
+  - id: js-browser-import-policy-call
+    desc: Checks browser session import policy
+    crit: notable
+    if:
+      type: symbol
+      kind: call
+      exact: checkBrowserImportPolicy
+
+  - id: js-browser-import-policy-denial
+    desc: Policy can deny browser cookie import
+    crit: notable
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'browserCookieImport\s*===?\s*false'
+
+  - id: js-electron-session-cookie-set
+    desc: Sets cookies in local browser session
+    crit: notable
+    if:
+      type: symbol
+      kind: call
+      regex: '\.cookies\.set$'
+
+  - id: js-electron-session-cookie-flush
+    desc: Flushes local browser session cookies
+    crit: notable
+    if:
+      type: symbol
+      kind: call
+      regex: '\.cookies\.flushStore$'
+
 composite_rules:
+  # Decrypted cookies written into the app's own Electron session, with no
+  # fetch in the file. The write is a local destination, not a sender. The
+  # fetch leg lives outside credential-access/: directory references to this
+  # branch would otherwise count a bare fetch call as credential evidence.
+  - id: js-session-cookie-write-only
+    desc: Writes cookies into a local session with no fetch
+    crit: exception
+    scope: file
+    if:
+      id: js-electron-session-cookie-set
+    unless:
+      - id: micro-behaviors/communications/http/request/client/call::js-fetch-call
+
+  # A local import destination plus an explicit policy check explains the
+  # browser-key operation. Do not use an unrelated package name as evidence
+  # that all credential access in the archive is benign.
+  - id: js-policy-gated-electron-cookie-import
+    desc: Policy-checked import into a local Electron cookie store
+    crit: notable
+    near_bytes: 12000
+    all:
+      - id: js-browser-import-policy-call
+      - id: js-browser-import-policy-denial
+      - id: js-electron-session-cookie-set
+      - id: js-electron-session-cookie-flush
+
   - id: js-cookie-db-select-read
     desc: Reads session cookies from a browser profile database
     crit: suspicious
@@ -39,6 +118,34 @@ composite_rules:
     all:
       - id: js-cookie-table-host-select
       - id: js-network-cookies-db-path
+    # A documented Pi extension gates Gemini Web access on the user's
+    # browserCookieAccess opt-in and reads the user's own session cookies for
+    # first-party use. Keep the read visible as notable.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        - id: js-playwright-cookie-import-destination
+
+  - id: js-cookie-db-scan-read
+    desc: Reads cookie rows from a browser profile database
+    crit: suspicious
+    conf: 0.9
+    near_bytes: 4096
+    all:
+      - id: js-cookie-table-scan
+      - id: js-network-cookies-db-path
+    unless:
+      # Claude Desktop claude.ai session harvest has its own notable atom.
+      # A no-relay read of those cookies stays at that level.
+      - id: objectives/exfiltration/llm::claude-desktop-session-cookie-select
+    # The same opt-in first-party context keeps this cookie read visible
+    # at notable criticality.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        - id: js-playwright-cookie-import-destination
 
   - id: js-cookie-db-copy-read-erase
     desc: Profile cookie read with file copy and cleanup
@@ -49,3 +156,8 @@ composite_rules:
       - id: js-cookie-db-select-read
       - id: micro-behaviors/fs/file/copy/call::js-copyfile-sync-call
       - id: micro-behaviors/fs/delete/file/library::fs-unlinkSync
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        - id: js-playwright-cookie-import-destination

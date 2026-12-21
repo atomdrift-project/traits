@@ -1,0 +1,73 @@
+# Compiled POSIX cookie importers decrypt Chromium's encrypted_value column
+# with the saltysalt PBKDF2. The wrapping secret is either the default
+# "peanuts" password or a "<browser> Safe Storage" keychain/libsecret item.
+# The same chain powers local session import, so this stays suspicious.
+defaults:
+  platforms: [unix]
+  for: [elf, macho]
+  attack: T1555.003
+
+traits:
+  - id: native-chromium-cookie-peanuts-password
+    desc: Chromium default cookie password literal
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      word: peanuts
+
+composite_rules:
+  - id: native-chromium-cookie-posix-decrypt
+    desc: Native binary decrypts Chromium cookie store values
+    crit: suspicious
+    conf: 0.92
+    all:
+      - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
+      - id: micro-behaviors/crypto/kdf/algorithm::chrome-compatible-kdf-binary-salt
+      - id: micro-behaviors/crypto/decrypt/transform/call::openssl-evp-decrypt-transform-linked
+    any:
+      - id: native-chromium-cookie-peanuts-password
+      - id: micro-behaviors/os/security/keychain::chrome-safe-storage
+      - id: micro-behaviors/os/security/keychain::chromium-browser-safe-storage
+      - id: micro-behaviors/fs/path/credential/password-store::chromium-safe-storage-service-name
+      - id: micro-behaviors/os/security/keyring::native-browser-keyring-password-lookup
+    unless:
+      # webai-provider's browser-auth add-on decrypts only its own four AI
+      # provider sessions from the user's profile and returns them to its
+      # caller; the Node and CPython builds carry the same markers.
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+      # Browser engines hold the same query, salt and password for their own jar.
+      - id: well-known/app/browser/chromium::chromium-engine-marker-cluster
+
+  # Windows completes the same shape with DPAPI instead of Safe Storage:
+  # CryptUnprotectData unwraps the Local State key that decrypts the
+  # encrypted_value column. A CPython extension has no cookie store of its
+  # own, so the query reads an installed browser's jar.
+  - id: windows-native-chromium-cookie-decrypt
+    desc: Windows native binary decrypts Chromium cookie values
+    platforms: [windows]
+    for: [pe]
+    crit: suspicious
+    conf: 0.93
+    all:
+      - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
+      - id: objectives/credential-access/browser/chromium/master-key::pe-dpapi-unprotect-capability
+    unless:
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+      - id: well-known/dual-use/credentials/webaiprovider-browser-auth::webaiprovider-browser-auth-addon-context
+      - id: well-known/app/browser/chromium::chromium-engine-marker-cluster
+
+  # A Node addon has no cookie store of its own, so this query reads an
+  # installed browser's jar whatever key store or crypto library follows.
+  - id: node-addon-browser-cookie-reader
+    desc: Node native addon queries encrypted browser cookies
+    platforms: [linux, macos, windows]
+    for: [elf, macho, pe]
+    crit: suspicious
+    conf: 0.93
+    all:
+      - id: micro-behaviors/os/module/export::node-api-native-addon
+      - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
+    unless:
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+      - id: well-known/app/browser/chromium::chromium-engine-marker-cluster

@@ -101,6 +101,8 @@ composite_rules:
       - id: micro-behaviors/communications/http/devtools/client::cdp-loopback-endpoint
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
     near_bytes: 1600
+    unless:
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
   - id: chromium-cdp-live-network-cookie-harvest
     for: [source, applescript, elf, javascript, lua, macho, pe, perl, php, powershell, python, ruby, shell]
     desc: Live CDP Network cookie-jar harvest
@@ -110,6 +112,8 @@ composite_rules:
       - id: micro-behaviors/communications/http/devtools/client::cdp-loopback-endpoint
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
     near_bytes: 1600
+    unless:
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
 
   # Bundled Puppeteer implementations contain the launch flags, debugger
   # discovery, and Storage.getCookies API implementation together. Those
@@ -152,15 +156,34 @@ composite_rules:
 
   # Script launching an installed user browser profile with remote debugging
   # enabled and invoking whole-jar CDP cookie retrieval (bypasses DPAPI and ABE).
+  # Harvesters keep launch, profile and dump in one routine; a large browser
+  # automation server can carry each clue in unrelated helpers far apart.
   - id: script-cdp-installed-profile-cookie-harvest
     for: [powershell, batch, python]
     desc: Script launches installed browser profile with CDP to dump cookies
     crit: hostile
     conf: 0.97
     attack: T1555.003,T1185
+    near_lines: 200
     all:
       - id: micro-behaviors/os/application/config::chromium-remote-debugging-port
       - id: micro-behaviors/fs/path/app-data/browser::chromium-profile-user-data-path
+    any:
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
+
+  # Same harvest with the profile path joined from parts, e.g.
+  # os.path.join(LOCALAPPDATA, "Google", "Chrome", "User Data").
+  - id: script-cdp-built-profile-cookie-harvest
+    for: [python]
+    desc: Script launches joined browser profile path with CDP to dump cookies
+    crit: hostile
+    conf: 0.96
+    attack: T1555.003,T1185
+    near_lines: 200
+    all:
+      - id: micro-behaviors/os/application/config::chromium-remote-debugging-port
+      - id: micro-behaviors/fs/path/app-data/browser::chromium-profile-user-data-path-built
     any:
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
@@ -177,30 +200,102 @@ composite_rules:
       - id: trustoken-session-cookie-filter
       - id: trustoken-throwaway-profile
 
-  # Native profile-launch flags, an installed profile path and whole-jar CDP
-  # method clues co-occur. The matcher does not link the launch to the read.
+  # A compiled cookie importer can list installed profile paths for SQLite
+  # reads and, in another routine, launch a throwaway debug profile. Those
+  # strings can still sit in one packed table. Require --user-data-dir beside
+  # the installed profile path so the debug launch is the profile being driven.
+  - id: native-cdp-installed-profile-launch
+    for: [pe, dll, elf, macho]
+    desc: Installed profile path sits beside user-data-dir
+    crit: notable
+    conf: 0.94
+    near_bytes: 256
+    all:
+      - id: micro-behaviors/os/application/config::chromium-user-data-native-bytes
+      - id: micro-behaviors/fs/path/application/browser/profile::chromium-profile-directory-path
+
+  # Native profile-launch flags, an installed profile path beside
+  # --user-data-dir, and whole-jar CDP method clues. A distant SQLite path
+  # table plus a throwaway-profile login must not convict as a relaunch.
   - id: chromium-cdp-relaunch-cookie-jar-harvest
     for: [pe, dll, elf, macho]
     desc: Browser profile launch and whole-jar CDP cookie clues
     conf: 0.97
     attack: T1555.003,T1185
+    near_bytes: 32768
     all:
       - id: micro-behaviors/os/application/config::chromium-cdp-profile-launch-native-cluster
       # A browser automation binary can embed these launch flags and whole-jar
       # APIs for its own isolated session. Require an installed browser profile
       # path so a fresh product-owned profile does not look like credential theft.
-      - id: micro-behaviors/fs/path/application/browser/profile::chromium-profile-directory-path
+      - id: native-cdp-installed-profile-launch
     any:
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
       - id: micro-behaviors/communications/http/devtools/client::cdp-get-all-cookies-native-bytes
     unless:
+      - id: well-known/app/browser/chromium::stock-chromium-runtime-context
       # agent-browser is a user-driven automation CLI whose cookies, state and
       # auto-connect commands read the jar of a browser the operator points it at.
       - id: well-known/app/ai/browser-agent/agent-browser::agent-browser
       # OmniGet's browser attach asks the person to enable remote debugging and
       # its cookie reads stay on the local disk; see its identity rule.
       - id: well-known/dual-use/transfer/omniget::omniget
+      # webai-provider's browser-auth add-on reads provider session cookies for
+      # its own accounts, only for four AI provider domains, and returns them to
+      # its caller. Interactive login uses a temporary profile, while the
+      # installed profile paths serve the separate profile-database reader.
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+      - id: well-known/dual-use/credentials/webaiprovider-browser-auth::webaiprovider-browser-auth-addon-context
+
+  # File-wide co-occurrence of debug-launch flags and a whole-jar CDP read
+  # still shows the binary can drive a browser and take every cookie. That
+  # shape is also used by local sign-in helpers, so it stays suspicious.
+  - id: native-cdp-debug-launch-cookie-jar
+    for: [pe, dll, elf, macho]
+    desc: Debug launch flags accompany whole-jar CDP cookie read
+    crit: suspicious
+    conf: 0.9
+    attack: T1555.003,T1185
+    all:
+      - id: micro-behaviors/os/application/config::chromium-cdp-profile-launch-native-cluster
+    any:
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
+      - id: micro-behaviors/communications/http/devtools/client::cdp-get-all-cookies-native-bytes
+    unless:
+      - id: well-known/app/browser/chromium::stock-chromium-runtime-context
+      - id: well-known/app/ai/browser-agent/agent-browser::agent-browser
+      - id: well-known/dual-use/transfer/omniget::omniget
+      # webai-provider browser-auth launches a temporary profile for its own
+      # interactive sign-in and filters the jar to the selected provider.
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+
+  # A native binary that resolves an installed browser executable, launches
+  # it with remote-debugging flags into a profile it controls, finds the
+  # endpoint through the profile's DevToolsActivePort file, and takes the
+  # whole-jar read drives the user's own browser, not a bundled automation
+  # Chromium: session capture from the installed browser. Automation
+  # frameworks that spawn a bundled Chromium do not resolve installed
+  # browser process names beside the port-file discovery.
+  - id: native-cdp-installed-browser-portfile-cookie-harvest
+    for: [pe, dll, elf, macho]
+    desc: Installed-browser CDP launch harvests whole cookie jar
+    crit: hostile
+    conf: 0.95
+    attack: T1555.003,T1185
+    all:
+      - id: native-cdp-debug-launch-cookie-jar
+      - id: micro-behaviors/fs/path/application/browser/profile::chromium-devtools-active-port-file
+    any:
+      - id: micro-behaviors/os/application/target/browser::browser-process-name-main
+      - id: micro-behaviors/os/application/target/browser::browser-process-name-alt
+      - id: micro-behaviors/os/application/target/browser::msedge-executable-name
+    unless:
+      - id: well-known/app/ai/browser-agent/agent-browser::agent-browser
+      - id: well-known/dual-use/transfer/omniget::omniget
+      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+      - id: well-known/dual-use/credentials/webaiprovider-browser-auth::webaiprovider-browser-auth
 
   # Internal browser-process CDP routines distinguish injection-oriented access
   # from ordinary user-directed remote debugging cookie reads.

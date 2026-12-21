@@ -14,8 +14,51 @@ traits:
     unless:
       # Type stubs declare the API; they do not call it.
       - id: metadata/package/files/dependency::python-type-stub-path
+  # A helper module or native add-on can do the CDP jar read behind a
+  # cdp_extract_cookies call, leaving no DevTools method string, cookie
+  # database path, or DPAPI reference in this file. The name is specific
+  # enough that a call to it names the extraction; bare extract_cookies is
+  # left out because http.cookiejar uses that spelling for response cookies.
+  - id: python-cdp-cookie-extraction-call
+    desc: Calls CDP cookie extraction helper
+    crit: notable
+    conf: 0.94
+    if:
+      type: symbol
+      kind: call
+      substr: cdp_extract_cookies
+    unless:
+      - id: metadata/package/files/dependency::python-type-stub-path
+
+  # A facade can delegate the profile read to a separately installed
+  # browser-auth add-on, calling its bare extract_cookies helper. The
+  # add-on import in the same file is what separates that call from
+  # http.cookiejar's response-cookie method of the same name.
+  - id: python-browser-auth-import
+    desc: Imports a browser authentication add-on module
+    crit: component
+    conf: 0.9
+    if:
+      type: symbol
+      kind: import
+      regex: 'browser[-_]?auth'
+  - id: python-member-extract-cookies-call
+    desc: Calls a member extract_cookies helper
+    crit: component
+    conf: 0.85
+    if:
+      type: symbol
+      kind: call
+      regex: '\.extract_cookies$'
 
 composite_rules:
+  - id: python-browser-auth-cookie-extraction
+    desc: Extracts browser cookies through an auth add-on call
+    crit: notable
+    conf: 0.94
+    all:
+      - id: python-browser-auth-import
+      - id: python-member-extract-cookies-call
   - id: python-multibrowser-cookie-json-export
     desc: Python exports cookies from multiple browsers to JSON
     crit: suspicious
@@ -54,3 +97,32 @@ composite_rules:
       - id: micro-behaviors/fs/path/application/browser/profile::edge-path
       - id: python-browser-cookie-extraction
       - id: objectives/command-and-control/webshell/request/eval::python-http-url-eval-backdoor
+  - id: python-chromium-cookie-dpapi-decrypt
+    desc: Python reads Chromium cookies and DPAPI-unprotects values
+    crit: suspicious
+    conf: 0.9
+    mbc: E1003
+    platforms: [windows]
+    near_lines: 40
+    all:
+      - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
+      - id: micro-behaviors/os/security/dpapi::python-dpapi-unprotect
+  # Custom cookie extractors split key derivation, OS keyring access, and the
+  # SQLite query across modules instead of importing browser_cookie3. The
+  # package-scoped join keeps the three required roles together; the keyring
+  # leg accepts macOS Keychain, Windows DPAPI, and Linux Secret Service.
+  - id: python-custom-multibrowser-cookie-decryption
+    desc: Python decrypts browser cookie stores with keyring keys
+    crit: suspicious
+    conf: 0.94
+    mbc: E1003
+    scope: package
+    for: [python, npm, tar, zip, whl, python-sdist]
+    all:
+      - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
+      - id: micro-behaviors/crypto/kdf/algorithm::chrome-compatible-kdf-source-salt
+      - id: micro-behaviors/crypto/decrypt/initialize::python-cipher-decryptor-call
+    any:
+      - id: micro-behaviors/os/security/keychain::python-find-generic-password
+      - id: micro-behaviors/os/security/dpapi::python-dpapi-unprotect
+      - id: metadata/import/python/secretstorage::secretstorage

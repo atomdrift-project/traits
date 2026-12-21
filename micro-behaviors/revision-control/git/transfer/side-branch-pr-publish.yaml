@@ -1,0 +1,94 @@
+# A documentation or release job that force-pushes a generated side branch
+# and then opens a pull request is proposing that branch for review. The
+# force-push rewrites only the job's own branch tip. A push that names main
+# or master stays outside this context, even if the same script also opens
+# a pull request.
+#
+# A lease-guarded force push that continues an existing pull request
+# (`gh pr ready` / `gh pr edit` after rebasing the PR branch) likewise
+# rewrites only that branch, and the lease refuses to overwrite pushes
+# the script has not seen. A plain --force push keeps the prior reading.
+defaults:
+  for: [shell, powershell, javascript, typescript, github-actions]
+  platforms: [unix, windows]
+
+traits:
+  - id: gh-pr-create-command
+    desc: Opens a GitHub pull request
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      substr: gh pr create
+
+  - id: gh-pr-workflow-command
+    desc: Works on an existing GitHub pull request
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      regex: '\bgh\s+pr\s+(ready|edit)\b'
+
+  - id: git-force-with-lease-push
+    desc: Lease-guarded Git force push
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?im)\bgit\s+push[^\n]{0,80}--force-with-lease\b'
+
+  - id: git-checkout-new-branch
+    desc: Creates a new git branch in place
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?im)\bgit\b[^\n]{0,40}\b(checkout\s+(-[bB]|--orphan)|switch\s+-[cC])\s+[^\s;]{1,80}'
+
+  - id: git-force-push-main-or-master
+    desc: Force-pushes the main or master branch
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?im)git\s+push[^\n]{0,150}(--force|-f)[^\n]{0,70}(main|master)'
+
+composite_rules:
+  - id: git-side-branch-pr-publish-context
+    desc: Force-pushes a side branch and opens a pull request
+    crit: exception
+    conf: 0.9
+    scope: file
+    all:
+      - id: gh-pr-create-command
+      - id: micro-behaviors/revision-control/git/transfer::git-force-push-command
+    unless:
+      - id: git-force-push-main-or-master
+
+  - id: git-force-with-lease-pr-publish-context
+    desc: Lease-pushes a rebased branch for its pull request
+    crit: exception
+    conf: 0.9
+    scope: file
+    all:
+      - id: gh-pr-workflow-command
+      - id: git-force-with-lease-push
+    unless:
+      - id: git-force-push-main-or-master
+
+  # The same script creates its own bot branch and force-pushes that tip
+  # (translation sync, benchmark refresh): the rewrite touches only the
+  # branch the job just made, never a shared branch.
+  - id: git-force-push-own-branch-context
+    desc: Force-pushes a branch the same script created
+    crit: exception
+    conf: 0.9
+    scope: file
+    all:
+      - id: git-checkout-new-branch
+      - id: micro-behaviors/revision-control/git/transfer::git-force-push-command
+    unless:
+      - id: git-force-push-main-or-master

@@ -11,11 +11,13 @@ traits:
     conf: 0.82
     if:
       type: text
-      # Bare Function() is also a Dart function-type annotation in docs.
-      # Keep empty explicit constructors and calls that supply a body.
+      # Bare Function() is also a Dart function-type annotation in docs, and
+      # a class method named Function(options) { ... } is not the constructor.
+      # Keep the bare form only after an operator, brace or return, so
+      # method definitions at line start do not match.
       # Comment masking and HTML-comment masking do not compose, so HTML
       # text is html-function-ctor-call-text.
-      regex: '\b(new\s+Function\s*\(|Function\s*\(\s*[^)\s])'
+      regex: '(\bnew\s+Function\s*\(|[=(;:,?{}\[] ?Function ?\( ?[^)\s]|return Function ?\( ?[^)\s])'
       exclude_comments: true
     unless:
       - id: metadata/path/ext/identity::dart-source-basename
@@ -23,14 +25,33 @@ traits:
       # class named Function, not the JavaScript constructor.
       - type: text
         regex: 'new\s+([\w$]{1,40}\.){0,3}Function\s*\(\s*(scope|this|stack)\s*,\s*["''`]'
+  # A statement that starts with Function(arg) is the constructor call. An
+  # indented Function(arg) { ... } is a class method, so the body brace excludes it.
+  - id: js-function-ctor-statement-text
+    desc: JS Function constructor at statement start
+    crit: notable
+    for: [javascript, typescript, json]
+    conf: 0.82
+    if:
+      type: text
+      regex: '^[ \t]*Function ?\( ?[^)\s]'
+      exclude_comments: true
+    unless:
+      - type: text
+        regex: '^[ \t]*Function ?\([^)]{0,80}\) ?\{'
   - id: js-function-tagged-template
     desc: JavaScript Function constructor via template
     crit: suspicious
     conf: 0.9
+    # A source-map/documentation string can contain the same spelling.
+    # Require JavaScript's tagged-template call structure.
     if:
-      type: text
-      regex: '\bFunction\s*`[^`]{1,200}`'
-      exclude_comments: true
+      type: tree-sitter
+      query: |
+        ((call_expression
+          function: (identifier) @constructor
+          arguments: (template_string)) @evidence
+          (#eq? @constructor "Function"))
   - id: html-function-ctor-call-text
     desc: JavaScript Function constructor in HTML text
     crit: notable
@@ -254,6 +275,17 @@ traits:
       # application libraries. The surrounding generated bundle is not enough
       # evidence to call this a dynamic loader; loader composites add their
       # own payload and execution context.
+      - id: metadata/build/minifier::js-large-minified-bundle
+  - id: js-new-function-param-and-var-body
+    desc: Function constructor takes params and var body
+    crit: notable
+    conf: 0.85
+    if:
+      # Parameterized variable bodies such as `new Function("dc", code)` pass
+      # an active channel or handle into dynamically received script text.
+      type: text
+      regex: '\b(new\s+)?Function\(\s*(["''][\w$,\s]{1,24}["''],\s*){1,3}[A-Za-z_$][\w$]*\s*\)'
+    unless:
       - id: metadata/build/minifier::js-large-minified-bundle
   - id: js-new-function-dynamic-import
     desc: Function constructor builds a dynamic import

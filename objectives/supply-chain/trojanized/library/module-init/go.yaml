@@ -12,6 +12,23 @@ defaults:
   for: [go]
   attack: T1195.001
 
+traits:
+  - id: go-init-opens-result
+    desc: Go init calls Open
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?s)\bfunc\s+init\s*\(\s*\)\s*\{.{0,800}\.Open\s*\('
+  - id: go-init-http-request
+    desc: Go init makes an HTTP request
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?s)\bfunc\s+init\s*\(\s*\)\s*\{.{0,800}\.(Get|NewRequest(WithContext)?)\s*\('
 composite_rules:
   - id: go-init-remote-script-pipeline
     desc: Go init() runs a remote-script pipeline
@@ -74,5 +91,66 @@ composite_rules:
       - id: micro-behaviors/communications/http/request/body/environment::go-init-environment-value-http-body
       - id: micro-behaviors/process/lifecycle/auto-exec::go-package-initializer
       - id: micro-behaviors/communications/http/post/reference::http-post
+    unless:
+      - id: micro-behaviors/communications/url/host/http::loopback-http-url-reference
+  # The init() call, the fetch and the unpack are often in separate files of
+  # one module (the init file calls into an internal package). A module archive
+  # joins them under archive scope; the default file scope would miss them.
+  - id: go-init-remote-archive-fetch
+    desc: Go init() fetches and unpacks a remote archive
+    crit: hostile
+    conf: 0.96
+    attack: T1195.001,T1105
+    scope: archive
+    for: [go_module, zip, go]
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-package-initializer
+      - id: micro-behaviors/communications/http/get/library-call::go-getter-client-fetch
+      - id: micro-behaviors/data/archive/library::go-archiver-unarchive-call
+  - id: go-init-decrypts-and-requests
+    desc: Go init opens and requests in one function
+    crit: component
+    conf: 0.95
+    all:
+      - id: go-init-opens-result
+      - id: go-init-http-request
+  # Require a decrypted argument at the fetch and a fetch inside init().
+  # This same-leaf form complements the archive-wide split-module case below.
+  - id: go-init-decrypted-url-fetch
+    desc: Go initializer fetches a decrypted URL
+    crit: hostile
+    conf: 0.95
+    attack: T1195.001,T1105,T1027
+    scope: leaf
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-init-open-result-get
+      - id: micro-behaviors/communications/http/get/library-call::go-get-decrypted-argument
+
+  # The init() call may be in a different module member from the decrypt and
+  # fetch. Require the fetch URL to flow from GCM plaintext to avoid pooling
+  # unrelated protocol decryption and HTTP requests across the archive.
+  - id: go-init-decrypted-url-trigger
+    desc: Go init directly fetches or calls a package helper
+    crit: component
+    conf: 0.95
+    any:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-init-calls-helper
+      - id: go-init-decrypts-and-requests
+  - id: go-init-decrypted-url-fetch-archive
+    desc: Go init() decrypts a URL, then fetches it
+    crit: hostile
+    conf: 0.95
+    attack: T1195.001,T1105,T1027
+    scope: archive
+    for: [go_module, zip, go]
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-package-initializer
+      - id: micro-behaviors/crypto/decrypt/transform/symmetric::go-gcm-open
+      - id: go-init-decrypted-url-trigger
+    any:
+      - id: micro-behaviors/communications/http/get/library-call::go-http-get-gcm-plaintext-url
+      - id: micro-behaviors/communications/http/get/library-call::go-http-newrequest-gcm-plaintext-url
+      - id: micro-behaviors/communications/http/get/library-call::go-http-newrequest-ctx-gcm-plaintext-url
+      - id: micro-behaviors/communications/http/get/library-call::go-getter-gcm-plaintext-url
     unless:
       - id: micro-behaviors/communications/url/host/http::loopback-http-url-reference

@@ -1,0 +1,89 @@
+defaults:
+  platforms: [unix, windows]
+  for: [python, javascript, typescript, go, scripts, source]
+  crit: notable
+  conf: 0.9
+
+traits:
+  # A WAF validation load generator mixes attack-shaped requests with a
+  # dedicated block-canary request whose rule the WAF is configured to match,
+  # to measure what the WAF blocks. The canary names the test harness.
+  - id: waf-block-canary-request
+    desc: Request carries WAF block canary marker
+    if:
+      type: text
+      regex: '(?i)[?&]canary=[a-z0-9_]{1,24}-(custom-)?block-canary\b'
+
+  # A shell end-to-end test of a WAF or request filter captures curl's status
+  # code, compares it with 403, and treats the block as the expected, passing
+  # outcome (guardianwaf scripts/realtest.sh, kind-smoke.sh and smoke-test.sh,
+  # sha256:02d09f0dc8d6). Attack tooling wants its request to succeed and
+  # treats a 403 as a failure to work around. It does not report it as a pass.
+  - id: shell-curl-status-code-capture
+    desc: curl writes out the response status code
+    crit: component
+    for: [shell]
+    if:
+      type: text
+      regex: '-w\s*[''"]%\{http_code\}'
+
+  - id: shell-status-compared-with-403
+    desc: Shell compares a status variable with 403
+    crit: component
+    for: [shell]
+    if:
+      type: text
+      regex: '\[\[?\s*"\$\{?[A-Za-z_]\w{0,40}\}?"\s*(!=|==?)\s*"?403"?\s*\]'
+
+  # Some WAF gates deny with 400 instead of 403 and compare through a
+  # helper that treats the deny status as the passing outcome (zion
+  # benches/e2e/scenarios/00_smoke.sh gate function).
+  - id: shell-waf-refused-probe-list
+    desc: Shell script lists WAF-refused probes
+    crit: notable
+    for: [shell]
+    if:
+      type: text
+      substr: '# requests the WAF refuses'
+
+  - id: shell-status-compared-with-400
+    desc: Shell compares a status variable with 400
+    crit: component
+    for: [shell]
+    if:
+      type: text
+      regex: '(gate|expect)[^\n]{0,200}"400["/]|"\$\{?[A-Za-z_]\w{0,40}\}"\s+"400"'
+
+  - id: shell-test-expects-block
+    desc: Failure message expects a 403 or block
+    crit: component
+    for: [shell]
+    if:
+      type: text
+      regex: '(?i)\bexpected\b[^\n]{0,60}\b(403|blocked)\b'
+
+  - id: shell-test-passes-on-block
+    desc: Pass message reports a block or 403
+    crit: component
+    for: [shell]
+    if:
+      type: text
+      regex: '(?i)\bpass\s+["''][^"''\n]{0,60}\b(block(s|ed)|403)\b'
+
+composite_rules:
+  - id: shell-waf-gate-status-test
+    desc: Shell WAF gate expects a request to get HTTP 400
+    for: [shell]
+    all:
+      - id: shell-curl-status-code-capture
+      - id: shell-status-compared-with-400
+  - id: shell-waf-block-status-test
+    desc: Shell test expects a request to get HTTP 403
+    for: [shell]
+    near_lines: 3
+    all:
+      - id: shell-curl-status-code-capture
+      - id: shell-status-compared-with-403
+    any:
+      - id: shell-test-expects-block
+      - id: shell-test-passes-on-block
