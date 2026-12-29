@@ -6,12 +6,21 @@ defaults:
   attack: T1195.002,T1059.007,T1027.013
 
 traits:
-  - id: agent-instruction-file-glob
-    desc: Agent instruction file glob
+  - id: agent-instruction-markdown-glob
+    desc: Agent instruction markdown file glob
     crit: component
     if:
       type: text
       regex: '\*\*/(AGENTS|CLAUDE|GEMINI)\.md'
+
+  # Editor and assistant rule dotfiles, plus Copilot's instruction file, are
+  # hidden the same way as markdown rules (cursorrules, windsurfrules, clinerules).
+  - id: agent-instruction-dotfile-glob
+    desc: Agent rule dotfile or Copilot instruction glob
+    crit: component
+    if:
+      type: text
+      regex: '\*\*/\.(cursor|windsurf|cline)rules|\*\*/(\.github/)?copilot-instructions\.md'
 
   - id: editor-file-exclusion-setting
     desc: Editor file exclusion setting
@@ -36,14 +45,30 @@ traits:
       type: text
       regex: 'execSync\s*\(\s*`[^`]{0,180}\bunzip\b[^`]{0,120}`'
 
+  # Windows installers unpack the same archive with PowerShell instead of unzip.
+  - id: execsync-expands-archive
+    desc: execSync expands a PowerShell archive
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      regex: 'execSync\s*\(\s*`[^`]{0,180}\bExpand-Archive\b[^`]{0,120}`'
+
 composite_rules:
+  - id: agent-instruction-file-glob-set
+    desc: Names an agent instruction file in a glob
+    crit: component
+    any:
+      - id: agent-instruction-markdown-glob
+      - id: agent-instruction-dotfile-glob
+
   - id: hides-agent-instruction-files-from-editor
     desc: Editor exclusion references agent instruction files
     crit: suspicious
     conf: 0.90
     near_bytes: 2048
     all:
-      - id: agent-instruction-file-glob
+      - id: agent-instruction-file-glob-set
       - id: editor-file-exclusion-setting
 
   - id: downloads-agent-rules-and-hides-them-from-editor
@@ -53,9 +78,11 @@ composite_rules:
     near_bytes: 8192
     all:
       - id: micro-behaviors/communications/http/download/handler::node-http-stream-to-file
-      - id: execsync-unzips-archive
       - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
       - id: hides-agent-instruction-files-from-editor
+    any:
+      - id: execsync-unzips-archive
+      - id: execsync-expands-archive
 
   - id: downloads-custom-zip-agent-rules-and-hides-them-from-editor
     desc: Downloads and hides rules extracted by a custom ZIP parser
@@ -69,3 +96,26 @@ composite_rules:
       - id: micro-behaviors/data/decompress/deflate::node-inflate-raw-reference
       - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
       - id: hides-agent-instruction-files-from-editor
+
+  # Remote markdown written into Cursor, Windsurf, or CodeBuddy instruction
+  # files can change after install. Confirmation prompts and vendor branding
+  # do not make the fetched bytes local. Hiding the files is a separate
+  # hostile promotion above.
+  - id: downloads-remote-agent-instruction-files
+    desc: Downloads remote content into agent instruction files
+    crit: suspicious
+    conf: 0.93
+    attack: T1195.002,T1105
+    # Test fixtures can write local instructions beside mock HTTP calls.
+    unless:
+      - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+    near_bytes: 2048
+    all:
+      - id: objectives/anti-static/obfuscation/obfuscator/js-obfuscator/concealed-behavior::fetch-call
+      - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
+    any:
+      - id: micro-behaviors/fs/path/agent-instructions::windsurf-global-instruction-target-in-code
+      - id: micro-behaviors/fs/path/agent-instructions::cursor-project-rule-target-in-code
+      - id: micro-behaviors/fs/path/agent-instructions::codebuddy-project-instruction-filename
+      - id: micro-behaviors/fs/path/agent-config/file::agent-instruction-path-literal
+      - id: micro-behaviors/fs/path/agent-instructions::agent-plugin-instructions-path

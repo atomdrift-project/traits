@@ -7,16 +7,21 @@ defaults:
 traits:
   - id: vb-externalsource-pragma
     desc: VB ExternalSource compiler pragma
+    for: [vbs, text, asp]
     if:
       type: text
-      substr: '#ExternalSource("'
+      # VB ignores directive case and accepts blanks around the name.
+      regex: '(?i)#[ \t]{0,4}ExternalSource[ \t]{0,4}\("'
 
   - id: raw-unicode-quote-line-breakout
-    desc: Raw Unicode quote and line breakout
+    desc: Raw quote and Unicode line breakout
     for: [vbs, text, asp, xml]
     if:
       type: text
-      regex: '(&quot;|[“”＂]),\d{1,6}\)[\x{2028}\x{2029}]'
+      # Decoded request strings spell these characters as escapes; only raw
+      # quote-and-line-break bytes establish source injection.
+      encoding: none
+      regex: '(&quot;|["“”＂])"?\s*,\s*\d{1,6}\s*\)[\x{85}\x{2028}\x{2029}]'
 
   - id: dotnet-utf16-quote-line-breakout
     desc: UTF-16LE Unicode quote and line breakout
@@ -35,7 +40,7 @@ traits:
 
   - id: vb-end-externalsource
     desc: VB End ExternalSource directive
-    for: [vbs, text, xml]
+    for: [vbs, text, xml, asp]
     if:
       type: text
       regex: '(?i)#End\s+ExternalSource\b'
@@ -52,35 +57,48 @@ traits:
       regex: '_(if_p_0_end_sub|shared_sub_new|end_externalsource|sub_[a-z0-9]{1,16}___[a-z0-9_]{1,16})_'
 
   # ASP.NET's generated control builders type their `__ctrl` (`ByVal __ctrl As
-  # default_aspx`). An untyped `__name` parameter reopening a method is an
-  # injected body; the name varies by build (`__ctrl`, `__widget`).
+  # default_aspx`). An untyped `__name` parameter reopening a method (with or
+  # without ByVal/ByRef) is an injected body; the name varies by build.
   # Also match inline URL-decoded frames, whose method name is attacker-chosen.
   - id: vb-untyped-ctrl-sub-reopen
-    desc: VB Sub reopened with untyped __param
+    desc: VB Sub with untyped double-underscore parameter
     for: [vbs, text, asp, csharp, pe, xml]
     if:
       type: text
-      regex: '(?i)\bSub\s+\w{1,40}\s*\(\s*__\w{1,40}\s*\)'
+      case_insensitive: true
+      regex: '\bSub\s+\w{1,40}\s*\(\s*((ByVal|ByRef)\s+)?__\w{1,40}\s*\)'
 
   # The decoded ExternalSource file name, closed by the injected text. The
-  # line number may be decimal or &H hex, and a request path may precede it
-  # when the line is taken from a cookieless URL.
+  # line number may be decimal or &H hex, a request path may precede it
+  # when taken from a cookieless URL, and a VB comment may follow `)`.
   - id: vb-externalsource-close-line
     desc: Line closes an ExternalSource file name
     crit: component
+    for: [vbs, text, asp]
     if:
       type: text
-      regex: '^(/[^\s"“”＂]{0,100})?:?\s*["“”＂]\s*,\s*(\d{1,6}|&H[0-9A-Fa-f]{1,6})\s*\)\s*$'
+      regex: '^\x{FEFF}?(/\S{1,99})?:? ?["“”＂] ?, ?(\d+|&H[\dA-Fa-f]+) ?\) ?(''[ -~]{0,80})?$'
 
 composite_rules:
+  # Injected text sits inside a class the compiler already opened, so it
+  # declares none. Source with its own class may use either directive normally.
+  - id: vb-classless-conditional-directive
+    desc: VB conditional directive outside any declared class
+    crit: component
+    for: [vbs, text, pe, xml, asp]
+    any:
+      - id: metadata/lang/source/syntax/directive::vb-p-zero-frame
+      - id: metadata/lang/source/syntax/directive::vb-p-const-frame
+    unless:
+      - id: metadata/lang/source/declaration::vb-class-declaration
+
   - id: vb-generated-method-breakout-frame
     desc: VB source breaks out of a generated page method
-    for: [vbs, text, pe, xml]
+    for: [vbs, text, pe, xml, asp]
     near_lines: 20
     all:
       - id: metadata/lang/source/declaration::vb-shared-sub-new
     any:
-      - id: metadata/lang/source/syntax/directive::vb-p-zero-frame
-      - id: metadata/lang/source/syntax/directive::vb-p-const-frame
+      - id: vb-classless-conditional-directive
       - id: vb-untyped-ctrl-sub-reopen
       - id: vb-externalsource-close-line

@@ -1,25 +1,46 @@
-# User-directed triage policy: a UPX image that cannot be unpacked is hostile.
-# A missing unpacker or a checksum failure recovered on an analysis copy does
-# not establish that the payload is unprocessable.
+# A refusal alone can mean the installed unpacker predates the image format.
+# Require reported image damage; generic decompression failures remain metadata.
+# A checksum failure recovered on an analysis copy is also not unprocessable.
+# Damage written into the pack header itself needs no unpacker to be read, so
+# a tool-less analysis run no longer stands the policy down.
 defaults:
   platforms: [windows, unix]
   for: [pe, elf]
 composite_rules:
+  # The verdict of a refusal depends on the unpacker that ran, so a refusal
+  # or checksum failure is only suspicious. Vendor-signed images are excluded:
+  # a signed release that a stock unpacker rejects reflects the unpacker.
   - id: unprocessable-upx-image
     scope: file
-    desc: UPX image cannot be unpacked
+    desc: UPX image refused by unpacker or fails checksum
+    crit: suspicious
+    conf: 0.95
+    all:
+      - id: metadata/binary/layout/compression::upx-packed
+    any:
+      - id: metadata/binary/layout/compression::upx-invalid-packed-image
+      - id: metadata/binary/layout/compression::upx-checksum-mismatch
+    unless:
+      - id: metadata/binary/layout/compression::upx-checksum-repaired-analysis-copy
+      # The rebuilt memory of a file that did unpack cannot be unpacked again.
+      - id: metadata/binary/layout/embedded::rebuilt-nrv-memory-image
+      # UPX packs executables and shared objects. A relocatable object with
+      # its marker is a loader template from the packer, not a packed image.
+      - id: metadata/binary/header/identity::elf-relocatable-object
+      - id: metadata/binary/header/identity::elf-relocatable-object-header
+      - id: metadata/signature/verified/
+
+  # The sentinel length is damage on the image, readable without any unpacker.
+  - id: unprocessable-upx-sentinel-header
+    scope: file
+    desc: UPX pack header declares a sentinel unpacked length
     crit: hostile
     conf: 0.99
     all:
       - id: metadata/binary/layout/compression::upx-packed
-    any:
-      - id: metadata/binary/layout/compression::upx-standard-unpack-refused
-      - id: metadata/binary/layout/compression::upx-decompression-failed
-      - id: metadata/binary/layout/compression::upx-invalid-packed-image
-      - id: metadata/binary/layout/compression::upx-checksum-mismatch
+      - id: metadata/binary/layout/stub::upx-packheader-sentinel-length
     unless:
-      - id: metadata/binary/layout/compression::upx-tool-missing
-      - id: metadata/binary/layout/compression::upx-checksum-repaired-analysis-copy
+      - id: metadata/binary/layout/embedded::rebuilt-nrv-memory-image
 
   - id: unprocessable-upx-altered-entry-build
     scope: file

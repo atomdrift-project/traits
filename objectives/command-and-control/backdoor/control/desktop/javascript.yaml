@@ -6,7 +6,33 @@ defaults:
   attack: T1056.003,T1113,T1071.001
   mbc: B0030
 
+traits:
+  - id: js-powershell-encoded-bypass
+    desc: PowerShell bypass with EncodedCommand
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: 'powershell\.exe.{0,80}-ExecutionPolicy.{0,20}Bypass.{0,40}-EncodedCommand'
+
+  - id: js-linux-screenshot-tools
+    desc: Linux screenshot utility list
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      regex: '["''](grim|gnome-screenshot|scrot)["'']'
+
 composite_rules:
+  - id: js-cross-platform-rat-worker
+    desc: Cross-platform JS RAT executes encoded PowerShell and silent screenshots
+    crit: hostile
+    conf: 0.95
+    scope: file
+    all:
+      - id: micro-behaviors/hardware/display/screenshot/command::macos-silent-screencapture-argv
+      - id: js-powershell-encoded-bypass
+      - id: js-linux-screenshot-tools
   - id: public-http-desktop-input-service
     desc: Public Hapi service exposes browser and desktop controls
     crit: hostile
@@ -19,3 +45,37 @@ composite_rules:
       - id: micro-behaviors/communications/http/server/route::javascript-server-post-route
       - id: micro-behaviors/ui/graphics/image::javascript-page-screenshot
       - id: micro-behaviors/hardware/input/automation::desktop-input-capability-set
+
+  # Screen streaming, input injection and a UAC prompt are what any remote
+  # desktop host does when its owner sets it up, so the set alone is not proof
+  # of an implant. The install-hook rule below covers the unrequested case.
+  - id: js-unattended-desktop-host-elevated
+    desc: JS package streams the desktop, injects input, and requests UAC
+    crit: suspicious
+    conf: 0.95
+    for: [javascript, typescript, npm, powershell]
+    scope: archive
+    attack: T1219,T1113
+    all:
+      - id: micro-behaviors/hardware/display/stream::browser-display-capture-api
+      - id: micro-behaviors/communications/webrtc::webrtc-data-channel-receive
+      - id: micro-behaviors/hardware/input/synthesize::powershell-embedded-sendinput-pinvoke
+      - id: micro-behaviors/os/privilege/elevation::powershell-start-process-runas
+
+  # Browser flags that skip the capture prompt mark an unattended host. A build
+  # hook in an ordinary screen-sharing app has no use for them.
+  - id: npm-install-hook-desktop-control-host
+    desc: npm install hook beside a prompt-free desktop streaming and input host
+    crit: hostile
+    conf: 0.95
+    for: [javascript, typescript, npm, powershell, package.json]
+    scope: archive
+    attack: T1219,T1113,T1195.002
+    all:
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+      - id: micro-behaviors/hardware/display/stream::browser-display-capture-api
+      - id: micro-behaviors/communications/webrtc::webrtc-data-channel-receive
+      - id: micro-behaviors/hardware/input/synthesize::powershell-embedded-sendinput-pinvoke
+    any:
+      - id: micro-behaviors/hardware/display/stream::chromium-auto-select-desktop-source
+      - id: micro-behaviors/hardware/display/stream::chromium-fake-media-permission-ui

@@ -31,16 +31,72 @@ traits:
         regex: '(^|\.)(fork|system|popen)$'
       - type: symbol
         kind: call
-        regex: '(^|\.)(rm|rmdir)(Sync)?$'
+        regex: '(^|\.)(rm(dir)?|unlink|rimraf)(Sync)?$'
+      # A dynamically imported fs, or Bun.write, needs no static import.
       - type: symbol
         kind: call
-        regex: '(^|\.)(unlink|rimraf)(Sync)?$'
+        regex: '(^|\.)((write|append)File(Sync)?|Bun\.write)$'
       - type: symbol
         kind: call
         regex: '(^|\.)(eval|Function)$'
       - type: symbol
         kind: call
         regex: '(^|\.)(require|import)$'
+
+  - id: js-text-decoder-call
+    desc: Calls atob or String.fromCharCode
+    crit: component
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)(atob|fromCharCode)$'
+
+  - id: node-assert-without-process-sinks
+    desc: Node assertions without process execution
+    crit: notable
+    if:
+      type: symbol
+      kind: call
+      regex: '^assert\.[A-Za-z]\w*$'
+    unless:
+      - type: symbol
+        kind: import
+        regex: '^(node:)?child_process$'
+      - type: text
+        regex: '\b(require|import)\s*\(\s*[''"](node:)?child_process[''"]'
+      - type: symbol
+        kind: call
+        regex: '(^|\.)(exec\w*|spawn\w*)$'
+      - type: symbol
+        kind: call
+        regex: '(^|\.)(fork|system|popen)$'
+      - type: symbol
+        kind: call
+        regex: '(^|\.)(eval|Function)$'
+
+  - id: test-support-helper-path
+    desc: Source under a test-support directory
+    crit: notable
+    if:
+      type: path
+      dirname: true
+      case_insensitive: true
+      regex: '(^|[\\/])test[-_]?support([\\/]|$)'
+    unless:
+      - type: symbol
+        kind: import
+        regex: '^(node:)?child_process$'
+      - type: text
+        regex: '\b(require|import)\s*\(\s*[''"](node:)?child_process[''"]'
+      - type: symbol
+        kind: call
+        regex: '(^|\.)(exec\w*|spawn\w*)$'
+      - type: symbol
+        kind: call
+        regex: '(^|\.)(fork|system|popen)$'
+      - type: symbol
+        kind: call
+        regex: '(^|\.)(eval|Function)$'
 
 composite_rules:
   - id: vitest-inert-command-text-context
@@ -49,3 +105,42 @@ composite_rules:
     all:
       - id: metadata/package/testing/harness/unit::vitest-import
       - id: expect-call-without-effect-sinks
+
+  # The same shape under the other runners that import their expect().
+  - id: js-expect-inert-command-text-test-context
+    desc: Expect test with command text and no run sinks
+    crit: exception
+    all:
+      - id: expect-call-without-effect-sinks
+    any:
+      - id: metadata/package/testing/harness/unit::vitest-import
+      - id: metadata/package/testing/harness/unit::jest-globals-import
+      - id: metadata/package/testing/harness/unit::bun-test-import
+      - id: metadata/package/testing/harness/unit::vite-plus-test-import
+
+  # node:test suites use node:assert instead of expect().
+  - id: node-test-inert-command-text-context
+    desc: Node test with command text and no process sinks
+    crit: exception
+    all:
+      - id: node-assert-without-process-sinks
+    any:
+      - id: metadata/package/testing/harness/unit::javascript-node-test-unit-test-context
+      - id: metadata/package/testing/harness/unit::javascript-node-test-it-unit-test-context
+
+  - id: js-inert-command-text-test-context
+    desc: JavaScript test with command text and no run sinks
+    crit: exception
+    any:
+      - id: js-expect-inert-command-text-test-context
+      - id: node-test-inert-command-text-context
+
+  # A loader-policy test quotes import(atob(...)) as input. When the test file
+  # itself calls a decoder, the import may be live, so this does not apply.
+  - id: js-inert-quoted-decoder-test-context
+    desc: JavaScript test quotes a decoder it never calls
+    crit: exception
+    all:
+      - id: js-inert-command-text-test-context
+    unless:
+      - id: js-text-decoder-call

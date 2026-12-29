@@ -1,5 +1,5 @@
 # Ordered fetch/JSON and import evidence supports a remote-loader inference;
-# it does not establish data flow between the two operations.
+# the binding evidence below connects the JSON field to the import.
 defaults:
   platforms: [unix, windows]
   for: [javascript, typescript]
@@ -18,32 +18,358 @@ traits:
         rule fetch_json_before_dynamic_import {
           strings:
             $fetch = /\bfetch\b[^;]{0,200}\.json\s*\(/
-            $import = /\bimport\s*\(/
+            $import = /\bimport\s*\(\s*(\/\*[^*]{0,40}\*\/\s*)?[A-Za-z_$]/
+            $lit_import = /\b(const|let|var)\s+[A-Za-z_$][\w$]{0,30}\s*=\s*["'][^"']{1,120}["']\s*;\s*(await\s+|return\s+)?import\s*\(\s*(\/\*[^*]{0,40}\*\/\s*)?[A-Za-z_$]/
           condition:
             for any i in (1..#fetch) : (
               for any j in (1..#import) : (
                 @import[j] >= @fetch[i] + !fetch[i] and
-                @import[j] - (@fetch[i] + !fetch[i]) <= 4096
+                @import[j] - (@fetch[i] + !fetch[i]) <= 4096 and
+                not (
+                  for any k in (1..#lit_import) : (
+                    @lit_import[k] <= @import[j] and
+                    @lit_import[k] + !lit_import[k] >= @import[j] + !import[j]
+                  )
+                )
               )
             )
         }
 
+  # Anchor each query to the shared statement parent to avoid scanning every
+  # AST node. Keep separate roots so each binding query stays small.
+  # Proximity alone joins unrelated API requests and local viewer imports.
+  # Require the imported specifier to come from the JSON-bound object's field.
+  - id: json-bound-aliased-field-import-program
+    desc: Imports aliased JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((program
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          (_ (variable_declarator name: (identifier) @alias
+            value: (member_expression object: (identifier) @source)))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier)))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (return_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+            (expression_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+          ])
+          (#eq? @json @source)
+          (#eq? @alias @specifier)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-aliased-field-import-statement-block
+    desc: Imports aliased JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((statement_block
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          (_ (variable_declarator name: (identifier) @alias
+            value: (member_expression object: (identifier) @source)))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier)))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (return_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+            (expression_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+          ])
+          (#eq? @json @source)
+          (#eq? @alias @specifier)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-aliased-field-import-switch-case
+    desc: Imports aliased JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((switch_case
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          (_ (variable_declarator name: (identifier) @alias
+            value: (member_expression object: (identifier) @source)))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier)))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (return_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+            (expression_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+          ])
+          (#eq? @json @source)
+          (#eq? @alias @specifier)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-aliased-field-import-switch-default
+    desc: Imports aliased JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((switch_default
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          (_ (variable_declarator name: (identifier) @alias
+            value: (member_expression object: (identifier) @source)))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier)))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (return_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+            (expression_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+          ])
+          (#eq? @json @source)
+          (#eq? @alias @specifier)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-aliased-field-import-for-statement
+    desc: Imports aliased JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((for_statement
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          (_ (variable_declarator name: (identifier) @alias
+            value: (member_expression object: (identifier) @source)))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier)))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (return_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+            (expression_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+          ])
+          (#eq? @json @source)
+          (#eq? @alias @specifier)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-aliased-field-import-if-statement
+    desc: Imports aliased JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((if_statement
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          (_ (variable_declarator name: (identifier) @alias
+            value: (member_expression object: (identifier) @source)))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier)))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (identifier) @specifier))))
+            (return_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+            (expression_statement (call_expression function: (import) arguments: (arguments (identifier) @specifier)))
+          ])
+          (#eq? @json @source)
+          (#eq? @alias @specifier)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-direct-field-import-program
+    desc: Imports direct JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((program
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (return_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+            (expression_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+          ])
+          (#eq? @json @source)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-direct-field-import-statement-block
+    desc: Imports direct JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((statement_block
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (return_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+            (expression_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+          ])
+          (#eq? @json @source)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-direct-field-import-switch-case
+    desc: Imports direct JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((switch_case
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (return_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+            (expression_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+          ])
+          (#eq? @json @source)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-direct-field-import-switch-default
+    desc: Imports direct JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((switch_default
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (return_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+            (expression_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+          ])
+          (#eq? @json @source)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-direct-field-import-for-statement
+    desc: Imports direct JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((for_statement
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (return_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+            (expression_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+          ])
+          (#eq? @json @source)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
+  - id: json-bound-direct-field-import-if-statement
+    desc: Imports direct JSON-bound field
+    crit: notable
+    conf: 0.95
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((if_statement
+          (_ (variable_declarator name: (identifier) @json
+            value: [(await_expression) (call_expression)] @value))
+          [
+            (_ (variable_declarator value: (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))))
+            (return_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (expression_statement (await_expression (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (_ (variable_declarator value: (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source)))))
+            (return_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+            (expression_statement (call_expression function: (import) arguments: (arguments (member_expression object: (identifier) @source))))
+          ])
+          (#eq? @json @source)
+          (#match? @value "fetch[\\s\\S]{0,200}\\.json\\s*\\("))
+
 composite_rules:
+  - id: json-bound-aliased-field-import
+    desc: Imports aliased JSON-bound field
+    crit: notable
+    conf: 0.95
+    any:
+      - id: json-bound-aliased-field-import-program
+      - id: json-bound-aliased-field-import-statement-block
+      - id: json-bound-aliased-field-import-switch-case
+      - id: json-bound-aliased-field-import-switch-default
+      - id: json-bound-aliased-field-import-for-statement
+      - id: json-bound-aliased-field-import-if-statement
+  - id: json-bound-direct-field-import
+    desc: Imports direct JSON-bound field
+    crit: notable
+    conf: 0.95
+    any:
+      - id: json-bound-direct-field-import-program
+      - id: json-bound-direct-field-import-statement-block
+      - id: json-bound-direct-field-import-switch-case
+      - id: json-bound-direct-field-import-switch-default
+      - id: json-bound-direct-field-import-for-statement
+      - id: json-bound-direct-field-import-if-statement
+  - id: json-bound-field-import
+    desc: Imports a JSON-bound object's field
+    crit: notable
+    conf: 0.95
+    any:
+      - id: json-bound-aliased-field-import
+      - id: json-bound-direct-field-import
   - id: remote-config-module-import
-    desc: Fetches JSON near a variable dynamic module import
+    desc: Imports a module named by a fetched JSON field
     # The loader's import sits about 2.9 KB past the fetch in a minified build
     # and about 90 lines past it in a readable one.
     near_bytes: 4096
     near_lines: 120
     all:
       - id: micro-behaviors/communications/http/request/client/exchange::fetch-json-response-parse
-      - id: micro-behaviors/os/module/require::js-variable-dynamic-import
       - id: fetch-json-before-dynamic-import
+      - id: json-bound-field-import
     # Test helpers and fixtures load a constant specifier and fetch status
     # JSON for unrelated checks, so the proximity alone proves nothing.
     unless:
       - id: well-known/lib/ui/react::production-error-decoder
       - id: well-known/lib/observability/aegis::aegis-sdk-bookkeeping
       - id: metadata/path/dir/name::test-directory-component
+      # Bun test files stub fetch and import fixture modules by name.
+      - id: metadata/package/testing/harness/unit::javascript-bun-test-unit-test-context
+      # node:test module mocks re-export the real module they replace.
+      - id: metadata/package/testing/harness/unit::javascript-node-module-mock-context
       # Blazor's runtime imports the app's own declared JavaScript initializers.
       - id: well-known/lib/web/client-side/aspnet-blazor::blazor-framework-script

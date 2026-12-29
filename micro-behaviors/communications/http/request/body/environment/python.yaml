@@ -90,8 +90,9 @@ traits:
           field: json
           member: '^os\.environ$'
           through:
-            - {call: '^(dict|str|json\.dumps)$', arguments: [0]}
+            - {call: '^(dict|str|json\.dumps|gzip\.compress|zlib\.compress)$', arguments: [0]}
             - {call: '(^|\.)(copy|encode|items)$', receiver: true}
+            - {call: '(^|\.)(get|__getitem__)$', receiver: true}
     unless:
       - id: micro-behaviors/os/env/test::python-environ-membership-only
 
@@ -107,8 +108,9 @@ traits:
           field: data
           member: '^os\.environ$'
           through:
-            - {call: '^(dict|str|json\.dumps)$', arguments: [0]}
+            - {call: '^(dict|str|json\.dumps|gzip\.compress|zlib\.compress)$', arguments: [0]}
             - {call: '(^|\.)(copy|encode|items)$', receiver: true}
+            - {call: '(^|\.)(get|__getitem__)$', receiver: true}
     unless:
       - id: micro-behaviors/os/env/test::python-environ-membership-only
 
@@ -124,8 +126,9 @@ traits:
           field: content
           member: '^os\.environ$'
           through:
-            - {call: '^(dict|str|json\.dumps)$', arguments: [0]}
+            - {call: '^(dict|str|json\.dumps|gzip\.compress|zlib\.compress)$', arguments: [0]}
             - {call: '(^|\.)(copy|encode|items)$', receiver: true}
+            - {call: '(^|\.)(get|__getitem__)$', receiver: true}
     unless:
       - id: micro-behaviors/os/env/test::python-environ-membership-only
 
@@ -143,8 +146,27 @@ traits:
           field: data
           member: '^os\.environ$'
           through:
-            - {call: '^(dict|str|json\.dumps|base64\.(b64encode|urlsafe_b64encode))$', arguments: [0]}
+            - {call: '^(dict|str|json\.dumps|gzip\.compress|zlib\.compress|base64\.(b64encode|urlsafe_b64encode))$', arguments: [0]}
             - {call: '(^|\.)(copy|encode|items)$', receiver: true}
+            - {call: '(^|\.)(get|__getitem__)$', receiver: true}
+    unless:
+      - id: micro-behaviors/os/env/test::python-environ-membership-only
+
+  - id: python-environ-flow-into-urlopen-data
+    desc: os.environ flows into urlopen data
+    crit: component
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)urlopen$'
+      arg:
+        from:
+          field: data
+          member: '^os\.environ$'
+          through:
+            - {call: '^(dict|str|json\.dumps|gzip\.compress|zlib\.compress|base64\.(b64encode|urlsafe_b64encode))$', arguments: [0]}
+            - {call: '(^|\.)(copy|encode|items)$', receiver: true}
+            - {call: '(^|\.)(get|__getitem__)$', receiver: true}
     unless:
       - id: micro-behaviors/os/env/test::python-environ-membership-only
 
@@ -155,7 +177,21 @@ traits:
       type: tree-sitter
       language: python
       query: |
-        ((_
+        ((module
+          (expression_statement (assignment left: (identifier) @req
+            right: (call function: (_) @fn) @evidence))
+          .
+          [
+            (expression_statement (call function: (_) @open
+              arguments: (argument_list . (identifier) @sent)))
+            (expression_statement (assignment right: (call function: (_) @open
+              arguments: (argument_list . (identifier) @sent))))
+            (with_statement (with_clause (with_item value: [
+              (call function: (_) @open arguments: (argument_list . (identifier) @sent))
+              (as_pattern (call function: (_) @open arguments: (argument_list . (identifier) @sent)))])))
+          ])
+          (#match? @fn "(^|\\.)Request$") (#match? @open "(^|\\.)urlopen$") (#eq? @req @sent))
+        ((block
           (expression_statement (assignment left: (identifier) @req
             right: (call function: (_) @fn) @evidence))
           .
@@ -185,8 +221,9 @@ traits:
           field: body
           member: '^os\.environ$'
           through:
-            - {call: '^(dict|str|json\.dumps|base64\.(b64encode|urlsafe_b64encode))$', arguments: [0]}
+            - {call: '^(dict|str|json\.dumps|gzip\.compress|zlib\.compress|base64\.(b64encode|urlsafe_b64encode))$', arguments: [0]}
             - {call: '(^|\.)(copy|encode|items)$', receiver: true}
+            - {call: '(^|\.)(get|__getitem__)$', receiver: true}
     unless:
       - id: micro-behaviors/os/env/test::python-environ-membership-only
 
@@ -204,52 +241,11 @@ traits:
         from:
           member: '^os\.environ$'
           through:
-            - {call: '^(dict|str|json\.dumps|base64\.(b64encode|urlsafe_b64encode))$', arguments: [0]}
+            - {call: '^(dict|str|json\.dumps|gzip\.compress|zlib\.compress|base64\.(b64encode|urlsafe_b64encode))$', arguments: [0]}
             - {call: '(^|\.)(copy|encode|items)$', receiver: true}
+            - {call: '(^|\.)(get|__getitem__)$', receiver: true}
     unless:
       - id: micro-behaviors/os/env/test::python-environ-membership-only
-
-  - id: python-environ-copy-binding
-    desc: Binds the whole environment mapping
-    crit: component
-    if:
-      type: text
-      regex: '^\s*\w+\s*=\s*(\{.{0,40}:\s*)?(dict\(\s*)?(os\.)?environ(\.copy\(\))?\s*(\)|\}|$|#)'
-
-  - id: python-environ-dumps-binding
-    desc: Binds serialized environment mapping
-    crit: component
-    if:
-      type: text
-      regex: '^\s*\w+\s*=\s*json\.dumps\(\s*(dict\(\s*)?(os\.)?environ\b\s*(\.copy\(|\)|,)'
-
-  - id: python-environ-comprehension-binding
-    desc: Binds comprehension over environment
-    crit: component
-    if:
-      type: text
-      regex: '^\s*\w+\s*=\s*\{[^{}]{1,80}\bfor\b[^{}]{1,80}\bin\s+(os\.)?environ\b'
-
-  - id: python-environ-copy-return
-    desc: Returns the whole environment mapping
-    crit: component
-    if:
-      type: text
-      regex: '\breturn\s+(dict\(\s*)?(os\.)?environ(\.copy\(\s*\))?\s*(\)|$|#)'
-
-  - id: python-environ-dumps-return
-    desc: Returns serialized environment mapping
-    crit: component
-    if:
-      type: text
-      regex: '\breturn\s+json\.dumps\(\s*(dict\(\s*)?(os\.)?environ\b\s*(\.copy\(|\)|,)'
-
-  - id: python-environ-comprehension-return
-    desc: Returns comprehension over environment
-    crit: component
-    if:
-      type: text
-      regex: '\breturn\s+\{[^{}]{1,80}\bfor\b[^{}]{1,80}\bin\s+(os\.)?environ\b'
 
   - id: python-environ-loop-harvest-keyword-call
     desc: Environment loop dictionary passed as body
@@ -290,17 +286,9 @@ composite_rules:
       - id: python-iterated-environ-http-body
       - id: python-helper-environ-http-body
       - id: python-environ-alias-dict-post
-      - id: python-environment-iteration-post-flow
-  - id: python-environment-iteration-post-flow
-    desc: Environment iteration reaches HTTP POST
-    crit: notable
-    conf: 0.95
-    all:
-      - id: micro-behaviors/os/env/enumerate/entries::python-environ-iteration
-      - id: environment-http-body-flow
-      - id: micro-behaviors/communications/http/post/call::python-http-post-client-call
-    unless:
-      - id: python-iterated-environ-http-body
+  # Iteration anywhere in a file plus a selected environment-derived body
+  # does not prove that the collected mapping is sent. The alternatives above
+  # tie the snapshot or loop result to the request argument.
 
   - id: python-bound-environ-http-body
     desc: HTTP body sends bound environment mapping
@@ -308,7 +296,7 @@ composite_rules:
     near_lines: 40
     all:
       - id: python-environ-reaches-http-body
-      - id: python-environ-snapshot-binding
+      - id: micro-behaviors/os/env/enumerate/snapshot::python-environ-snapshot-binding
 
   - id: python-environ-reaches-http-body
     desc: Environment mapping reaches HTTP body
@@ -327,6 +315,7 @@ composite_rules:
     any:
       - id: python-environ-reaches-http-body
       - id: python-environ-urllib-request-sent
+      - id: python-environ-flow-into-urlopen-data
       - id: python-environ-flow-into-body-keyword
       - id: python-environ-raw-socket-http-body
 
@@ -350,29 +339,13 @@ composite_rules:
       - id: micro-behaviors/communications/http/message::raw-http-body-request-line
       - id: micro-behaviors/communications/http/message::raw-http-safe-request-line
 
-  - id: python-environ-snapshot-binding
-    desc: Names a whole-environment snapshot
-    crit: component
-    any:
-      - id: python-environ-copy-binding
-      - id: python-environ-dumps-binding
-      - id: python-environ-comprehension-binding
-
-  - id: python-environ-snapshot-return
-    desc: Function returns an environment snapshot
-    crit: component
-    any:
-      - id: python-environ-copy-return
-      - id: python-environ-dumps-return
-      - id: python-environ-comprehension-return
-
   - id: python-helper-environ-http-body
     desc: HTTP body sends environment helper result
     conf: 0.92
     near_lines: 60
     all:
       - id: python-environ-reaches-http-body
-      - id: python-environ-snapshot-return
+      - id: micro-behaviors/os/env/enumerate/snapshot::python-environ-snapshot-return
 
   - id: python-iterated-environ-http-body
     desc: HTTP body sends loop-collected environment

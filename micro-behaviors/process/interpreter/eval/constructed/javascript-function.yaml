@@ -49,6 +49,17 @@ traits:
       type: text
       regex: '\b[\w$]{1,24}\(\s*(''''|"")\s*,\s*[\w$]{1,24}\s*\)\s*\('
 
+  # Compiled shuffle loaders pass a dispatcher result as the body
+  # (`X('',Y[Z(0x1)](...))()`), so the body is not a bare alias. This
+  # wider span stays separate from the alias trait: it is only trusted
+  # alongside the tag-gated loader composites that consume it.
+  - id: js-dispatched-empty-param-constructor-invoke
+    desc: Dispatcher result passed to Function('', body)()
+    conf: 0.8
+    if:
+      type: text
+      regex: '\b[\w$]{1,24}\(\s*(''''|"")\s*,\s*[\w$]{1,24}(\[|\()[^;{}]{0,160}\)\s*\('
+
   - id: js-function-then-require-call
     desc: Builds a function then passes require
     conf: 0.95
@@ -76,6 +87,38 @@ traits:
     if:
       type: text
       regex: 'constructor(\s*\]|\b)[\s\S]{0,100}\(\s*[''"]require[''"]\s*,'
+
+  # The chained call form: `new Function.constructor("require", field)(require)`.
+  # The built function is invoked in the same expression, so no stored alias.
+  - id: js-member-constructor-require-call
+    desc: Member constructor invoked with require
+    crit: notable
+    conf: 0.95
+    attack: T1059.007
+    if:
+      type: text
+      regex: '\.constructor\)?\s*\(\s*[''"]require[''"][^\n;]{1,120}\)\s*\(\s*require\s*\)'
+
+  # Decompressor output passed straight to the Function constructor. The span
+  # admits no parentheses except a "zlib" module lookup, so the decompression
+  # call must be an argument of the constructor. Raw DEFLATE stays separate
+  # because its loader composite does not also ask for a Base64 decode.
+  - id: js-function-raw-inflated-argument
+    desc: Function constructor receives inflated data
+    conf: 0.96
+    attack: T1059.007
+    if:
+      type: text
+      regex: '\bFunction\s*\([\w$."'', ]{0,60}(\([\w:"'']{6,11}\))?\.inflateRawSync\('
+
+  - id: js-function-decompressed-argument
+    desc: Function constructor receives decompressed data
+    conf: 0.96
+    attack: T1059.007
+    if:
+      type: text
+      regex: '\bFunction\s*\([\w$."'', ]{0,60}(\([\w:"'']{6,11}\))?\.(g?unzip|inflate|brotli\w+)Sync\('
+
   - id: base64-encoded-function-invocation
     desc: Encoded payload invokes new Function
     conf: 0.95
@@ -85,3 +128,18 @@ traits:
       type: encoded
       encoding: base64
       regex: 'new\s+Function\s*\([^)]{0,200}\)\s*;\s*\w+\s*\('
+
+  - id: js-bound-function-body-invoked
+    desc: Invokes Function built from variable body
+    conf: 0.95
+    attack: T1059.007
+    if:
+      type: tree-sitter
+      language: javascript
+      query: |
+        ((_
+          (_ . (variable_declarator name: (identifier) @compiled value: [
+            (_ . (identifier) @ctor . (arguments (identifier) @body .))
+            (parenthesized_expression (_ . (identifier) @ctor . (arguments (identifier) @body .)))]) .)
+          . (expression_statement (call_expression function: (identifier) @run))) @evidence
+          (#eq? @ctor "Function") (#eq? @compiled @run))

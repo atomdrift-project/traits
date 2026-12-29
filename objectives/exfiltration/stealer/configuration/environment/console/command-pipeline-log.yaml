@@ -1,0 +1,53 @@
+# A concealed whole-environment snapshot written to stdout instead of sent over
+# a network. In a public CI job the job log is itself the channel: this is the
+# Bex Stage-2 shape (EXFILB64:: chunks printed to the Actions log, retrieved
+# later), which no egress control sees. A benign debug dump of the environment
+# is plausible, so conviction requires a second signal that marks deliberate
+# log exfiltration: emission in fixed-size chunks, a distinctive tag-prefixed
+# encoded blob, or a printed frame marker carrying a hex nonce, which lets the
+# operator carve the blob out of a public log. The JS console form lives beside
+# this in base64-env-install-log.
+defaults:
+  platforms: [unix, windows]
+  for: [scripts, source]
+  attack: "T1552.001,T1041"
+  mbc: E1041
+
+traits:
+  - id: shell-chunked-slice-emit
+    desc: Prints fixed-size shell string slices
+    crit: notable
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      # bash substring slice `${var:offset:len}` with a numeric length, the
+      # idiom for splitting an encoded blob into log-sized chunks. The offset
+      # has to advance: `${msg:0:200}` only truncates a message for display.
+      regex: '\b(echo|printf)\b[^\n]{0,80}\$\{\w+:(\$?\{?[A-Za-z_]\w*\}?|[1-9]\d*):\d{2,6}\}'
+
+  - id: shell-nonce-frame-marker-echo
+    desc: Prints output frame marker with hex nonce
+    crit: notable
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(echo|printf)\s+["'']?[=#:<>~_-]{2,9}\s?[A-Z][A-Z_]{2,30}_[0-9a-f]{8,40}[=#:<>~_-]{2,9}'
+
+composite_rules:
+  - id: concealed-environment-dump-to-log
+    desc: Concealed environment dump written to log
+    crit: hostile
+    conf: 0.95
+    scope: file
+    near_bytes: 4000
+    unless:
+      - id: metadata/package/testing/security-tests/scanner/cases::js-scanner-rule-id-test-context
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+    all:
+      - id: micro-behaviors/os/env/output::concealed-environment-snapshot
+    any:
+      - id: shell-chunked-slice-emit
+      - id: metadata/encoding/base64/token::tag-prefixed-encoded-blob
+      - id: shell-nonce-frame-marker-echo

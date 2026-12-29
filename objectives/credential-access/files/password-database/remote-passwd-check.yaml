@@ -11,6 +11,8 @@ traits:
       type: text
       regex: 'root:x:0:0|b?["'']root:["''][^;\r\n]{0,80}b?["'']/bin/["'']'
 
+    unless:
+      - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
 composite_rules:
   - id: known-defensive-scanner-source
     desc: Known defensive scanner source
@@ -29,23 +31,36 @@ composite_rules:
     any:
       - id: metadata/parent/documents::markdown
       - id: metadata/package/documentation/source::fenced-example-walkthrough
-  - id: remote-passwd-disclosure-probe
-    desc: HTTP activity near passwd path and content marker
-    crit: suspicious
+  - id: passwd-path-and-content-indicators
+    desc: Nearby passwd path and root entry marker
+    crit: notable
     conf: 0.95
-    attack: T1005,T1552.001
-    # Bundled sandboxes often synthesize /etc/passwd for a jailed process.
-    # Keep the response/content check close to the remote request evidence.
     near_bytes: 2048
     all:
       - id: passwd-content-fingerprint-check
       - id: micro-behaviors/fs/path/credential/account-db::unix-account-database-path-reference
+
+  - id: remote-passwd-disclosure-probe
+    desc: HTTP client with passwd disclosure probe indicators
+    crit: suspicious
+    conf: 0.95
+    attack: T1005,T1552.001
+    # Keep the path and content marker together, but allow client helpers
+    # elsewhere in the file. Server handlers and HTTP method vocabulary do
+    # not establish an outbound probe. Session setup and import aliases
+    # cover clients without a literal requests.get at the probe site.
+    all:
+      - id: passwd-path-and-content-indicators
     any:
-      - id: micro-behaviors/communications/http/client/exchange::http-request-markers-or-response-stream
-      - id: micro-behaviors/communications/http/request/client/call::request-python
+      - id: micro-behaviors/communications/http/request/client/call::http-request-operation
       - id: micro-behaviors/communications/http/request/client/call::http-get-or-post-operation
+      - id: micro-behaviors/communications/http/lib/requests::requests-request
+      - id: micro-behaviors/communications/http/lib/requests::requests-import-alias-read-call
+      - id: micro-behaviors/communications/http/lib/requests::requests-session
     downgrade:
+      scope: file-or-parent
       any:
+        - id: metadata/package/documentation/security-advisory::osv-advisory-report-structure
         # Image builders synthesize a guest account database locally. A
         # redirect into an etc/passwd path writes a local account database and
         # discloses none; this also covers the multi-line writers that print
@@ -53,7 +68,8 @@ composite_rules:
         # The class excludes ">" so each match is anchored at the last
         # redirect; the unbounded form blew up the lazy DFA on bundles.
         - type: text
-          regex: '>\s*"?[^\n>]{0,80}etc/passwd'
+          # An in-place sed edit rewrites a staged database the same way.
+          regex: '(>\s*"?[^\n>]{0,80}|\bsed -i[^\n>]{1,160})etc/passwd'
         # Traversal-rejection tests assert /etc/passwd access is refused, and
         # archive members carry relative paths, so a member under a test
         # directory never matches the leading-slash directory trait. The
@@ -61,15 +77,33 @@ composite_rules:
         - type: path
           regex: '(^|/)(\.?tests?|testing|__tests__|tst)/|\.(test|spec)\.[tj]sx?$'
           case_insensitive: true
-        - id: well-known/tool/detection/web/websec-validator::websec-validator-probe-context
-        - id: well-known/tool/detection/agent/agent-security-harness::protocol-test-harness-path
-        # Security skill guides quote a passwd traversal probe as a worked
-        # example of the technique they teach; the corpus identifies them.
-        - id: well-known/app/system/anthropic-cybersecurity-skills::cybersecurity-skill-documentation
+        # Probe-quoting harnesses and security skill guides (see the composite).
+        - id: passwd-probe-harness-or-skill-doc
+        # A DAST scanner's LLM prompt text quotes passwd markers as the evidence
+        # it grades for; the scanner package in the same archive identifies it.
+        - id: well-known/dual-use/access-control/assessment/fusen::fusen-scanner-package
     unless:
-      - id: markdown-fenced-example-doc
+      - id: passwd-probe-documentation-context
       - id: well-known/tool/detection/web/tsunami::templated-plugin-proto
       # cmdchamp quiz banks quote the probe as graded answers; the trainer
       # exception covers the identified trainer file only.
       - id: well-known/app/utility/cmdchamp::cli-trainer-source-context
       - id: known-defensive-scanner-source
+
+  # Security skill guides quote a passwd traversal probe as a worked example of
+  # the technique they teach; test harnesses quote it as probe input. The
+  # corpus and harness paths identify them.
+  - id: passwd-probe-harness-or-skill-doc
+    desc: Passwd probe in a validator or agent test harness, or a security skill guide
+    crit: exception
+    any:
+      - id: well-known/tool/detection/web/websec-validator::websec-validator-probe-context
+      - id: well-known/tool/detection/agent/agent-security-harness::protocol-test-harness-path
+      - id: well-known/app/system/anthropic-cybersecurity-skills::cybersecurity-skill-documentation
+
+  - id: passwd-probe-documentation-context
+    desc: Passwd probe appears in advisory or walkthrough documentation
+    crit: exception
+    any:
+      - id: metadata/package/documentation/security-advisory::osv-advisory-report-structure
+      - id: markdown-fenced-example-doc

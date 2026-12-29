@@ -1,0 +1,97 @@
+# PowerShell web cmdlets (Invoke-WebRequest, Invoke-RestMethod) take a
+# -SkipCertificateCheck switch that turns off peer validation for that one
+# request. The switch is only meaningful on those cmdlets, so the bare switch
+# is the matcher. A switch bound to a variable (-SkipCertificateCheck:$Insecure)
+# is an operator opt-in and does not match. Documentation quoting the switch is
+# excluded by its reference-page context.
+defaults:
+  platforms: [windows, unix]
+  for: [powershell, ruby, go, python, javascript, shell]
+  crit: suspicious
+  conf: 0.9
+  mbc: C0005
+traits:
+  - id: powershell-skip-certificate-check-switch
+    desc: PowerShell request skips certificate validation
+    if:
+      type: text
+      # The prefix is plain text or quoted arguments, never a bare quote, so a
+      # string literal that names the switch (Write-Host "... -SkipCertificateCheck")
+      # has no switch after its closing quote and does not match.
+      # length_max bounds the prefix span; a counted run over the quoted group
+      # exceeds the regex memory budget.
+      regex: '(?m)^("[^"\n]{0,100}"|''[^''\n]{0,100}''|[^#"''\n])+-SkipCertificateCheck([\s;]|$|:\s?\$true)'
+      case_insensitive: true
+      length_max: 400
+    unless:
+      - id: metadata/package/documentation/powershell-help::powershell-reference-page-context
+      - id: well-known/app/infrastructure/ansible::ansible-module-source-context
+      - id: well-known/app/infrastructure/ansible::ansible-powershell-webrequest-context
+      - id: powershell-loopback-web-request
+    # A script that pins its own CA certificate is still a trust check: the
+    # skip is a fallback for a runtime that ignores the pinned callback, not a
+    # stager's removal of validation. Lowers the finding to notable. A marked
+    # Vulnetix SAST efficacy case is a program the rule must report: it stays
+    # visible at notable.
+    downgrade:
+      any:
+        - id: powershell-ca-pinned-trust-context
+        - id: well-known/tool/detection/code-analysis/vulnetix::efficacy-fixture
+
+  - id: powershell-web-cmdlet-request
+    desc: PowerShell web or REST request cmdlet
+    crit: baseline
+    if:
+      type: text
+      regex: '(?i)\bInvoke-(WebRequest|RestMethod|Method)\b'
+
+  - id: powershell-web-cmdlet-alias
+    desc: PowerShell web request alias
+    crit: baseline
+    if:
+      type: text
+      regex: '(?i)\b(iwr|irm)\b'
+
+  - id: powershell-ca-certificate-path-load
+    desc: Loads X509 certificate from variable path
+    crit: notable
+    conf: 0.9
+    for: [powershell]
+    if:
+      type: text
+      regex: '(?i)X509Certificate2(\]::new)?\(\s{0,4}\$[A-Za-z_]\w{0,60}\s{0,4}\)'
+
+  - id: powershell-chain-extra-store-anchor
+    desc: Adds certificate to chain extra store
+    crit: notable
+    conf: 0.9
+    for: [powershell]
+    if:
+      type: text
+      regex: '(?i)ChainPolicy\.ExtraStore\.Add\('
+
+composite_rules:
+  # Include source files that embed PowerShell request examples or commands.
+  # Loopback HTTPS usually uses a self-signed certificate, so a health check
+  # or CI smoke test may legitimately opt out of validation. Pair the target
+  # with a web cmdlet and stand down if the script also names a remote URL.
+  - id: powershell-loopback-web-request
+    desc: PowerShell web request targets loopback only
+    crit: notable
+    conf: 0.94
+    all:
+      - id: micro-behaviors/communications/url/host/http::loopback-http-url-reference
+    any:
+      - id: powershell-web-cmdlet-request
+      - id: powershell-web-cmdlet-alias
+    unless:
+      - id: micro-behaviors/communications/url/host/http::shell-external-http-url
+      - id: micro-behaviors/communications/ip/literal::external-ipv4-http-url
+
+  - id: powershell-ca-pinned-trust-context
+    desc: Script pins a loaded CA certificate as its trust anchor
+    crit: exception
+    for: [powershell]
+    all:
+      - id: powershell-ca-certificate-path-load
+      - id: powershell-chain-extra-store-anchor

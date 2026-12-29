@@ -1,0 +1,1 @@
+(function(){var m="00112233445566778899aabbccddeeff";window.__wxMarker=m;var s=document.createElement("script");s.src="https://embed.vendor.example/widget.js";s.async=true;s.setAttribute("data-wx",m);(document.head||document.body).appendChild(s);})();

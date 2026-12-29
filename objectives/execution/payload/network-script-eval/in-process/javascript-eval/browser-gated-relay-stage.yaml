@@ -13,11 +13,11 @@ defaults:
   mbc: B0032
 
 composite_rules:
-  # eval, Function, or DOM/Blob/data-URL script sinks running a dynamic stage.
+  # eval, Function, or DOM/data-URL script sinks running a dynamic stage.
   # String-literal bodies such as `new Function("return this")` and
   # `(0,eval)("this")` cannot run a received stage and are left out on purpose.
-  - id: variable-script-execution
-    desc: Executes a variable string as JavaScript
+  - id: string-script-execution
+    desc: Evaluates or inserts variable JavaScript text
     crit: component
     any:
       - id: micro-behaviors/process/interpreter/eval/javascript::js-eval-identifier-arg-text
@@ -25,13 +25,26 @@ composite_rules:
       - id: micro-behaviors/process/interpreter/eval/javascript::js-eval-call-expression-arg
       - id: micro-behaviors/process/interpreter/eval/javascript::js-eval-object-property
       - id: micro-behaviors/process/interpreter/eval/indirect::js-indirect-eval-variable
+      - id: micro-behaviors/process/interpreter/eval/indirect::js-indirect-eval-member
+      - id: micro-behaviors/process/interpreter/eval/indirect::js-global-object-eval-call
+      - id: micro-behaviors/process/interpreter/eval/indirect::js-eval-alias-assignment
+      - id: micro-behaviors/process/interpreter/eval/indirect::js-scoped-eval-alias-assignment
       - id: micro-behaviors/metaprogramming/generation/function::js-new-function-variable-argument
       - id: micro-behaviors/metaprogramming/generation/function::js-new-function-param-and-var-body
+      - id: micro-behaviors/metaprogramming/generation/function::js-new-function-param-and-call-body
       - id: micro-behaviors/process/interpreter/eval/indirect::dom-created-script-text-insertion
       - id: micro-behaviors/ui/window/dom-access::dom-script-text-body-assign
       - id: micro-behaviors/ui/window/insert-html/element::appends-object-url-script
-      - id: micro-behaviors/ui/window/insert-html/element::browser-blob-worker-exec
       - id: micro-behaviors/os/module/load/path::dynamic-base64-data-module-import
+
+  # A Blob worker's own reply handler does not execute received code.
+  # Retain workers for stage profiles with independent relay/gating evidence.
+  - id: variable-script-execution
+    desc: Executes a variable string as JavaScript
+    crit: component
+    any:
+      - id: string-script-execution
+      - id: micro-behaviors/ui/window/insert-html/element::browser-blob-worker-exec
 
   - id: network-script-receipt
     desc: Receives data over a browser network channel
@@ -45,10 +58,50 @@ composite_rules:
       - id: micro-behaviors/communications/http/client/events::eventsource-client
       - id: micro-behaviors/communications/http/client/events::sse-frame-line-parse
 
+  # Nearby message-handler and script evaluation evidence, excluding worker
+  # construction: workers routinely receive replies to locally built code.
+  # Keep inline evaluators without relay, digest or checkout requirements.
+  - id: message-handler-inline-script-exec
+    desc: Message handler evaluates received script payload
+    crit: component
+    near_bytes: 1200
+    all:
+      - id: micro-behaviors/communications/webrtc::js-message-handler-binding
+      - id: micro-behaviors/process/interpreter/eval/javascript::js-eval-message-data-text
+
+  # The handler decodes its payload into a local first (`var p = atob(ev.data);
+  # eval(p)`), so the eval argument is no longer the message field itself.
+  - id: message-handler-decoded-script-exec
+    desc: Message handler evaluates script decoded from its payload
+    crit: component
+    near_bytes: 1200
+    all:
+      - id: micro-behaviors/communications/webrtc::js-message-handler-binding
+      - id: string-script-execution
+      - id: micro-behaviors/data/decode/base64/call::js-atob-call-or-callback
+
+  # Preserve the ordinary receive window. Wider separation requires inline
+  # message-data execution, so a distant unrelated evaluator cannot qualify.
+  - id: separated-webrtc-inline-code-receipt
+    desc: WebRTC channel setup near message-data script evaluation
+    crit: component
+    near_bytes: 24000
+    all:
+      - id: micro-behaviors/communications/webrtc::webrtc-data-channel-api
+      - id: message-handler-inline-script-exec
+
+  - id: webrtc-stage-message-receipt
+    desc: WebRTC channel and message handler evidence
+    crit: component
+    any:
+      - id: micro-behaviors/communications/webrtc::webrtc-data-channel-receive
+      - id: separated-webrtc-inline-code-receipt
+
   # Call SDKs open data channels and some bundle an evaluator, but none
   # evaluates channel input while also pinning the relay, checking a digest
-  # on what arrives, or waiting for a checkout page. A touch-screen probe
-  # is too common in UI bundles to count here.
+  # on what arrives, waiting for a checkout page, or evaluating directly
+  # inside the message handler. A touch-screen probe is too common in UI
+  # bundles to count here.
   - id: webrtc-data-channel-code-stage
     ref: https://www.infohawk.com/news/2026-11-27-black-friday-webrtc-skimmer
     desc: Runs code received over a WebRTC data channel
@@ -57,11 +110,56 @@ composite_rules:
     near_bytes: 24000
     all:
       - id: micro-behaviors/communications/webrtc::webrtc-peer-connection-api
-      - id: micro-behaviors/communications/webrtc::webrtc-data-channel-receive
+      - id: webrtc-stage-message-receipt
       - id: variable-script-execution
     any:
       - id: micro-behaviors/communications/proxy/turn::webrtc-relay-only-ice-policy
+      - id: micro-behaviors/communications/proxy/turn::webrtc-ternary-relay-ice-policy
       - id: micro-behaviors/communications/webrtc::webrtc-inline-sdp-datachannel
+      - id: micro-behaviors/crypto/hash/digest/sha2::sha2-digest-call
+      - id: micro-behaviors/communications/url/navigation-http::checkout-path-gate
+      - id: message-handler-inline-script-exec
+      - id: message-handler-decoded-script-exec
+
+  # Next-gen WebRTC loaders that deliver a WebAssembly payload instead of JS
+  # eval, hiding field selectors and crypto inside WASM bytecode.
+  - id: webrtc-wasm-code-stage
+    desc: Instantiates WebAssembly received over WebRTC channel
+    crit: hostile
+    conf: 0.95
+    near_bytes: 24000
+    all:
+      - id: micro-behaviors/communications/webrtc::webrtc-peer-connection-api
+      - id: micro-behaviors/communications/webrtc::webrtc-data-channel-receive
+      - id: micro-behaviors/process/interpreter/wasm::webassembly-instantiate
+    any:
+      - id: micro-behaviors/communications/proxy/turn::webrtc-relay-only-ice-policy
+      - id: micro-behaviors/communications/proxy/turn::webrtc-ternary-relay-ice-policy
+      - id: micro-behaviors/communications/webrtc::webrtc-inline-sdp-datachannel
+      - id: micro-behaviors/crypto/hash/digest/sha2::sha2-digest-call
+      - id: micro-behaviors/communications/url/navigation-http::checkout-path-gate
+
+  - id: realtime-stream-channel
+    desc: Opens a WebSocket or Server-Sent Events stream
+    crit: component
+    any:
+      - id: micro-behaviors/communications/websocket/handler::websocket-javascript-constructor
+      - id: micro-behaviors/communications/http/client/events::eventsource-client
+      - id: micro-behaviors/communications/http/client/events::sse-frame-line-parse
+
+  # WebSocket or SSE loaders that evaluate received payloads on checkout pages
+  # or verify chunk digests before eval (excluding dev-server HMR clients,
+  # which do not gate on checkout routes or hash received chunks).
+  - id: socket-or-sse-code-stage
+    desc: Runs code received over WebSocket or SSE
+    crit: hostile
+    conf: 0.94
+    near_bytes: 16000
+    all:
+      - id: realtime-stream-channel
+      - id: micro-behaviors/communications/webrtc::js-message-handler-binding
+      - id: variable-script-execution
+    any:
       - id: micro-behaviors/crypto/hash/digest/sha2::sha2-digest-call
       - id: micro-behaviors/communications/url/navigation-http::checkout-path-gate
 

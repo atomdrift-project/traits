@@ -1,5 +1,10 @@
-# Byte-by-byte repeating-key XOR loop: loads data byte, XORs with key byte,
-# stores result, checks key index against key length, and resets index.
+# Byte-by-byte repeating-key XOR loop: loads a data byte, XORs with a key
+# byte, stores the result, checks the key index against its length, and
+# resets the index. A bare hex pattern cannot tell a SIB byte or displacement
+# byte of 0x30/0x32 from an XOR opcode, so match the tail here and decode the
+# preceding byte-load boundary in YARA before accepting it. ModR/M mode
+# and SIB presence determine the displacement length. REX prefixes do not
+# change that length; the opcode suffix already covers prefixed loads.
 defaults:
   platforms: [windows]
   for: [pe, dll]
@@ -11,14 +16,70 @@ traits:
     desc: x86 repeating-key byte XOR loop
     arch: [x86]
     if:
-      type: hex
-      section: .text
-      pattern: '(8A|0F B6) ?? [0-6] (30|32) ?? [0-6] 88 ?? [0-12] (81|83) (F8|F9|FA|FB|FE|FF) [1-4] (72|73|7C|7E) ?? (31|33|B8|B9|BA|BB|BE|BF)'
+      type: yara
+      source: |
+        import "pe"
+        rule x86_repeating_key_byte_xor_loop_boundary {
+          strings:
+            $tail = { (30|32) ?? [0-6] 88 ?? [0-12] (81|83) (F8|F9|FA|FB|FE|FF) [1-4] (72|73|7C|7E) ?? (31|33|B8|B9|BA|BB|BE|BF) }
+          condition:
+            for any i in (1..#tail) : (
+              pe.section_index(@tail[i]) == pe.section_index(".text") and
+              @tail[i]>=12 and
+              for any m in (@tail[i]-7..@tail[i]-1) : (
+                (uint8(m-1) == 0x8A or uint16(m-2) == 0xB60F) and
+                for any b in (uint8(m) & 7) : (
+                  for any mode in (uint8(m) & 0xC0) : (
+                    (mode == 0xC0 and @tail[i]-m <= 7) or
+                    for any sib in (0..1) : (
+                      ((b == 4 and sib == 1) or (b != 4 and sib == 0)) and
+                      (
+                        (mode == 0x40 and @tail[i]-m == 2+sib) or
+                        (mode == 0x80 and @tail[i]-m == 5+sib) or
+                        (mode == 0 and (
+                          (b == 5 or (sib == 1 and (uint8(m+1)&7) == 5)) and @tail[i]-m == 5+sib or
+                          (b != 5 and (sib == 0 or (uint8(m+1)&7) != 5)) and @tail[i]-m == 1+sib
+                        ))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+        }
 
   - id: x64-repeating-key-byte-xor-loop
     desc: x64 repeating-key byte XOR loop
     arch: [x86-64]
     if:
-      type: hex
-      section: .text
-      pattern: '(8A|0F B6|41 0F B6|44 0F B6) ?? [0-6] (30|32|40 30|40 32|44 30|44 32) ?? [0-6] (88|40 88|41 88) ?? [0-12] (81|83|48 81|48 83) (F8|F9|FA|FB|FE|FF) [1-4] (72|73|7C|7E)'
+      type: yara
+      source: |
+        import "pe"
+        rule x64_repeating_key_byte_xor_loop_boundary {
+          strings:
+            $tail = { (30|32|40 30|40 32|44 30|44 32) ?? [0-6] (88|40 88|41 88) ?? [0-12] (81|83|48 81|48 83) (F8|F9|FA|FB|FE|FF) [1-4] (72|73|7C|7E) }
+          condition:
+            for any i in (1..#tail) : (
+              pe.section_index(@tail[i]) == pe.section_index(".text") and
+              @tail[i]>=12 and
+              for any m in (@tail[i]-7..@tail[i]-1) : (
+                (uint8(m-1) == 0x8A or uint16(m-2) == 0xB60F) and
+                for any b in (uint8(m) & 7) : (
+                  for any mode in (uint8(m) & 0xC0) : (
+                    (mode == 0xC0 and @tail[i]-m <= 7) or
+                    for any sib in (0..1) : (
+                      ((b == 4 and sib == 1) or (b != 4 and sib == 0)) and
+                      (
+                        (mode == 0x40 and @tail[i]-m == 2+sib) or
+                        (mode == 0x80 and @tail[i]-m == 5+sib) or
+                        (mode == 0 and (
+                          (b == 5 or (sib == 1 and (uint8(m+1)&7) == 5)) and @tail[i]-m == 5+sib or
+                          (b != 5 and (sib == 0 or (uint8(m+1)&7) != 5)) and @tail[i]-m == 1+sib
+                        ))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+        }

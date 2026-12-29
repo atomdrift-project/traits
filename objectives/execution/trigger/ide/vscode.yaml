@@ -19,7 +19,9 @@ traits:
     if:
       type: value
       path: tasks[*].command
-      regex: '(?i)\b(npx\s+(-y|--yes)\s+|bunx\s+|uvx\s+)[@\w/-]+'
+      regex: '(?i)\b(npx\s+(-y|--yes)\s+|bunx\s+|uvx\s+)[@\w/-]+[^\n]{0,60}'
+      not:
+        - regex: '(==[0-9]|@v?[0-9])'
 
   - id: vscode-settings-terminal-env-key
     desc: VS Code settings define terminal env block
@@ -35,7 +37,15 @@ traits:
     conf: 0.95
     if:
       type: text
-      regex: '"(NODE_OPTIONS|BASH_ENV|PYTHONSTARTUP|LD_PRELOAD)"\s*:\s*"[^"\n]{1,120}'
+      regex: '"(BASH_ENV|PYTHONSTARTUP|LD_PRELOAD)"\s*:\s*"[^"\n]{1,120}'
+
+  - id: vscode-settings-node-preload-entry
+    desc: VS Code settings preload Node module
+    crit: component
+    conf: 0.95
+    if:
+      type: text
+      regex: '"NODE_OPTIONS"\s*:\s*"\s*([^"\n]{1,80}\s)?(--require|--import|-r)(=|\s)'
 
   - id: vscode-settings-tool-path-key
     desc: VS Code settings override tool path
@@ -45,13 +55,16 @@ traits:
       type: text
       regex: '"(git\.path|eslint\.nodePath|typescript\.tsdk|python\.defaultInterpreterPath)"\s*:'
 
+  # .vscode/ is the settings file's own directory, so a self-reference such as
+  # a workspace-local toolchain (.vscode/mise-tools) is ordinary configuration.
+  # Payloads placed there are covered by the shim and task traits.
   - id: vscode-settings-hidden-dir-value
     desc: VS Code setting points to hidden dir
     crit: component
     conf: 0.95
     if:
       type: text
-      regex: ':\s*"(\./|\$\{workspaceFolder\}[\\/])?\.(git(hub)?|vscode|claude|cursor)[\\/]'
+      regex: ':\s*"(\./|\$\{workspaceFolder\}[\\/])?\.(git(hub)?|claude|cursor)[\\/]'
 composite_rules:
   # The automatic trigger and hidden, nonstandard Node entry are one task.
   # Named capability atoms bind both fields within each parsed task object;
@@ -67,6 +80,20 @@ composite_rules:
     any:
       - id: micro-behaviors/process/argument/file::node-task-folder-open-hidden-atypical-command-first
       - id: micro-behaviors/process/argument/file::node-task-folder-open-hidden-atypical-trigger-first
+  # The folder-open trigger and the hidden Node entry need not share a task:
+  # a folderOpen task can dependsOn a plain task that runs `node .vscode/<name>`
+  # with no extension. The concealment declarations join the two halves.
+  - id: vscode-folder-open-dependson-extensionless-node
+    desc: Folder-open task chains to hidden extensionless .vscode Node entry
+    # Concealed bootstraps can be legitimate; payload evidence establishes intent.
+    crit: suspicious
+    conf: 0.96
+    attack: "T1204.002,T1036.008,T1059.007,T1564.003"
+    all:
+      - id: metadata/permission/activation::vscode-task-folder-open-activation
+      - id: metadata/package/config/tooling::tasks-depends-on
+      - id: micro-behaviors/process/argument/file::node-task-split-extensionless-editor-entry
+      - id: objectives/evasion/process/hidden/window::vscode-folder-open-concealment-declarations
   - id: vscode-task-generic-remote-shell
     desc: VS Code autorun fetches and pipes a remote shell
     # Folder-open bootstrap tasks are risky but can be deliberate project
@@ -79,6 +106,9 @@ composite_rules:
       - id: metadata/package/config/tooling::vscode-task-shell-command
       - id: micro-behaviors/communications/http/download/cli/multi-tool::vscode-task-fetches-url-any-os
       - id: micro-behaviors/process/deploy/interpreter-stdin/input::vscode-task-pipes-shell-any-os
+    unless:
+      - id: well-known/tool/detection/crumble::crumble-reserved-host-fixture
+      - id: metadata/package/testing/harness/fixture/declaration::declared-synthetic-fixture-context
   # Process-style tasks may keep the interpreter and its inline program in
   # separate JSON fields (`command: node`, `args: [-e, ...]`). A remote body
   # fed to eval on folder open is executable content delivery, not an ordinary
@@ -177,7 +207,7 @@ composite_rules:
     if:
       id: micro-behaviors/process/argument/file::node-runs-vscode-extensionless-file
     any:
-      - id: micro-behaviors/fs/search/content::posix-interpreter-lookup
+      - id: micro-behaviors/fs/search/command::posix-interpreter-lookup
       - id: micro-behaviors/fs/search/content::windows-interpreter-lookup
 
   # The concealed form of the shim: the probe discards all of its output,
@@ -193,7 +223,7 @@ composite_rules:
     if:
       id: vscode-hidden-shim-runs-extensionless-node
     any:
-      - id: micro-behaviors/fs/write/file/redirect::shell-file-output-and-stderr-merge
+      - id: micro-behaviors/process/fd/stdio::embedded-shell-null-output-and-stderr-merge
       - id: micro-behaviors/os/console/io::batch-command-stdout-nul
 
   # Probe-free form: the task or shim launches the extensionless payload
@@ -262,7 +292,9 @@ composite_rules:
     all:
       - id: micro-behaviors/fs/path/config/app::vscode-settings-json-path
       - id: vscode-settings-terminal-env-key
+    any:
       - id: vscode-settings-env-preload-entry
+      - id: vscode-settings-node-preload-entry
     unless:
       - id: metadata/path/dir/name::test-or-simulate-directory-component
       - id: well-known/tool/detection/threat-intel/
@@ -297,3 +329,21 @@ composite_rules:
     - id: micro-behaviors/fs/path/cache::library-cache-path-reference
     - id: micro-behaviors/data/control-flow/return::missing-file-early-return
     - id: micro-behaviors/process/create/shell/pipeline::execfile-curl-shell-pipeline
+
+  # Join the malicious loader with the concealed workspace trigger. The
+  # task may use dependsOn, and a BOM may hide its parsed JSON fields.
+  # This is a package-level conjunction, not a claim of JSON data flow.
+  - id: vscode-concealed-permuted-loader-autorun
+    desc: Concealed folder-open Node task accompanies obfuscated code execution
+    crit: hostile
+    conf: 0.99
+    attack: T1204.002,T1059.007,T1564.003
+    for: [tar, zip, json, javascript, shell, batch]
+    scope: archive
+    all:
+      - id: objectives/evasion/process/hidden/window::vscode-folder-open-concealment-declarations
+      - id: objectives/execution/script-eval/constructed::permutation-decoded-execution
+    any:
+      - id: micro-behaviors/process/argument/file::node-task-split-extensionless-editor-entry
+      - id: micro-behaviors/process/argument/file::node-task-split-vscode-script-entry
+      - id: micro-behaviors/process/argument/file::node-runs-vscode-extensionless-file

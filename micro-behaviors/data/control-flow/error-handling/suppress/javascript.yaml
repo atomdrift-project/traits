@@ -12,10 +12,24 @@ traits:
   if:
     type: tree-sitter
     language: javascript
+    # A catch body holding only comments swallows the error like `{}` does.
     query: |
       (catch_clause
         body: (statement_block) @body
-        (#eq? @body "{}"))
+        (#match? @body "^\\{(\\s|//[^\\n]*|/\\*[\\s\\S]*?\\*/)*\\}$"))
+# A catch whose only statement writes to the console resumes the caller just
+# like an empty block, so the failure never reaches the code that asked.
+- id: console-only-catch-block
+  desc: JavaScript catch logs the error and continues
+  crit: component
+  conf: 0.88
+  if:
+    type: tree-sitter
+    language: javascript
+    query: |
+      (catch_clause
+        body: (statement_block) @body
+        (#match? @body "^\\{\\s*console\\.(error|warn|log)\\([^;{}]{0,200}\\)\\s*;?\\s*\\}$"))
 # These text observations are deliberately components: parsers exclude
 # comments only for AST-backed facts, while regexes can also see examples in
 # documentation. Intent-bearing composites must pair them with executable
@@ -109,6 +123,22 @@ traits:
   if:
     type: text
     substr: .then(e => e).catch(e => { })
+- id: from-str-arrow-empty-catch
+  desc: Empty arrow catch follows from_str call
+  crit: notable
+  conf: 0.97
+  size_max: 65536
+  if:
+    type: text
+    regex: 'from_str[\s\S]{0,240}\.catch\s*\([^)]{0,40}=>\s*\{\s*\}'
+  unless:
+    - type: text
+      substr: instantiateWasm
+  downgrade:
+    any:
+      - type: basename
+        regex: '(?i)\.(spec|test)\.[jt]s$'
+      - id: metadata/path/dir/name::test-directory-component
 - id: from-str-empty-catch
   desc: Empty catch follows from_str call
   crit: notable
@@ -134,3 +164,27 @@ traits:
   if:
     type: text
     regex: 'function\s+\w+\(\)\s*\{\s*return true;\s*\}\s*window\.onerror\s*=\s*\w+'
+
+composite_rules:
+# Every way of writing "and if it fails, say nothing": the block, the promise
+# handler and the emitter listener.
+- id: js-error-discarded
+  desc: JavaScript discards an error without reporting it
+  crit: notable
+  conf: 0.88
+  any:
+  - id: empty-catch-block
+  - id: empty-arrow-catch-handler
+  - id: fetch-empty-catch-handler
+  - id: fetch-function-empty-catch-handler
+  - id: silent-error-handler
+# The block forms that let execution continue unannounced: an empty body or a
+# body that only logs. Callers that need silence rather than any handler use
+# this composite.
+- id: js-error-swallowed-or-logged
+  desc: JavaScript catch swallows or only logs the error
+  crit: component
+  conf: 0.88
+  any:
+  - id: empty-catch-block
+  - id: console-only-catch-block

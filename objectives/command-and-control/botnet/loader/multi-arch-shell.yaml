@@ -19,6 +19,15 @@ traits:
   if:
     type: text
     regex: '(?m)(^|[;&|{])[ \t]*[A-Z_]{3,30}=selfrep\b[ \t]+\.?/[^\s;&|]{1,80}'
+# The selfrep tag is set in the script, or exported by a C2 alias, before the
+# loader runs. Family marker, not an exec leg: a benign tag is one word.
+- id: selfrep-tag-variable
+  desc: Shell sets a selfrep tag variable
+  crit: notable
+  conf: 0.9
+  if:
+    type: text
+    regex: '(?m)^[ \t]*(export[ \t]+)?SELFREP_[A-Z_]{0,20}='
 - id: bot-start-command-argument
   desc: Local payload run with bot start command
   crit: suspicious
@@ -47,6 +56,21 @@ traits:
   if:
     type: text
     regex: STAGE_(OK|FAIL)
+- id: embedded-selfrep-env-launch
+  desc: Embedded shell launches selfrep payload
+  crit: notable
+  conf: 0.95
+  for: [python, javascript, typescript, php, ruby, perl, go]
+  if:
+    type: text
+    regex: '(?m)(^|[;&|{])[ \t]*[A-Z_]{3,30}=selfrep\b[ \t]+\.?/[^\s;&|]{1,80}'
+- id: http-access-log-lines
+  desc: Contains HTTP server access log entries
+  crit: notable
+  count_min: 3
+  if:
+    type: text
+    regex: '(?m)^\d{1,3}(\.\d{1,3}){3} - - \[\d{2}/[A-Za-z]{3}/\d{4}:'
 composite_rules:
 - id: repeated-ftp-selfrep-loader
   desc: Repeated FTP payload launches with selfrep argument
@@ -58,11 +82,23 @@ composite_rules:
   - id: micro-behaviors/fs/chmod/executable/mode::chmod-exec-literal-target
   - id: micro-behaviors/process/create/path-execution::execute-dot-slash-literal
   - id: selfrep-launch-argument
+# The transfer client does not matter once the fetched file runs in selfrep mode.
+- id: public-ip-selfrep-loader
+  desc: Fetches a file from a public IP and launches it in selfrep mode
+  crit: hostile
+  conf: 0.97
+  attack: T1105,T1059.004
+  near_lines: 4
+  all:
+  - id: selfrep-launch-argument
+  - id: objectives/execution/staging/transfer/cli-fetch::public-ip-fetch-chmod-local-launch
 - id: repeated-http-selfrep-loader
   desc: Repeated HTTP payload launches with selfrep argument
   crit: hostile
   conf: 0.98
   attack: T1105,T1059.004
+  unless:
+  - id: http-access-log-lines
   all:
   - id: micro-behaviors/communications/http/download/shell::wget-http-literal-download-cluster
   - id: micro-behaviors/fs/chmod/executable/mode::chmod-exec-literal-target
@@ -120,6 +156,21 @@ composite_rules:
   - id: micro-behaviors/fs/chmod/executable/mode::chmod-exec-var-target
   - id: micro-behaviors/communications/ip/literal::http-ip-url
   - id: micro-behaviors/process/daemonize/detach/command-line::detached-background-command
+# The address sits in a variable and the URL is built from it. The stage must be
+# run as a command: a script that only echoes its launch line does not match.
+- id: variable-host-multi-arch-stager
+  desc: Architecture-detecting raw-IP stager arms and backgrounds its payload
+  crit: hostile
+  conf: 0.97
+  attack: T1105,T1059.004,T1082
+  mbc: B0030
+  all:
+  - id: micro-behaviors/os/sysinfo/platform/arch::uname-arch-case-normalization
+  - id: micro-behaviors/os/sysinfo/platform/arch::multiple-architecture-references
+  - id: micro-behaviors/communications/transfer::multiple-download-clients
+  - id: objectives/execution/file-exec/command/hidden-file::shell-variable-host-external-ip-url
+  - id: micro-behaviors/process/deploy/file-exec/command/chmod-run::chmod-exec-quoted-var-local
+  - id: micro-behaviors/process/daemonize/detach/command-line::silent-background-launch
 - id: raw-ip-bot-payload-loader
   desc: Architecture sweep passes platform arguments
   crit: hostile
@@ -142,6 +193,23 @@ composite_rules:
   - id: micro-behaviors/os/sysinfo/platform/arch::multiple-architecture-references
   - id: micro-behaviors/communications/http/download/cli/curl-wget::download-to-hidden-temp-dotfile
   - id: micro-behaviors/process/create/path-execution::hidden-temp-dotfile-execution
+# The server may be a hostname, so no address is required. Router and embedded
+# CPU targets, two interchangeable downloaders, and a hidden temp file that is
+# armed and run on the spot are the loader's own shape. Installers for the same
+# CPUs write a visible path.
+- id: embedded-arch-hidden-fallback-loader
+  desc: Embedded-CPU loader fetches, arms, and runs hidden payload
+  crit: hostile
+  conf: 0.93
+  attack: T1105,T1059.004,T1082,T1564.001
+  all:
+  - id: micro-behaviors/fs/chmod/executable/hidden::hidden-download-executable-chmod
+  - id: micro-behaviors/process/create/path-execution::hidden-temp-dotfile-execution
+  - id: micro-behaviors/communications/transfer::multiple-download-clients
+  - id: micro-behaviors/os/sysinfo/platform/arch::multiple-architecture-references
+  any:
+  - id: micro-behaviors/os/sysinfo/platform/string::shell-mips-architecture-reference
+  - id: micro-behaviors/os/sysinfo/platform/string::shell-powerpc-architecture-reference
 - id: selfrep-env-hidden-dev-loader
   desc: Selfrep mode launches a downloaded hidden /dev payload
   crit: hostile
@@ -151,3 +219,35 @@ composite_rules:
   - id: micro-behaviors/fs/chmod/executable/hidden::chmod-hidden-dev-executable
   - id: micro-behaviors/communications/http/download/cli/curl-wget::download-to-hidden-temp-dotfile
   - id: selfrep-env-launch-argument
+- id: embedded-selfrep-env-hidden-dev-loader
+  desc: Encoded shell selfrep launches downloaded hidden /dev payload
+  crit: hostile
+  conf: 0.97
+  attack: T1105,T1059.004,T1564.001
+  for: [python, javascript, typescript, php, ruby, perl, go]
+  all:
+  - id: embedded-selfrep-env-launch
+  - id: objectives/evasion/file-hiding/staging::decoded-hidden-dev-executable-stage
+# The same loader as a plain command string: no encoded layer, so the source
+# file itself carries the fetch, the chmod and the launch.
+- id: source-selfrep-env-raw-ip-loader
+  desc: Source embeds hidden raw-IP selfrep loader beside process launch
+  crit: hostile
+  conf: 0.96
+  attack: T1105,T1059.004,T1564.001
+  for: [python, javascript, typescript, php, ruby, perl, go]
+  near_bytes: 2048
+  all:
+  - id: embedded-selfrep-env-launch
+  - id: micro-behaviors/communications/ip/literal::external-ipv4-http-url
+  - id: micro-behaviors/communications/http/download/cli/curl-wget::short-flag-hidden-temp-dotfile
+  - id: micro-behaviors/fs/chmod/executable/mode::chmod-exec-absolute-path
+  any:
+  - id: micro-behaviors/process/create/exec::child-process-execution
+  - id: micro-behaviors/process/create/subprocess/launch::python-exec-capability
+  - id: micro-behaviors/process/create/subprocess/launch::go-command-launch
+  - id: micro-behaviors/os/module/require::child-process-require
+  unless:
+  # The encoded form is reported by the decoded-stage rules.
+  - id: micro-behaviors/fs/chmod/executable/hidden::decoded-chmod-hidden-dev
+  - id: metadata/package/testing/security-tests/scanner/quoted-source::quoted-shell-in-test-source

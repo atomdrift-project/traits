@@ -7,6 +7,74 @@ defaults:
   attack: T1218.007
 
 traits:
+  - id: msi-ca-command-spelled-from-properties
+    desc: MSI command spelled from many properties
+    crit: hostile
+    conf: 0.94
+    attack: T1027,T1218.007
+    if:
+      type: value
+      path: msi.custom_actions[*].target
+      regex: '^(\[[A-Z][A-Z0-9_]{1,12}\]){16}'
+
+  - id: msi-installs-autohotkey-script
+    desc: MSI installs an AutoHotkey script
+    crit: notable
+    conf: 0.95
+    attack: T1059,T1218.007
+    if:
+      type: value
+      path: msi.files[*].name
+      regex: '(?i)\.ahk$'
+
+  - id: msi-ca-uninstalls-itself
+    desc: MSI action silently uninstalls itself
+    crit: suspicious
+    conf: 0.95
+    attack: T1070,T1218.007
+    if:
+      type: value
+      path: msi.custom_actions[*].target
+      regex: '(?i)msiexec(\.exe)?"?\s+/x\s*"?\[ProductCode\]"?\s+/q'
+
+  - id: msi-ca-exe-runs-installed-file
+    desc: MSI action passes installed file to EXE
+    crit: notable
+    conf: 0.9
+    if:
+      type: value
+      path: msi.custom_actions[*].target
+      regex: '(?i)\.exe"?\s+"\[#[A-Za-z0-9_.]{1,40}\]"'
+
+  - id: msi-ca-vbscript-from-binary-table
+    desc: MSI action runs an embedded VBScript
+    crit: notable
+    conf: 0.95
+    attack: T1059.005,T1218.007
+    if:
+      type: value
+      path: msi.custom_actions[*].kind
+      exact: vbscript-binary
+
+  - id: msi-embedded-char-arithmetic-decoder
+    desc: Installer script decodes text by arithmetic
+    crit: suspicious
+    conf: 0.93
+    attack: T1027,T1140
+    if:
+      type: text
+      regex: '(?i)\bchr\(\(\(\(asc\(_?'
+
+  - id: msi-ca-regsvr32-disguised-dll
+    desc: MSI registers DLL disguised by its extension
+    crit: hostile
+    conf: 0.95
+    attack: T1218.010,T1036.008
+    if:
+      type: value
+      path: msi.custom_actions[*].target
+      regex: '(?i)regsvr32(\.exe)?"?\s/s\s"?\[\w{0,16}Folder\][^"]{0,40}\.(sys|dat|log|png)\b'
+
   - id: msi-ca-hidden-ps-bypass-file
     desc: MSI action runs hidden bypass PowerShell script
     crit: suspicious
@@ -48,6 +116,18 @@ traits:
       path: msi.custom_actions[*].target
       regex: '(?i)\.exe"?\s+"?\[INSTALLFOLDER\][A-Za-z0-9_.-]{1,40}\.log'
 
+  # The File-table form of the same launch: the row names the installed EXE as
+  # its source, and its whole command line is one .log file beside it.
+  - id: msi-ca-installed-exe-log-only-arg
+    desc: MSI action feeds installed EXE a .log
+    crit: suspicious
+    conf: 0.94
+    attack: T1036.008,T1218.007
+    if:
+      type: value
+      path: msi.custom_actions[*]
+      regex: '"exe-installed-file".{0,200}"target":"\\"\[[A-Z]{1,30}\][\w.-]{1,40}\.log\\""'
+
   - id: msi-registry-run-log-arg
     desc: MSI Run key persists executable with .log
     crit: suspicious
@@ -58,7 +138,74 @@ traits:
       path: msi.registry[*].value
       regex: '(?i)\.exe"\s+"\[INSTALLFOLDER\][A-Za-z0-9_.-]{1,40}\.log"'
 
+  - id: msi-single-installed-file-table
+    desc: MSI File table installs one file
+    crit: component
+    attack: none
+    if:
+      type: value
+      path: msi.files
+      length_min: 1
+      length_max: 1
+
+  - id: msi-ca-runs-installed-exe-ignore-exit
+    desc: MSI action runs installed EXE ignoring exit
+    crit: notable
+    conf: 0.92
+    if:
+      type: value
+      path: msi.custom_actions[*]
+      regex: '"kind":"exe-installed-file","flags":\[[^\]]{0,60}"ignore_exit_code"'
+
+  - id: msi-ca-conhost-headless-script
+    desc: MSI action runs conhost headless script
+    crit: suspicious
+    conf: 0.96
+    attack: T1564.003,T1218.007
+    if:
+      type: value
+      path: msi.custom_actions[*].target
+      regex: '(?i)\bconhost(\.exe)?\s+--headless\s+(powershell|pwsh|cmd|[wc]script)'
+
+  - id: msi-ca-deferred-async-script
+    desc: MSI deferred async action runs script
+    crit: notable
+    conf: 0.92
+    attack: T1059,T1218.007
+    if:
+      type: value
+      path: msi.custom_actions[*]
+      regex: '(?i)"flags":\["deferred".{0,40}"async".{0,160}\.(ps1|cmd|bat|vbs)'
+
+  # OriginalDatabase is the path of the MSI being installed. Passing it to
+  # --unblock is MOTW removal of the downloaded installer, not a product repair.
+  - id: msi-ca-unblock-original-database
+    desc: MSI action unblocks original installer database
+    crit: suspicious
+    conf: 0.95
+    attack: T1553.005,T1218.007
+    if:
+      type: value
+      path: msi.custom_actions[*].target
+      regex: '(?i)--unblock\s+"?\[OriginalDatabase\]"?'
+
 composite_rules:
+  - id: msi-run-script-host-then-self-uninstall
+    desc: MSI runs EXE on a bundled file, then uninstalls itself
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: msi-ca-uninstalls-itself
+      - id: msi-ca-exe-runs-installed-file
+
+  - id: msi-obfuscated-vbscript-action
+    desc: MSI custom action runs a self-decoding VBScript
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: msi-ca-vbscript-from-binary-table
+      - id: msi-embedded-char-arithmetic-decoder
+
   - id: msi-hidden-ps-bypass-keyed-script
     desc: MSI action launches hidden bypass PowerShell with Base64 keys
     crit: hostile
@@ -87,6 +234,17 @@ composite_rules:
       - id: msi-ca-exe-runs-log-arg
       - id: msi-registry-run-log-arg
       - id: micro-behaviors/process/config/installer::msi-ca-inline-script
+
+  # A program that reads its instructions from the same .log at install time
+  # and again at every logon is a script host running a disguised script.
+  - id: msi-installed-exe-log-script-persist
+    desc: MSI runs an EXE on a .log script at install and at every logon
+    crit: hostile
+    conf: 0.96
+    attack: T1547.001,T1036.008
+    all:
+      - id: msi-ca-installed-exe-log-only-arg
+      - id: msi-registry-run-log-arg
 
   - id: msi-binary-only-system-exe
     desc: MSI only runs embedded EXE as SYSTEM
@@ -169,3 +327,51 @@ composite_rules:
       - id: micro-behaviors/process/config/installer::msi-installs-bundled-script-runtime
       - id: micro-behaviors/process/config/installer::msi-ca-runtime-script-target
       - id: micro-behaviors/process/config/installer::msi-ca-deferred-runtime-row
+
+  # Single-binary MSI wrapper that installs one unsigned PE and invokes it via
+  # an ignore-exit custom action, where that PE fetches an archive stage.
+  - id: msi-single-exe-archive-stager-wrapper
+    desc: MSI installs and runs a single unsigned archive-staging loader EXE
+    crit: hostile
+    conf: 0.97
+    for: [msi, oledoc, cab, pe]
+    scope: outer
+    attack: T1218.007,T1105
+    all:
+      - id: msi-single-installed-file-table
+      - id: msi-ca-runs-installed-exe-ignore-exit
+      - id: objectives/execution/file-exec/native::unsigned-winhttp-xor-archive-hidden-loader
+
+  # Same wrapper shape as the archive stager, but the payload URL is fetched
+  # from an ntfy pointer rather than embedded in the PE.
+  - id: msi-single-exe-ntfy-pointer-stager-wrapper
+    desc: MSI installs and runs a single ntfy pointer-staging loader EXE
+    crit: hostile
+    conf: 0.97
+    for: [msi, oledoc, cab, pe]
+    scope: outer
+    attack: T1218.007,T1102.001,T1105
+    all:
+      - id: msi-single-installed-file-table
+      - id: msi-ca-runs-installed-exe-ignore-exit
+      - id: objectives/execution/file-exec/native::unsigned-winhttp-ntfy-pointer-hidden-stager
+
+  - id: msi-unblock-original-database-run-loader
+    desc: MSI unblocks its database then runs the installed EXE
+    crit: hostile
+    conf: 0.96
+    attack: T1553.005,T1218.007
+    all:
+      - id: msi-ca-unblock-original-database
+      - id: msi-ca-runs-installed-exe-ignore-exit
+
+  - id: msi-headless-script-localappdata-stage
+    desc: MSI runs headless deferred script staging nonstandard files in LocalAppData
+    crit: hostile
+    conf: 0.97
+    attack: T1564.003,T1059.001,T1218.007
+    all:
+      - id: msi-ca-conhost-headless-script
+      - id: msi-ca-deferred-async-script
+      - id: micro-behaviors/fs/path/app-data/platform::msi-localappdata-install-root
+      - id: objectives/anti-static/obfuscation/payload/msi::msi-files-nonstandard-script-extension

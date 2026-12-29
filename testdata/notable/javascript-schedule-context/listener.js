@@ -1,0 +1,1 @@
+browser.alarms.onAlarm.addListener(() => {});

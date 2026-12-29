@@ -11,11 +11,15 @@ traits:
     for: [shell, macho, go, c, cpp, python, javascript, swift]
     if:
       type: text
-      regex: '(?m)(^|[;&|]\s*)history\s+-d\b'
+      regex: '(?m)(^|[;&|()]\s*)history\s+-d\b'
     unless:
       - id: metadata/package/testing/harness/unit::node-test-runner-import
-      - id: micro-behaviors/process/tty/pty::shell-prompt-history-entry-cleanup
       - id: metadata/path/dir/name::test-directory-component
+    # A tagged latest-entry guard is consistent with terminal integration.
+    # Retain deletion as notable; do not hide it or relax stronger composites.
+    downgrade:
+      any:
+        - id: micro-behaviors/process/tty/pty::shell-prompt-history-entry-cleanup
   - id: fc-null-history
     desc: fc -p redirects Bash history to /dev/null
     crit: suspicious
@@ -26,6 +30,21 @@ traits:
     if:
       type: text
       regex: '(?m)(^|[;&|]\s*)fc\s+-p\s+/dev/null\b'
+  # A history file replaced by a symlink to /dev/null records nothing from
+  # then on. The HISTFILE variable form is covered by histfile-devnull.
+  - id: history-file-devnull-symlink
+    desc: Symlinks a shell history file to /dev/null
+    crit: suspicious
+    conf: 0.93
+    mbc: F0005
+    attack: T1070.003
+    for: [shell]
+    if:
+      type: text
+      regex: '(?m)(^|[;&|])\s*ln\s+(-\w+\s+){1,3}/dev/null\s+\S{0,100}history\b'
+    downgrade:
+      any:
+        - id: well-known/tool/detection/spoor::spoor-container-plant-fixture
   # The remote command line of an admin wrapper that pipes a sudo password to
   # `sudo -S` first stops bash recording it (`HISTFILE=/dev/null ;
   # HISTCONTROL=ignorespace ; echo '<password>' | sudo -S ...`). That keeps a
@@ -39,7 +58,7 @@ traits:
       type: text
       regex: '(?i)HISTFILE=/dev/null\s*;\s*HISTCONTROL=ignore\w+\s*;[^\n]{0,120}\|\s*sudo\s+-S'
   - id: histfile-devnull
-    desc: Disables history recording through HISTFILE
+    desc: HISTFILE points shell history to /dev/null
     crit: suspicious
     conf: 0.9
     mbc: F0005
@@ -50,18 +69,23 @@ traits:
       # its own client-history observation below.
       regex: '(?i)(^|[^a-z0-9_])HISTFILE=/dev/null'
     unless:
-      - id: metadata/format/security-corpus/detection-catalog::inline-detection-rule-corpus
-      - id: well-known/tool/detection/pattern-catalog/rule-table::rule-catalogue-module
-      - id: micro-behaviors/process/tty/terminal::framed-shell-history-isolation
-      - id: history-isolation-before-sudo-password
       - id: metadata/path/dir/name::test-directory-component
       - id: objectives/evasion/indicator-removal/history::history-isolation-benign-context
-      - id: metadata/catalog/pattern-rules/rule-format::cleave-trait-definition-file
-      - id: well-known/tool/detection/pattern-catalog/threat-signature::embedded-sigma-rule-catalog
+      # Recorded environment values and sudo password isolation explain
+      # this setting. Keep the neutral environment observation.
+      - id: histfile-value-benign-context
+      - id: metadata/package/testing/harness/runtime::benchmark-task-agent-transcript
+      - id: metadata/parent/manifests::json
+      - id: metadata/parent/scripts::python
     downgrade:
       scope: archive
       any:
       - id: well-known/tool/detection/ai-agent/opencode-v2-security::package-name
+      # Carved transcript leaves keep the agent path but lose the JSON stream.
+      - id: metadata/package/testing/harness/runtime::benchmark-agent-transcript-record
+      # Rule catalogs, evaluation corpora, and quoted commands in a document
+      # are not the parent shell; keep the finding visible at notable.
+      - id: histfile-document-or-corpus-context
   - id: go-compressed-bashrc-profile
     desc: Embeds a compressed Bash startup profile
     crit: suspicious
@@ -132,6 +156,24 @@ traits:
     - id: metadata/package/documentation/security-exercise::authorized-reference-exercise
     - id: metadata/package/documentation/security-exercise::technique-catalog-notes
 composite_rules:
+  # These contexts explain the HISTFILE value without excusing separate
+  # history-deletion behavior elsewhere in the same file.
+  - id: histfile-value-benign-context
+    desc: HISTFILE value recorded or isolated for a sudo password
+    crit: exception
+    conf: 0.95
+    any:
+      - id: history-isolation-before-sudo-password
+      - id: metadata/format/log::captured-bash-environment
+  - id: histfile-document-or-corpus-context
+    desc: Rule catalog, transcript, or command corpus context
+    crit: exception
+    conf: 0.95
+    any:
+      - id: metadata/format/security-corpus/detection-catalog::inline-detection-rule-corpus
+      - id: well-known/tool/detection/pattern-catalog/rule-table::rule-catalogue-module
+      - id: well-known/tool/detection/pattern-catalog/threat-signature::embedded-sigma-rule-catalog
+      - id: metadata/format/security-corpus/labeled::python-command-purpose-corpus
   - id: histfile-null
     desc: Redirects shell history to /dev/null
     crit: suspicious
@@ -148,6 +190,13 @@ composite_rules:
       - id: micro-behaviors/os/security/scan/signature::scanner-module-wording-context
       - id: micro-behaviors/process/tty/pty::terminal-runner-history-isolation
       - id: objectives/evasion/indicator-removal/history::history-isolation-benign-context
+    downgrade:
+      any:
+        - id: metadata/package/testing/harness/runtime::benchmark-agent-transcript-record
+        - id: metadata/package/testing/harness/runtime::benchmark-task-agent-transcript
+        # Detection builder fixtures and labelled command/purpose evaluation
+        # corpora quote HISTFILE=/dev/null as test data.
+        - id: histfile-document-or-corpus-context
   - id: mysql-histfile-null
     desc: Clears MySQL command history
     crit: suspicious
@@ -189,6 +238,11 @@ composite_rules:
     unless:
       - id: well-known/tool/sysadmin/unix-benign::emacs-tramp-native-eln
       - id: objectives/evasion/indicator-removal/history::history-isolation-benign-context
+    downgrade:
+      any:
+        - id: metadata/package/testing/harness/runtime::benchmark-agent-transcript-record
+        - id: metadata/package/testing/harness/runtime::benchmark-task-agent-transcript
+        - id: histfile-document-or-corpus-context
   - id: shell-history-entry-delete-and-null
     desc: Shell history entry deletion and redirection
     # History isolation can be legitimate in terminal runners; the combined

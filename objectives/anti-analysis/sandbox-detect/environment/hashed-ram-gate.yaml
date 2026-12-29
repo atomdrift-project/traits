@@ -1,0 +1,38 @@
+defaults:
+  platforms: [windows]
+  for: [pe]
+  arch: [x86-64]
+traits:
+  - id: x64-hashed-memory-status-2gb-gate
+    desc: Hash-resolved RAM gate below 2GiB
+    crit: suspicious
+    conf: 0.97
+    attack: T1497.001
+    if:
+      type: yara
+      # Verify the resolved GlobalMemoryStatusEx slot reaches the call, with
+      # dwLength=64 and ullTotalPhys at +8 in the same stack structure.
+      # Both code sites must share an executable section so RIP displacements
+      # can be compared in file coordinates. Section names are untrusted.
+      source: |
+        import "pe"
+        rule x64_hashed_memory_status_2gb_gate {
+          strings:
+            $resolve = { BA F0 11 B2 E4 48 0F 45 C8 48 89 0D ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C0 BA ?? ?? ?? ?? 48 0F 45 C8 48 89 0D ?? ?? ?? ?? }
+            $gate = { 48 8B 05 ?? ?? ?? ?? C7 44 24 30 40 00 00 00 48 85 C0 74 ?? 48 8D 4C 24 30 FF D0 85 C0 74 ?? B8 00 00 00 80 48 39 44 24 38 73 ?? 33 C9 FF 15 ?? ?? ?? ?? }
+          condition:
+            for any s in pe.sections : (
+              s.characteristics & pe.SECTION_MEM_EXECUTE != 0 and
+              for any r in (1..#resolve) : (
+                @resolve[r] >= s.raw_data_offset and
+                @resolve[r] + !resolve[r] <= s.raw_data_offset + s.raw_data_size and
+                for any g in (1..#gate) : (
+                  @gate[g] >= s.raw_data_offset and
+                  @gate[g] + !gate[g] <= s.raw_data_offset + s.raw_data_size and
+                  @resolve[r] + 50 + int32(@resolve[r]+46) ==
+                    @gate[g] + 7 + int32(@gate[g]+3) and
+                  uint8(@gate[g]+42) == 8
+                )
+              )
+            )
+        }

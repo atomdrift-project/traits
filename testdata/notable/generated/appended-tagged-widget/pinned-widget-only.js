@@ -1,0 +1,1 @@
+!function(){function t(t,e){var n=document.body||document.head,i=document.createElement("script");i.src=t,i.async=!0,e&&(i.crossOrigin="anonymous",i.integrity=e),n.appendChild(i)}var a="https://cdn.widget.example/app/",r=a+"base.js";t(r,"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")}();

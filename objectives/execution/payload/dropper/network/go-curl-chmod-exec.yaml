@@ -5,12 +5,13 @@ defaults:
   attack: T1105
 
 traits:
-  - id: go-curl-download-template
-    desc: Go curl download template
+  - id: go-cli-http-download-template
+    desc: Go curl or wget download template
     conf: 0.9
     if:
       type: text
-      regex: 'curl(-kso| -so| -kso) [^"]{0,50}http'
+      regex: '(curl -k?so|wget( --no-check-certificate)? -O) [^"\r\n]{0,50}https?://'
+      exclude_comments: true
 
   - id: go-curl-exe-download-template
     desc: Go curl exe download template
@@ -25,6 +26,7 @@ traits:
     if:
       type: text
       substr: 'chmod +x %s && %s & rm -f'
+      exclude_comments: true
 
   - id: go-del-exec-template
     desc: Go delete after execute template
@@ -117,6 +119,18 @@ traits:
       regex: '-OutFile[^\r\n]{0,120};[^\r\n]{0,120}Remove-Item'
       exclude_comments: true
 
+  # The download must also be run: a call operator on a variable path or
+  # Start-Process of the saved file. Without it, a download-and-delete alone
+  # (for example a generated installer command) is not an execution chain.
+  - id: go-powershell-run-saved-file-template
+    desc: Go PowerShell runs the saved file
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)&\s{0,4}\$\w{1,30}\b|\bStart-Process\b[^\r\n]{0,80}\$\w'
+      exclude_comments: true
+
 composite_rules:
   - id: go-tftp-chmod-exec-dropper
     desc: Go tftp download chmod execute dropper
@@ -127,27 +141,16 @@ composite_rules:
       - id: go-tftp-download-template
       - id: go-tftp-exec-cleanup-template
 
-  - id: go-curl-chmod-exec-dropper
-    desc: Go curl download chmod execute dropper
-    crit: hostile
-    conf: 0.97
-    near_lines: 80
-    all:
-      - id: go-curl-download-template
-      - id: go-chmod-exec-template
-    any:
-      - id: go-del-exec-template
-      - id: go-wget-pipe-shell-template
-
+  # Download, execution, and cleanup suffice without an unrelated Windows
+  # deletion command or a second download piped into a shell.
   - id: go-download-exec-dropper
-    desc: Go download and execute dropper template
+    desc: Go curl or wget download execute cleanup template
     crit: hostile
     conf: 0.96
-    near_lines: 80
+    near_lines: 3
     all:
-      - id: go-curl-download-template
+      - id: go-cli-http-download-template
       - id: go-chmod-exec-template
-      - id: go-wget-pipe-shell-template
 
   - id: go-windows-download-exec-dropper
     desc: Go Windows download execute delete dropper
@@ -198,11 +201,15 @@ composite_rules:
       - id: go-groovy-string-execute-template
       - id: go-groovy-file-delete-template
 
+  # Suspicious, not hostile: a Go service that renders a Windows install
+  # one-liner (download a checksum-verified agent script, run it, delete it)
+  # for an operator to paste has this shape without being a dropper itself.
   - id: go-powershell-download-exec-cleanup-dropper
-    desc: Go PowerShell download execute cleanup dropper
-    crit: hostile
-    conf: 0.96
+    desc: Go PowerShell download run and delete one-liner
+    crit: suspicious
+    conf: 0.9
     near_lines: 40
     all:
       - id: micro-behaviors/communications/http/download/cli/web-cmdlet::go-powershell-web-download-to-file
       - id: go-powershell-remove-item-cleanup
+      - id: go-powershell-run-saved-file-template

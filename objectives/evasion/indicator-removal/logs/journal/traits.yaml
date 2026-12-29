@@ -18,6 +18,10 @@ traits:
       type: text
       exclude_comments: true
       word: journalctl
+    # Scanner executables embed command vocabulary as detection data. Gate
+    # that evidence here so every journal composite shares the same check.
+    unless:
+      - id: well-known/tool/detection/supply-chain/malcontent::malcontent-defensive-scanner-context
 
   - id: journalctl-vacuum-immediate-flag
     desc: Immediate journalctl vacuum time flag
@@ -42,7 +46,37 @@ traits:
       exclude_comments: true
       substr: '--rotate'
 
+  # Image sealing: an image builder resets the machine-id and removes the SSH
+  # host keys, so a copied image gets its own identity at first boot. Both
+  # markers together are that generalization step, whatever language carries
+  # it. Used as an unless for the suspicious log-wipe composites only.
+  - id: image-seal-machine-id-reset
+    desc: Image seal resets the machine-id file
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      substr: etc/machine-id
+      exclude_comments: true
+
+  - id: image-seal-ssh-host-key-removal
+    desc: Image seal removes SSH host keys
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      regex: 'ssh_host_[\w.*?]{1,20}'
+      exclude_comments: true
+
 composite_rules:
+  - id: image-sealing-identity-reset
+    desc: Image sealing resets machine identity and host keys
+    crit: component
+    scope: file
+    all:
+      - id: image-seal-machine-id-reset
+      - id: image-seal-ssh-host-key-removal
+
   - id: journalctl-rotate-and-vacuum
     desc: Rotates and immediately vacuums systemd journal logs
     crit: suspicious
@@ -52,13 +86,30 @@ composite_rules:
       - id: journalctl-vacuum-immediate-flag
       - id: journalctl-rotate-flag
     unless:
-      - id: well-known/tool/detection/supply-chain/malcontent::malcontent-defensive-scanner-context
       - id: metadata/catalog/threat-pattern::scan-report-quoted-code
+      # A Go test that cannot start a process holds journal commands as data.
+      - id: metadata/package/testing/harness/unit::go-test-without-process-launch
       # A guardrail's embedded policy corpus quotes journal commands as rules.
       - id: well-known/tool/detection/ai-agent/ai-guardrail::command-rule-corpus
       # Image sealing: a packer or cloud-image cleanup vacuums the journal
       # next to machine-id and host-key resets. Those are not evasion.
       - id: metadata/build/package/maintainer-scripts::cloud-image-cleanup-context
+      # The same sealing in a JavaScript or other source image builder.
+      - id: image-sealing-identity-reset
+      # The actions/runner-images cleanup step vacuums the journal as the
+      # last image-build action. Its header names that step.
+      - id: metadata/build/ci/agent::runner-image-cleanup-banner
+      # AiSOC keeps journal-vacuum incident narratives and rule specs as text.
+      - id: well-known/tool/detection/aisoc::aisoc-detection-content
+      # The driver checks systemd inside its own disposable container.
+      # File-local: a test elsewhere in the archive cannot excuse a wiper.
+      - id: metadata/package/testing/harness/integration::docker-systemd-inside-test-driver
+    # The post-generation variant of that cleanup has no header. The same
+    # archive's cleanup step with the banner shows the identical sequence.
+    downgrade:
+      scope: archive
+      any:
+        - id: metadata/build/ci/agent::runner-image-cleanup-banner
 
   - id: journalctl-wipe-with-impact-or-evasion
     desc: Journal vacuum with possible impact or evasion indicators
@@ -73,3 +124,5 @@ composite_rules:
     unless:
       - id: well-known/tool/detection/ai-agent/ai-guardrail::command-rule-corpus
       - id: metadata/build/package/maintainer-scripts::cloud-image-cleanup-context
+      - id: metadata/build/ci/agent::runner-image-cleanup-banner
+      - id: well-known/tool/detection/aisoc::aisoc-detection-content

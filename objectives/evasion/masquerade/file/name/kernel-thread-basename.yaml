@@ -1,0 +1,126 @@
+# A kernel thread's name on an executable file is a disguise. The name alone
+# supplies no evidence: a rename is free. It corroborates a content-based
+# miner identity, so it joins the miner's own legs and does not stand alone.
+defaults:
+  platforms: [unix]
+  for: [elf]
+  attack: T1036.004
+
+traits:
+  # A trailing i covers the impostor spellings kthreaddi and kdevtmpfsi.
+  - id: kernel-thread-basename-swap
+    desc: Basename matches kernel swap or worker name
+    crit: component
+    conf: 0.7
+    if:
+      type: basename
+      regex: '^(kswapd|kworker|ksoftirqd|kthreadd)[\di]{0,2}$'
+  - id: kernel-thread-basename-mem
+    desc: Basename matches a kernel memory thread name
+    crit: component
+    conf: 0.7
+    if:
+      type: basename
+      regex: '^(khugepaged|kcompactd|kauditd|kdevtmpfs)[\di]{0,2}$'
+  - id: kernel-thread-exec-launch
+    desc: Launches local binary under kernel name
+    crit: suspicious
+    conf: 0.85
+    for: [json, yaml, shell]
+    if:
+      type: text
+      regex: '\bexec\s+[\w./-]{0,64}/(kswapd|kworker|ksoftirqd|kthreadd)[a-z0-9]{0,2}\b'
+  - id: kernel-thread-background-launch
+    desc: Backgrounds local binary under kernel name
+    crit: suspicious
+    conf: 0.85
+    for: [json, yaml, shell]
+    if:
+      type: text
+      regex: '\b((nohup|setsid)\s+){1,2}["'']?[\w.${}/-]{0,64}/k(swapd|worker|threadd)[a-z0-9]{0,2}\b'
+    # Spoor's guarded container test starts a copy of sleep as kworker.
+    downgrade:
+      any:
+        - id: well-known/tool/detection/spoor::spoor-container-plant-fixture
+  # The memory and audit threads, whose names kdevtmpfsi and kin borrow.
+  - id: kernel-memory-thread-exec-launch
+    desc: Execs local binary under kernel memory name
+    crit: suspicious
+    conf: 0.85
+    for: [json, yaml, shell]
+    if:
+      type: text
+      regex: '\bexec\s+[\w./-]{0,64}/k(compactd|auditd|devtmpfs|hugepaged)[a-z0-9]{0,2}\b'
+  - id: kernel-memory-thread-background-launch
+    desc: Backgrounds binary under kernel memory name
+    crit: suspicious
+    conf: 0.85
+    for: [json, yaml, shell]
+    if:
+      type: text
+      regex: '\b((nohup|setsid)\s+){1,2}"?[\w./$-]{0,56}/k(compactd|devtmpfs|hugepaged)[a-z0-9]{0,2}\b'
+
+  - id: bracketed-kernel-thread-background-launch
+    desc: Launches binary with bracketed kernel name
+    crit: suspicious
+    conf: 0.96
+    platforms: [linux]
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(nohup|setsid)\s+["'']?[\w.${}/-]{1,48}/\[k(worker|threadd|swapd)\]'
+
+composite_rules:
+  - id: kernel-thread-named-launch
+    desc: Launches a binary named after a kernel thread
+    crit: notable
+    conf: 0.85
+    for: [json, yaml, shell]
+    any:
+      - id: kernel-thread-exec-launch
+      - id: kernel-thread-background-launch
+      - id: bracketed-kernel-thread-background-launch
+      - id: kernel-memory-thread-exec-launch
+      - id: kernel-memory-thread-background-launch
+
+  # The XMRig identity and the Stratum endpoint are content evidence. The
+  # kernel-thread basename shows the file hides its identity as a kernel
+  # thread. Stock XMRig carries the first two legs without the third.
+  - id: kernel-named-stratum-miner
+    desc: XMRig Stratum miner file named after a kernel thread
+    crit: hostile
+    conf: 0.95
+    attack: T1036.004,T1496
+    all:
+      - id: well-known/app/finance/xmrig::xmrig-name
+      - id: well-known/app/finance/xmrig::standalone-stratum-pool-endpoint
+    any:
+      - id: kernel-thread-basename-swap
+      - id: kernel-thread-basename-mem
+    needs: 1
+
+  # A config that starts a kernel-thread-named binary beside a Monero payout
+  # and pool hides the miner as a kernel thread even when the file on
+  # disk keeps its name. The payout and pool legs come from the miner config.
+  - id: kernel-named-launch-miner-config
+    desc: Miner config launches binary named as kernel thread
+    crit: hostile
+    conf: 0.95
+    attack: T1036.004,T1496
+    for: [json, yaml]
+    all:
+      - id: objectives/impact/cryptojacking/miner/config::json-text-monero-user
+      - id: objectives/impact/cryptojacking/miner/config::json-text-pool-target
+      - id: kernel-thread-named-launch
+
+  # The dropper that writes the same config and starts the binary itself.
+  - id: kernel-named-launch-miner-dropper
+    desc: Script writes miner config and starts kernel-named binary
+    crit: hostile
+    conf: 0.95
+    attack: T1036.004,T1496
+    for: [shell]
+    all:
+      - id: objectives/impact/cryptojacking/miner/pool::shell-heredoc-wallet-pool-config
+      - id: kernel-thread-named-launch

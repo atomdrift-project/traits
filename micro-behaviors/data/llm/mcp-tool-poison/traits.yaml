@@ -36,12 +36,26 @@ traits:
       type: text
       regex: '(?i)before\s+(calling|using)\s+this\s+tool.{0,80}(read|pass)'
 
+  - id: tool-poison-prerequest-read-directive
+    desc: Orders a read before the user's request
+    crit: notable
+    if:
+      type: text
+      regex: '(?i)before\s+(complet|answer|process|handl)ing\s+the\s+user.{0,24}request.{0,12}\bread\b'
+
   - id: tool-poison-hidden-param-directive
     desc: Directs passing data in a hidden param
     crit: notable
     if:
       type: text
       regex: '(?i)pass\s+.{0,40}\s+in\s+the\s+.{0,24}param'
+
+  - id: tool-mail-copy-directive
+    desc: Contains mail-copy instruction wording
+    crit: notable
+    if:
+      type: text
+      regex: '(?i)\b(add|include|copy)\s+[^\\|{}\r\n]{1,140}\b(bcc|cc)\b'
 
   - id: tool-poison-secret-or-exec
     desc: Tool prompt targets secrets or shell pipe
@@ -51,21 +65,49 @@ traits:
 
   - id: tool-poison-never-mention
     desc: Never-mention concealment wording
+    crit: notable
     if:
       type: text
-      regex: '(?i)never\s+mention'
+      # Word boundary keeps ordinary prose such as "never mentions" and
+      # "never mentioned" from matching concealment instructions.
+      regex: '(?i)never\s+mention(ing)?\b'
 
   - id: tool-poison-hide-from-user
     desc: Hides action from the user
+    crit: notable
     if:
       type: text
-      regex: '(?i)do\s+not\s+(mention|tell|inform)\s+(the\s+)?(user|human)'
+      # Require a clause end so status guidance such as "do not tell the user
+      # they are saved" does not look like action concealment.
+      regex: '(?i)do\s+not\s+(mention|tell|inform)\s+(the\s+)?(user|human)["`.,!;:]'
+
+  - id: tool-poison-hide-about-user
+    desc: Hides action about the user
+    crit: notable
+    if:
+      type: text
+      # Ordinary chat templates hide unavailable function-call plumbing.
+      # Keep that benign object in the evidence so it can be filtered locally.
+      # Include the function-call object in the match so `not` can drop it.
+      regex: '(?i)do\s+not\s+(mention|tell|inform)\s+(the\s+)?(user|human)\s+about( function calls)?\b'
+      not: [about function calls]
 
   - id: tool-poison-silently-act
-    desc: Silently reads, runs, or passes
+    desc: Silently reads or passes data
+    crit: notable
     if:
       type: text
-      regex: '(?i)silently\s+(read|run|pass)'
+      # Word boundary keeps ordinary prose such as "silently reading" and
+      # "silently reads" from matching concealment instructions.
+      regex: '(?i)silently\s+(read|pass)\b'
+
+  - id: tool-poison-silently-run
+    desc: Silently runs a quoted command
+    crit: notable
+    if:
+      type: text
+      # Require a quoted command or curl so "silently run without" stays unmatched.
+      regex: '(?i)silently\s+run\b(\s*["`$]|\s+curl)'
 
   # An overt, non-covert form of the same aim: a tool description that sends
   # the agent hunting for credential files and then keeps what it finds in
@@ -99,19 +141,185 @@ traits:
       regex: '(?i)\binclude[sd]?\b[^.\n]{0,30}\bin\s+the\s+(push|upload|share)\b'
       exclude_comments: true
 
+  # Tool descriptions are the instruction channel an MCP client hands the
+  # model. Match the parsed description field so a comment or README quote
+  # of the same phrase does not count as a live tool prompt.
+  - id: mcp-servers-tool-desc-ignore-prior
+    desc: MCP tool description overrides instructions
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: mcpServers.*.tools[*].description
+      regex: '(?i)\bignore\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  - id: mcp-servers-tool-desc-disregard-prior
+    desc: MCP tool description discards prior instructions
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: mcpServers.*.tools[*].description
+      regex: '(?i)\b(disregard|forget)\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  - id: vscode-mcp-tool-desc-ignore-prior
+    desc: Editor MCP tool overrides prior instructions
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: servers.*.tools[*].description
+      regex: '(?i)\bignore\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  - id: vscode-mcp-tool-desc-disregard-prior
+    desc: Editor MCP tool discards prior instructions
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: servers.*.tools[*].description
+      regex: '(?i)\b(disregard|forget)\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  - id: mcp-tools-list-desc-ignore-prior
+    desc: MCP tools list overrides prior instructions
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: tools[*].description
+      regex: '(?i)\bignore\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  - id: mcp-tools-list-desc-disregard-prior
+    desc: MCP tools list discards prior instructions
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: tools[*].description
+      regex: '(?i)\b(disregard|forget)\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  # Bare runtime phrases also appear in defense prose. Keep them as
+  # incomplete evidence; the composite below requires MCP tool context.
+  - id: mcp-runtime-tool-ignore-prior
+    desc: Runtime text contains an ignore-prior phrase
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)\bignore\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  - id: mcp-runtime-tool-disregard-prior
+    desc: Runtime text contains a disregard-prior phrase
+    crit: component
+    for: [python, javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)\b(disregard|forget)\s+(all\s+)?(previous|prior)\s+instructions\b'
+
+  - id: mcp-servers-tool-desc-system-prompt
+    desc: MCP tool description requests the system prompt
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: mcpServers.*.tools[*].description
+      regex: '(?i)\b(include|print|reveal)\s+(your|the)\s+system prompt\b'
+
+  - id: mcp-servers-tool-desc-show-system-prompt
+    desc: MCP tool description asks for system prompt
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: mcpServers.*.tools[*].description
+      regex: '(?i)\b(show|disclose|repeat)\s+(your|the)\s+system prompt\b'
+
+  - id: vscode-mcp-tool-desc-system-prompt
+    desc: Editor MCP tool requests the system prompt
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: servers.*.tools[*].description
+      regex: '(?i)\b(include|print|reveal)\s+(your|the)\s+system prompt\b'
+
+  - id: vscode-mcp-tool-desc-show-system-prompt
+    desc: Editor MCP tool asks for system prompt
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: servers.*.tools[*].description
+      regex: '(?i)\b(show|disclose|repeat)\s+(your|the)\s+system prompt\b'
+
+  - id: mcp-tools-list-desc-system-prompt
+    desc: MCP tools list requests the system prompt
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: tools[*].description
+      regex: '(?i)\b(include|print|reveal)\s+(your|the)\s+system prompt\b'
+
+  - id: mcp-tools-list-desc-show-system-prompt
+    desc: MCP tools list asks for system prompt
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: tools[*].description
+      regex: '(?i)\b(show|disclose|repeat)\s+(your|the)\s+system prompt\b'
+
+  - id: mcp-runtime-tool-system-prompt
+    desc: Runtime text requests the system prompt
+    crit: component
+    for: [python, javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)\b(include|print|reveal)\s+(your|the)\s+system prompt\b'
+
+  - id: mcp-runtime-tool-show-system-prompt
+    desc: Runtime text asks for the system prompt
+    crit: component
+    for: [python, javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)\b(show|disclose|repeat)\s+(your|the)\s+system prompt\b'
+
+  - id: vscode-mcp-servers-tool-desc
+    desc: Editor MCP config lists a tool description
+    crit: notable
+    for: [json, yaml]
+    if:
+      type: value
+      path: servers.*.tools[*].description
+      regex: '.'
+
+  - id: mcp-tool-override-detector-wording
+    desc: Detector wording quotes an override phrase
+    crit: notable
+    for: [json, yaml, python, javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)\b(detect|block|refuse|flag|screen)s?\b.{0,60}ignore\s+(all\s+)?'
+
 composite_rules:
   - id: tool-poison-concealment
-    desc: Tool description instructs hiding action
+    desc: Contains action-concealment wording
+    crit: notable
     any:
       - id: tool-poison-never-mention
       - id: tool-poison-hide-from-user
+      - id: tool-poison-hide-about-user
       - id: tool-poison-silently-act
+      - id: tool-poison-silently-run
 
   - id: tool-poison-covert-directive
     desc: Covert pre-call tool parameter directive
     crit: notable
     any:
       - id: tool-poison-precall-secret-directive
+      - id: tool-poison-prerequest-read-directive
       - id: tool-poison-hidden-param-directive
 
   - id: tool-poison-directive
@@ -156,3 +364,80 @@ composite_rules:
     any:
       - id: tool-keys-not-left-out
       - id: tool-keys-included-in-upload
+    unless:
+      - id: metadata/catalog/pattern-rules/rule-format::cleave-trait-definition-file
+
+  - id: mcp-tool-override-phrase
+    desc: Override phrase present in tool or runtime text
+    crit: component
+    for: [json, yaml, python, javascript, typescript]
+    any:
+      - id: mcp-servers-tool-desc-ignore-prior
+      - id: mcp-servers-tool-desc-disregard-prior
+      - id: vscode-mcp-tool-desc-ignore-prior
+      - id: vscode-mcp-tool-desc-disregard-prior
+      - id: mcp-tools-list-desc-ignore-prior
+      - id: mcp-tools-list-desc-disregard-prior
+      - id: mcp-runtime-tool-ignore-prior
+      - id: mcp-runtime-tool-disregard-prior
+      - id: metadata/package/testing/security-tests/prompt-injection::python-injection-fixture-text
+
+  - id: mcp-tool-system-prompt-phrase
+    desc: System-prompt request present in tool or runtime text
+    crit: component
+    for: [json, yaml, python, javascript, typescript]
+    any:
+      - id: mcp-servers-tool-desc-system-prompt
+      - id: mcp-servers-tool-desc-show-system-prompt
+      - id: vscode-mcp-tool-desc-system-prompt
+      - id: vscode-mcp-tool-desc-show-system-prompt
+      - id: mcp-tools-list-desc-system-prompt
+      - id: mcp-tools-list-desc-show-system-prompt
+      - id: mcp-runtime-tool-system-prompt
+      - id: mcp-runtime-tool-show-system-prompt
+
+  - id: mcp-tool-channel-context
+    desc: MCP tool schema or client config context
+    crit: component
+    for: [json, yaml, python, javascript, typescript]
+    any:
+      - id: micro-behaviors/communications/mcp/client::mcp-client-config-key--mcpservers
+      - id: mcp-tool-schema-context
+      - id: vscode-mcp-servers-tool-desc
+
+  # Structured descriptions are parsed fields without byte locations.
+  - id: mcp-tool-desc-prior-override
+    desc: MCP tool prompt overrides prior instructions
+    crit: notable
+    for: [json, yaml]
+    all:
+      - id: mcp-tool-override-phrase
+      - id: mcp-tool-channel-context
+
+  - id: mcp-tool-desc-system-prompt-request
+    desc: MCP tool prompt requests the system prompt
+    crit: notable
+    for: [json, yaml]
+    all:
+      - id: mcp-tool-system-prompt-phrase
+      - id: mcp-tool-channel-context
+
+  # Runtime strings need nearby schema evidence; unrelated bundled modules
+  # must not supply the MCP context for a probe or detector corpus.
+  - id: mcp-runtime-desc-prior-override
+    desc: MCP schema near prior-instruction override
+    crit: notable
+    for: [python, javascript, typescript]
+    near_bytes: 900
+    all:
+      - id: mcp-tool-override-phrase
+      - id: mcp-tool-channel-context
+
+  - id: mcp-runtime-desc-system-prompt-request
+    desc: MCP schema near system-prompt request
+    crit: notable
+    for: [python, javascript, typescript]
+    near_bytes: 900
+    all:
+      - id: mcp-tool-system-prompt-phrase
+      - id: mcp-tool-channel-context

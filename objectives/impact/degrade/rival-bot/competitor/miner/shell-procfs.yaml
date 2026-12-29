@@ -1,0 +1,88 @@
+# A shell loop that reads every process command line, compares it with miner
+# names and force-kills the matches. An incident responder writes the same
+# loop, so the sweep is notable alone. It becomes rival eviction when the
+# script then mines to its own literal wallet. Stopping only `xmrig` is how an
+# operator restarts their own miner, so that name never counts here: the list
+# must name another crew's malware or a pool, or spare the script's own wallet.
+defaults:
+  platforms: [unix]
+  for: [shell]
+  attack: T1489
+  mbc: B0047
+
+traits:
+  - id: shell-match-miner-malware-name
+    desc: Shell pattern names cryptojacking malware
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[*|"''(](kinsing|kdevtmpfsi|kworkerds|watchbog)[*|"'')]'
+  - id: shell-match-mining-pool-name
+    desc: Shell pattern names a mining pool
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[*|"''(](c3pool|moneroocean|supportxmr|nanopool)[*|"'')]'
+  - id: shell-case-spares-own-wallet
+    desc: Case arm skips processes using a wallet
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\*"?\$\{?\w{0,16}wallet\w{0,8}\}?"?\*\)\s*(;;|continue|true|:)'
+  - id: shell-grep-spares-own-wallet
+    desc: Process filter excludes a wallet variable
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\bgrep\s+-[a-z]{0,3}v[a-z]{0,3}\s+(--\s+)?"?\$\{?\w{0,16}wallet'
+
+composite_rules:
+  - id: shell-force-kills-selected-miner
+    desc: Force-kills processes picked by miner malware, pool, or wallet
+    crit: notable
+    conf: 0.9
+    near_lines: 25
+    all:
+      - id: micro-behaviors/process/terminate/command::kill-force
+    any:
+      - id: shell-match-miner-malware-name
+      - id: shell-match-mining-pool-name
+      - id: shell-case-spares-own-wallet
+      - id: shell-grep-spares-own-wallet
+
+  - id: shell-procfs-miner-sweep
+    desc: Shell walks process command lines and force-kills miners
+    crit: notable
+    conf: 0.92
+    near_lines: 25
+    all:
+      - id: shell-force-kills-selected-miner
+    any:
+      - id: micro-behaviors/fs/proc/cmdline::proc-cmdline-glob-or-variable-pid
+      - id: micro-behaviors/fs/proc/cmdline::process-var-cmdline
+      - id: micro-behaviors/fs/proc/info/listing::shell-proc-pid-executable-loop
+      - id: micro-behaviors/process/enumerate/grep::ps-grep-targeting
+
+  - id: shell-evicts-rival-miners-for-own-wallet
+    desc: Script kills rival miners, then mines to its own fixed wallet
+    crit: hostile
+    conf: 0.98
+    attack: T1489,T1496
+    all:
+      - id: shell-procfs-miner-sweep
+      - id: micro-behaviors/data/format/crypto-address::hardcoded-monero-address
+    any:
+      - id: objectives/impact/cryptojacking/miner/config::xmrig-configured-argument-line
+      - id: objectives/impact/cryptojacking/miner/runtime/pool-miner::xmrig-configured-or-variable-command-line
+      - id: micro-behaviors/data/config/syntax::json-pools-array-field
+    unless:
+      - id: metadata/package/testing/security-tests/scanner/fixture::inert-scanner-attack-corpus
+      - id: metadata/package/testing/security-tests/scanner/quoted-source::quoted-shell-in-test-source

@@ -18,6 +18,9 @@ traits:
       type: text
       regex: 'https?://registry\.(?:npmjs\.org|yarnpkg\.com)/((?:@[\w.-]+/)?[\w.-]+)/-/'
       is: {typo_of: top-npm-packages}
+      not: [{substr: '/mocks/-/'}]
+    unless:
+      - id: well-known/lib/network/npm-packages/httperrors::lockfile-entry
 
   - id: pnpm-lockfile-typosquat
     desc: pnpm lockfile pins near-popular package
@@ -26,6 +29,9 @@ traits:
       type: text
       regex: '(?m)^\s+[''"]?/?((?:@[\w.-]+/)?[\w.-]+)[@/]\d'
       is: {typo_of: top-npm-packages}
+      not: [{regex: '^[\s''"/]*mocks[@/]'}]
+    unless:
+      - id: well-known/lib/network/npm-packages/httperrors::pnpm-lockfile-entry
 
   - id: javascript-static-import-typosquat
     desc: Static import names near-popular npm package
@@ -37,11 +43,17 @@ traits:
       regex: '^[a-z][a-z0-9._-]*[a-z_.-]$'
       is: {typo_of: top-npm-packages}
       # Dart sources typed as JavaScript import files (`colors.dart`), not packages.
-      not: [{regex: '\.dart$'}]
+      not: [{regex: '\.dart$'}, {exact: mocks}]
+    # Declaration files hold types only and load no module at runtime.
+    # DefinitelyTyped spells @babel/core as `babel__core` there.
+    unless:
+      - id: metadata/lang/scripted::dts-declaration-file
 
   - id: javascript-subpath-import-typosquat
-    desc: Subpath import names near-popular npm package
-    crit: component
+    desc: Subpath import resembles popular package
+    # Bare subpaths can be tsconfig/baseUrl aliases (configs/chains), so
+    # spelling alone cannot establish that npm supplies this module.
+    crit: notable
     for: [javascript, typescript]
     if:
       type: value
@@ -51,10 +63,17 @@ traits:
       regex: '^([a-z][a-z0-9._-]*[a-z_.-])/[\w./-]*$'
       is: {typo_of: top-npm-packages}
       # Dart relative imports (`charts/line_chart.dart`) name files, not packages.
-      not: [{regex: '\.dart$'}]
+      not: [{regex: '\.dart$'}, {regex: '^mocks/'}]
+    unless:
+      - id: metadata/lang/scripted::dts-declaration-file
 
-  - id: javascript-require-call-typosquat
-    desc: require names near-popular npm package
+  # Partition the original bare-name pattern around the established mocks
+  # package. Argument matchers support a positive regex and validator, but not
+  # a per-argument `not`. Keep actual require call facts: source text would
+  # also match quoted documentation, and generic import symbols include local
+  # function names. The three disjoint patterns omit only the exact mocks name.
+  - id: javascript-require-typo-non-five
+    desc: Requires a non-mocks near-name module
     crit: component
     for: [javascript, typescript]
     if:
@@ -64,11 +83,47 @@ traits:
       arg:
         index: 0
         kind: string
-        # Argument validators see the whole value; require a bare name.
-        regex: '^[a-z][a-z0-9._-]*[a-z_.-]$'
+        regex: '^[a-z]([a-z0-9._-]{0,2}|[a-z0-9._-]{4,})[a-z_.-]$'
+        is: {typo_of: top-npm-packages}
+
+  - id: javascript-require-typo-five-prefix
+    desc: Requires a non-mocks near-name module
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      exact: require
+      arg:
+        index: 0
+        kind: string
+        regex: '^([a-ln-z][a-z0-9._-]{3}|m[a-np-z0-9._-][a-z0-9._-]{2})[a-z_.-]$'
+        is: {typo_of: top-npm-packages}
+
+  - id: javascript-require-typo-five-suffix
+    desc: Requires a non-mocks near-name module
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      exact: require
+      arg:
+        index: 0
+        kind: string
+        regex: '^mo([abd-z0-9._-][a-z0-9._-][a-z_.-]|c[a-jl-z0-9._-][a-z_.-]|ck[a-rt-z_.-])$'
         is: {typo_of: top-npm-packages}
 
 composite_rules:
+  - id: javascript-require-call-typosquat
+    desc: require names near-popular npm package
+    crit: component
+    for: [javascript, typescript]
+    any:
+      - id: javascript-require-typo-non-five
+      - id: javascript-require-typo-five-prefix
+      - id: javascript-require-typo-five-suffix
+
   - id: javascript-module-typosquat
     desc: Loads module one edit from popular package
     crit: suspicious
@@ -76,9 +131,19 @@ composite_rules:
     for: [javascript, typescript]
     any:
       - id: javascript-static-import-typosquat
-      - id: javascript-subpath-import-typosquat
       - id: javascript-require-call-typosquat
     unless:
       # Go source typed as JavaScript: `import "sync"` names the Go standard
       # library, not a lookalike of npm `async`.
       - id: metadata/lang/source/syntax/declaration::go-package-clause-in-script
+      # Stylesheet at-imports typed as JavaScript name CSS bundles, not npm.
+      - id: metadata/lang/source/syntax/declaration::scss-at-import-in-script
+      # Established package one edit from http-errors.
+      - id: well-known/lib/network/npm-packages/httperrors::javascript-import
+      - id: well-known/lib/network/npm-packages/httperrors::javascript-require
+    downgrade:
+      any:
+        - id: metadata/package/testing/presence/fixture/source-file::compiler-baseline-transcript
+        - id: metadata/package/testing/presence/fixture/source-file::negative-type-assertion-input
+        # Pusher resolves mocks to spec/javascripts/helpers, not npm.
+        - id: well-known/lib/network/pusher-js::javascript-spec-path

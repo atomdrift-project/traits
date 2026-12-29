@@ -1,0 +1,89 @@
+# Unsigned managed stub that carries a second PE, reads a compressed
+# manifest resource, writes it under a special or temp folder, and starts
+# a child with the console window suppressed. The embedded image is the
+# decoy; the compressed resource is the hidden stage. Costura bundles
+# embed assemblies the same way, so that marker stands the rule down.
+defaults:
+  platforms: [windows]
+  for: [pe]
+  attack: T1027.009,T1204.002,T1564.003
+  mbc: B0023
+
+composite_rules:
+  - id: dotnet-gzip-or-deflate-codec
+    desc: .NET gzip or deflate stream codec
+    crit: component
+    conf: 0.9
+    all:
+      - id: micro-behaviors/data/compression::system-io-compression
+    any:
+      - id: micro-behaviors/data/codec::dotnet-gzip-compression
+      - id: micro-behaviors/data/decompress/zlib::dotnet-deflate-decompress-pe
+
+  - id: dotnet-folderpath-or-temppath
+    desc: .NET folder-path or temp-path lookup
+    crit: component
+    conf: 0.9
+    all:
+      - id: metadata/lang/compiler/managed::dotnet-assembly
+    any:
+      - id: micro-behaviors/fs/path/location::dotnet-getfolderpath-import
+      - id: micro-behaviors/fs/path/temp::dotnet-gettemppath-token
+
+  - id: dotnet-embedded-pe-resource-elevated-dropper
+    desc: Unsigned .NET PE resources with extraction and elevated execution APIs
+    crit: hostile
+    conf: 0.96
+    scope: file
+    attack: T1027.009,T1548.002
+    mbc: none
+    all:
+      - id: metadata/lang/compiler/managed::dotnet-assembly
+      - id: metadata/signature/absent::unsigned-missing-signature-record
+      - id: metadata/binary/layout/embedded::embedded-pe-image
+      - id: micro-behaviors/data/embedded/resource::dotnet-cil-manifest-resource-stream-call
+      - id: dotnet-folderpath-or-temppath
+      - id: micro-behaviors/process/create/subprocess/launch::dotnet-process-start-call
+      - id: micro-behaviors/os/privilege/elevation::runas-elevation-token
+    unless:
+      - id: metadata/build/bundler/asset::costura-bundle-multiple-embedded-pe
+      - id: micro-behaviors/data/embedded/payload/resource/bundle::costura-bundle-marker
+      - id: objectives/execution/file-exec/detached/embedded-stage::dotnet-known-library-context
+
+  # The resource read, decompression, staging path and hidden launch must
+  # share one code region; large applications contain these APIs in unrelated
+  # updater and game-index features. This is incomplete dropper evidence;
+  # the consumer also requires an unsigned assembly and an embedded PE.
+  - id: dotnet-compressed-resource-hidden-launch-region
+    desc: Compressed resource read, staging and hidden launch in one region
+    crit: component
+    conf: 0.94
+    near_bytes: 8192
+    all:
+      - id: micro-behaviors/data/embedded/resource::dotnet-cil-manifest-resource-stream-call
+      - id: dotnet-gzip-or-deflate-codec
+      - id: dotnet-folderpath-or-temppath
+      - id: micro-behaviors/process/create/subprocess/launch::dotnet-process-start-call
+      - id: micro-behaviors/process/config/window::dotnet-console-window-option-reference
+
+  - id: dotnet-gzip-resource-embedded-pe-hidden-dropper
+    desc: Unsigned .NET compressed-resource dropper with embedded PE and hidden launch
+    crit: hostile
+    conf: 0.96
+    scope: file
+    all:
+      - id: metadata/lang/compiler/managed::dotnet-assembly
+      - id: metadata/signature/absent::unsigned-missing-signature-record
+      - id: metadata/binary/layout/embedded::embedded-pe-image
+      - id: dotnet-compressed-resource-hidden-launch-region
+    unless:
+      - id: metadata/build/bundler/asset::costura-bundle-multiple-embedded-pe
+      - id: micro-behaviors/data/embedded/payload/resource/bundle::costura-bundle-marker
+      - id: objectives/execution/file-exec/detached/embedded-stage::dotnet-known-library-context
+    # The FR Client launcher (a modded game client, already identified) unpacks
+    # its room helper from an AES resource and starts a hidden cleanup shell.
+    # Its embedded PE is a library, not a decoy, so the identity lowers this
+    # composite one step rather than suppressing it.
+    downgrade:
+      any:
+        - id: well-known/game/fr-client::fr-client-launcher

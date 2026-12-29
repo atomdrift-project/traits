@@ -1,0 +1,133 @@
+# Agentic CI workflows that turn attacker-controlled issue data into a
+# privileged action.  The rules describe the authorization bridge and the
+# capability boundary, not a repository name, bot name, or slash command.
+defaults:
+  crit: hostile
+  platforms: [unix, windows]
+  for: [github-actions]
+  attack: T1195.002,T1059
+
+traits:
+  - id: workflow-pr-prompt-interpolation
+    desc: Action input interpolates PR title or body
+    crit: component
+    conf: 0.95
+    if:
+      type: value
+      path: jobs.*.steps[*].with.*
+      regex: 'github\.event\.pull_request\.(title|body)\b'
+
+composite_rules:
+  - id: pr-target-agent-privileged-hijack
+    desc: pull_request_target workflow pairs coding agent with write grant
+    crit: notable
+    conf: 0.98
+    # These file-wide legs can come from different jobs. A read-only review
+    # agent may inspect a nested PR checkout while a separate job posts its
+    # output. Neither execution of PR code nor agent write authority follows
+    # from this conjunction; retain the context without alleging a hijack.
+    # Agentic-workflow linters keep deliberately unsafe agent workflows as
+    # expected-error fixtures under testdata/; they are never executed.
+    unless:
+      - id: metadata/build/ci/github-actions::action-testdata-path
+    all:
+      - id: metadata/build/ci/gate::gha-pr-target-external-head-checkout
+      - id: metadata/build/ci/agent::workflow-any-coding-agent
+    any:
+      - id: metadata/build/ci/permission::workflow-or-job-contents-write
+      - id: metadata/build/ci/permission::id-token-write-permission
+      - id: metadata/build/ci/permission::job-pull-requests-write-permission
+
+  # A single-job workflow places the external checkout, PR input, agent and
+  # credential in one execution boundary.
+  - id: pr-target-single-job-agent-hijack
+    desc: Single PR-head job feeds PR text to secret-backed coding agent
+    crit: notable
+    conf: 0.98
+    all:
+      - id: pr-target-agent-privileged-hijack
+      - id: metadata/build/ci/gate::sole-workflow-job
+      - id: workflow-pr-prompt-interpolation
+      - id: metadata/build/ci/secret::action-secret-input
+
+  - id: pr-target-agent-prompt-injection
+    desc: pull_request_target feeds PR text to write agent
+    crit: suspicious
+    conf: 0.96
+    all:
+      - id: metadata/build/ci/trigger::pull-request-target-trigger
+      - id: metadata/build/ci/agent::workflow-any-coding-agent
+      - id: workflow-pr-prompt-interpolation
+    any:
+      - id: metadata/build/ci/permission::workflow-or-job-contents-write
+      - id: metadata/build/ci/permission::id-token-write-permission
+      - id: metadata/build/ci/permission::job-pull-requests-write-permission
+    unless:
+      - id: metadata/build/ci/gate::gha-pr-target-external-head-checkout
+      - id: metadata/build/ci/gate::dependency-bot-same-repo-pr-target-check
+      - id: metadata/build/ci/github-actions::action-testdata-path
+  - id: public-issue-agent-privileged-action
+    desc: Public issue feeds secret-backed write agent
+    conf: 0.98
+    all:
+      - id: metadata/build/ci/trigger::issue-opened-trigger
+      - id: metadata/build/ci/step::workflow-issue-data-interpolation
+      - id: metadata/build/ci/agent::workflow-agent-command
+      - id: metadata/build/ci/secret::step-environment-secret-reference
+      - id: metadata/build/ci/permission::job-contents-write-permission
+      - id: metadata/build/ci/step::workflow-posts-issue-comment
+
+  - id: trusted-comment-agent-authorization-bridge
+    desc: Trusted comment gate launches write-capable agent
+    conf: 0.99
+    all:
+      - id: metadata/build/ci/trigger::issue-comment-trigger
+      - id: metadata/build/ci/gate::issue-comment-command-gate
+      - id: metadata/build/ci/gate::issue-comment-identity-gate
+      - id: metadata/build/ci/agent::workflow-agent-command
+      - id: metadata/build/ci/secret::step-environment-secret-reference
+      - id: metadata/build/ci/permission::job-contents-write-permission
+      - id: metadata/build/ci/secret::step-token-input-secret-reference
+
+  - id: issue-agent-vcs-write-chain
+    desc: Comment-triggered agent can write repository changes
+    conf: 0.98
+    all:
+      - id: trusted-comment-agent-authorization-bridge
+      - id: metadata/build/ci/permission::job-pull-requests-write-permission
+      - id: metadata/build/ci/step::workflow-posts-issue-comment
+
+  - id: public-comment-agent-vcs-write
+    desc: Workflow has comment agent and repository write permission
+    crit: notable
+    conf: 0.99
+    all:
+      - id: metadata/build/ci/agent::workflow-comment-mentions-agent
+      - id: metadata/build/ci/agent::workflow-claude-code-action
+      - id: metadata/build/ci/secret::action-secret-input
+      - id: metadata/build/ci/permission::job-contents-write-permission
+    unless:
+      - id: metadata/build/ci/gate::issue-comment-identity-gate
+      - id: metadata/build/ci/gate::issue-comment-identity-list-gate
+
+  - id: agent-vcs-hook-execution-boundary
+    desc: Broad agent tool policy reaches Git hook execution
+    conf: 0.99
+    for: [python]
+    near_lines: 90
+    all:
+      - id: micro-behaviors/data/llm/permission::agent-capability-configuration
+      - id: micro-behaviors/data/llm/permission::agent-command-policy-deny
+      - id: micro-behaviors/data/llm/permission::agent-vcs-command-allowlist
+      - id: micro-behaviors/revision-control/git/configure::agent-git-hooks-directory
+      - id: micro-behaviors/revision-control/git/configure::agent-git-hooks-path-setting
+      - id: micro-behaviors/fs/chmod/modify/call::python-chmod-call-with-exec-bit
+
+  - id: agent-vcs-hook-secret-access
+    desc: Agent Git hook and secret environment read
+    conf: 0.99
+    for: [python]
+    near_lines: 100
+    all:
+      - id: agent-vcs-hook-execution-boundary
+      - id: objectives/credential-access/env/harvesting::git-hook-secret-env-read

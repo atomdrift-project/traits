@@ -1,0 +1,55 @@
+# A Mach-O that carries an encoded blob, dispatches through a masked
+# arithmetic state machine, flushes the instruction cache or changes page
+# protection, and either imports the C shell-command API or stages a file
+# (chmod plus rename) is a packed loader. Some loaders write the decrypted
+# stage to disk and never call
+# system(), so the stage-or-exec leg is an alternative. The rule claims the
+# loader behavior only. No family is inferred from ad-hoc signing, entropy, or
+# a framework build mark, which many ordinary binaries share.
+defaults:
+  for: [macho]
+  platforms: [macos]
+  crit: hostile
+  conf: 0.9
+  attack: T1027,T1620
+  size_min: 512000
+  size_max: 20000000
+
+composite_rules:
+  # An ARM slice makes its stage executable with an instruction-cache flush. An
+  # x86-64-only build has no such flush and changes page protection instead.
+  - id: macho-exec-page-prep
+    desc: Flushes instruction cache or changes page protection
+    crit: component
+    any:
+      - id: micro-behaviors/mem/sync/cache::clear-cache-import
+      - id: micro-behaviors/mem/protect/modify/api-reference::macho-mprotect-import
+
+  - id: macho-adhoc-masked-encoded-stage
+    desc: Ad-hoc Mach-O masked dispatch, encoded stage, cache flush, exec or stage
+    all:
+      - id: objectives/anti-static/obfuscation/control-flow/dispatch::masked-arithmetic-dispatch-state
+      - id: macho-exec-page-prep
+      - id: metadata/encoding/base64/blob::large-base64-like-string
+      - id: metadata/signature/code-directory::ad-hoc
+    any:
+      - id: micro-behaviors/process/create/native-symbol::c-system-import
+      - id: micro-behaviors/fs/file/rename::rename-base
+      - id: micro-behaviors/fs/chmod/modify/call::chmod-symbol
+    needs: 1
+
+  # Native OSA load-wipe-execute is the in-memory script runner of the
+  # loader; ad-hoc signing and a large encoded stage make it a concealed
+  # launcher rather than an ordinary AppleScript-using app.
+  - id: macho-adhoc-osa-memory-script-stage
+    desc: Ad-hoc Mach-O runs an encoded stage through native OSA loading
+    crit: hostile
+    conf: 0.95
+    attack: T1059,T1027,T1620
+    all:
+      - id: micro-behaviors/process/deploy/module-load::native-osa-load-wipe-execute
+      - id: metadata/signature/code-directory::ad-hoc
+      - id: metadata/encoding/base64/blob::large-base64-like-string
+    any:
+      - id: objectives/anti-static/obfuscation/control-flow/dispatch::masked-arithmetic-dispatch-state
+      - id: micro-behaviors/mem/sync/cache::clear-cache-import

@@ -1,0 +1,59 @@
+# A workflow that writes the environment to a file and then encodes that same
+# file reaches the log in the same form as `env | base64`. Splitting the two
+# steps defeats a single-pipeline match. The YARA atom compares the bytes of
+# both paths, so encoding an unrelated file beside a debug dump stays quiet.
+defaults:
+  platforms: [unix, windows]
+  for: [github-actions]
+  crit: notable
+  conf: 0.96
+
+traits:
+  - id: gha-shell-environment-dump-file-encoded
+    desc: Shell encodes a saved environment dump
+    if:
+      type: yara
+      source: |
+        rule gha_env_dump_file_encoded {
+          strings:
+            $dump = /(\n|;|&&|run:)[ \t]*(env|printenv|export -p|declare -x|set|cat \/proc\/self\/environ)([ \t]*\|[ \t]*sort)?[ \t]*(>{1,2}|\|[ \t]*tee)[ \t]*"?[\w.\/~${}-]{1,60}/ private
+            $read = /\b(gzip|bzip2|xz|zstd|cat|tar|base\w{2}|openssl|xxd|od|hexdump)\b[^\n;]{2,140}/
+            $enc = /\b(base\w{2}|openssl|xxd|od|hexdump)\b/ private
+            $dec = /[ \t](-[dDr]|--decode)\b/ private
+          condition:
+            for any r in (1..#read) : (
+              $enc in (@read[r]..@read[r]+!read[r]) and
+              not $dec in (@read[r]..@read[r]+!read[r]) and
+              for any d in (1..#dump) : (
+                @dump[d] < @read[r] and
+                for any n in (1..60) : (
+                  n < !dump[d] and
+                  with a = @dump[d]+!dump[d]-n : (
+                    (uint8(a-1) < 0x23 or uint8(a-1) == 0x3e) and
+                    for any b in (@read[r]+2..@read[r]+!read[r]-n) : (
+                      (uint8(b-1) < 0x23 or uint8(b-1) == 0x3c) and
+                      (uint8(b+n) < 0x23 or uint8(b+n) == 0x29 or
+                       uint8(b+n) == 0x7c or uint16(b+n) == 0x672e) and
+                      for all k in (0..n-1) : (uint8(a+k) == uint8(b+k))
+                    )
+                  )
+                )
+              )
+            )
+        }
+
+composite_rules:
+  - id: gha-shell-staged-encoded-environment-output
+    desc: Workflow logs an encoded environment dump file
+    crit: suspicious
+    near_lines: 0
+    all:
+      - id: gha-shell-environment-dump-file-encoded
+    any:
+      - id: micro-behaviors/data/encode/output/base64::gha-shell-base64-stdout
+      - id: micro-behaviors/data/encode/output/base64::gha-shell-base64-echo-substitution
+      - id: micro-behaviors/data/encode/output/base64::gha-shell-base64-file-stdout
+      - id: micro-behaviors/data/encode/output/base64::gha-shell-base64-file-echo-substitution
+      - id: micro-behaviors/data/encode/output/hex::gha-shell-hex-stdout
+      - id: micro-behaviors/data/encode/output/hex::gha-shell-xxd-file-stdout
+      - id: micro-behaviors/data/encode/base32::gha-shell-base32-stdout

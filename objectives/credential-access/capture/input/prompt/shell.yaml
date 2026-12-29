@@ -1,0 +1,66 @@
+defaults:
+  platforms:
+    - unix
+    - windows
+  for:
+    - shell
+traits:
+  - id: password-variable
+    desc: Password variable reference
+    crit: component
+    conf: 0.4
+    if:
+      type: string_literal
+      regex: \$\{?password\}?
+  # An empty value (`alias sudo=""`) is the root-container idiom that makes
+  # sudo a no-op for a process already running as root. Only an alias that
+  # names a command (`alias sudo='sudo -E'`, `alias sudo=/tmp/x`) is aliasing.
+  - id: sudo-alias-text
+    desc: sudo alias definition text
+    crit: component
+    conf: 0.5
+    if:
+      type: text
+      regex: alias\s+sudo\s*=['"]?[^'"\s]
+
+composite_rules:
+  - id: password-capture-encode
+    desc: Capture and encode password
+    crit: hostile
+    conf: 0.95
+    attack: T1056
+    mbc: E1056
+    all:
+      - id: micro-behaviors/ui/terminal::read-silent-password
+      - id: password-variable
+      - id: micro-behaviors/data/encode/base64/content::password-base64-pipeline
+
+  - id: shell-sudo-credential-interception
+    desc: Shell script intercepts sudo command to harvest credentials
+    crit: hostile
+    conf: 0.98
+    attack: T1056.002,T1556
+    all:
+      - id: micro-behaviors/process/hook/interception/command::shell-sudo-command-override
+      - id: micro-behaviors/ui/terminal::shell-read-or-password-prompt
+      - id: micro-behaviors/fs/write/credential::shell-user-password-pair-append
+    any:
+      - id: micro-behaviors/os/privilege/elevation::sudo-stdin-password
+      - id: micro-behaviors/fs/path/application/executable::sudo-command-path-reference
+
+  # A sudo alias written into a shell startup file runs on the next login
+  # shell. Dotfile installers write `alias sudo='sudo -E'` the same way, so
+  # this is suspicious, not hostile; the password capture legs decide that.
+  - id: shell-sudo-alias-rc-plant
+    desc: Writes a sudo alias into a shell startup file
+    crit: suspicious
+    conf: 0.9
+    attack: T1546.004
+    all:
+      - id: sudo-alias-text
+      - id: micro-behaviors/fs/write/file/redirect::shell-rc-redirect-operation
+    # A guard scenario file quotes the command beside its expected verdict.
+    downgrade:
+      scope: parent
+      any:
+        - id: metadata/package/testing/corpus/verdict-records::json-guard-command-scenarios

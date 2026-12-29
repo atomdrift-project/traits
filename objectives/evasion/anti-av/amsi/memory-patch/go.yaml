@@ -1,0 +1,66 @@
+defaults:
+  platforms: [windows]
+  for: [go]
+  attack: T1562.001
+
+composite_rules:
+  # Both direct NewProc lookups and reusable patch helpers use this shape.
+  # API names and executable-page permissions alone also occur in scanners;
+  # require a procedure-address write and return-zero machine code nearby.
+  - id: go-amsi-return-stub-copy
+    desc: Go AMSI target near unsafe return-stub copy
+    crit: hostile
+    conf: 0.97
+    near_bytes: 2048
+    all:
+      - id: micro-behaviors/os/security/amsi::go-scan-buffer-call-argument
+      - id: micro-behaviors/mem/copy::go-copy-to-procedure-address
+      - id: objectives/evasion/security-bypass/codesign::zero-return-patch-bytes-source
+      - id: micro-behaviors/mem/protect/modify/page::go-virtualprotect-proc
+    unless:
+      - id: metadata/parent/documents
+
+  # Single-byte RET stores (0xC3) over AmsiScanBuffer/AmsiInitialize leave no
+  # byte-array copy, so the stub-copy rule above cannot see them. A scanner
+  # that only calls the export lacks the opcode write. Legs report their first
+  # occurrence only, so the proximity pair is separate from the protect call.
+  - id: go-amsi-target-ret-byte-write
+    desc: Go AMSI export name near RET byte write
+    crit: notable
+    conf: 0.95
+    near_bytes: 2048
+    all:
+      - id: micro-behaviors/os/security/amsi::go-scan-buffer-call-argument
+      - id: micro-behaviors/process/hook/interception/native::source-pointer-ret-byte-write
+
+  - id: go-amsi-ret-opcode-patch
+    desc: Go AMSI lookup, RET store and page-protection APIs
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: go-amsi-target-ret-byte-write
+      - id: micro-behaviors/mem/protect/modify/page::windows-any-protect-memory-source-call
+    unless:
+      # A copied return-zero stub already identifies the patch mechanism.
+      - id: go-amsi-return-stub-copy
+      - id: metadata/parent/documents
+
+  # Source-level AMSI patch: the library and scan-buffer names are literals,
+  # not PE import symbols, so binary symbol rules miss it.
+  - id: go-amsi-memory-patch
+    desc: Go AMSI target near a return-opcode memory write
+    crit: hostile
+    conf: 0.98
+    near_lines: 40
+    all:
+      - id: micro-behaviors/os/security/amsi::go-scan-buffer-call-argument
+      - id: micro-behaviors/process/hook/interception/native::go-procedure-copy-or-ret-store
+      - id: micro-behaviors/mem/protect/modify/page::windows-any-protect-memory-source-call
+    any:
+      - id: micro-behaviors/process/hook/interception/native::source-ret-opcode-write-evidence
+      - id: objectives/evasion/security-bypass/codesign::zero-return-patch-bytes-source
+      - id: metadata/lang/source/literal/hex::hex-return-zero-byte-sequence
+    unless:
+      - id: go-amsi-return-stub-copy
+      - id: go-amsi-ret-opcode-patch
+      - id: metadata/parent/documents

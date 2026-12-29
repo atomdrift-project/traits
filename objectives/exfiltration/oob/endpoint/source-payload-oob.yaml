@@ -6,42 +6,117 @@ defaults:
   attack: "T1552.001,T1041"
   mbc: E1041
 
+# Legacy IDs retain "direct-ip" for compatibility. A selected credential or
+# setting sent to an IP can be ordinary API authentication. OOB evidence is
+# required here; bulk collection and build-time uploads have dedicated rules.
 composite_rules:
   - id: source-env-body-oob-or-direct-ip
     desc: Source sends environment body to OOB host
     unless:
+      - id: metadata/parent/scripts
+      - id: metadata/package/testing/security-tests/scanner/quoted-source::js-written-collector-audit-fixture
       - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
       - id: metadata/package/testing/harness/unit::rust-test-source-file
+      # The scanner's pytest modules quote exfiltration samples as strings.
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
     all:
       - id: micro-behaviors/communications/http/request/body/environment::environment-http-body-flow
-    any:
       - id: micro-behaviors/communications/url/host/oob/destination::oob-or-tunnel-endpoint
-      - id: micro-behaviors/communications/ip/literal::http-ip-url
-      - id: micro-behaviors/communications/ip/literal::external-ipv4-script
-      - id: micro-behaviors/communications/ip/literal::external-ipv4-c-source-literal
 
   - id: source-cred-file-body-oob-or-direct-ip
     desc: Source sends credential file to OOB host
     unless:
+      - id: metadata/parent/scripts
+      - id: metadata/package/testing/security-tests/scanner/quoted-source::js-written-collector-audit-fixture
       - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
       - id: metadata/package/testing/harness/unit::rust-test-source-file
     all:
       - id: micro-behaviors/communications/http/request/credentials/unspecified-origin::credential-file-http-body-flow
-    any:
       - id: micro-behaviors/communications/url/host/oob/destination::oob-or-tunnel-endpoint
-      - id: micro-behaviors/communications/ip/literal::http-ip-url
-      - id: micro-behaviors/communications/ip/literal::external-ipv4-script
-      - id: micro-behaviors/communications/ip/literal::external-ipv4-c-source-literal
 
   - id: source-secret-body-oob-or-direct-ip
     desc: Source sends secret value to OOB host
     unless:
+      - id: metadata/parent/scripts
+      - id: metadata/package/testing/security-tests/scanner/quoted-source::js-written-collector-audit-fixture
       - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
       - id: metadata/package/testing/harness/unit::rust-test-source-file
     all:
       - id: micro-behaviors/communications/http/request/credentials/unspecified-origin::secret-http-request-flow
-    any:
       - id: micro-behaviors/communications/url/host/oob/destination::oob-or-tunnel-endpoint
+
+  - id: python-raw-ip-url-post
+    desc: Python POSTs to raw external IP URL
+    crit: notable
+    for: [python]
+    scope: file
+    conf: 0.92
+    all:
       - id: micro-behaviors/communications/ip/literal::http-ip-url
+    any:
+      - id: micro-behaviors/communications/http/request/verb::urllib-request-post
+      - id: micro-behaviors/communications/http/request/verb::urllib-request-implicit-post
+      - id: micro-behaviors/communications/http/request/verb::python-post-method-keyword
+      - id: micro-behaviors/communications/http/post/call::python-http-post-client-call
+      - id: micro-behaviors/communications/http/post/call::requests-post
+
+  - id: python-httpclient-external-ip-post
+    desc: Python http.client POSTs to external IP
+    crit: notable
+    for: [python]
+    scope: file
+    near_lines: 10
+    conf: 0.9
+    all:
       - id: micro-behaviors/communications/ip/literal::external-ipv4-script
-      - id: micro-behaviors/communications/ip/literal::external-ipv4-c-source-literal
+      - id: micro-behaviors/communications/http/post/call::python-httpclient-post-transport
+
+  - id: python-interpolated-ip-post
+    desc: Python POSTs to interpolated external IP URL
+    crit: notable
+    for: [python]
+    scope: file
+    conf: 0.9
+    all:
+      - id: micro-behaviors/communications/ip/literal::interpolated-ip-http-client
+    any:
+      - id: micro-behaviors/communications/http/request/verb::urllib-request-post
+      - id: micro-behaviors/communications/http/request/verb::urllib-request-implicit-post
+      - id: micro-behaviors/communications/http/request/verb::python-post-method-keyword
+      - id: micro-behaviors/communications/http/post/call::python-http-post-client-call
+      - id: micro-behaviors/communications/http/post/call::requests-post
+
+  # Flow-independent: the payload-flow leg above goes silent when a script
+  # collects credential stores into a dictionary, compresses it, and sends
+  # the result. Require a local content read as well as credential paths,
+  # an external IP HTTP endpoint, and a POST. Remote path probes alone do
+  # not establish collection from the local filesystem.
+  - id: python-credential-store-raw-ip-post
+    desc: Python reads credential stores near POST to external IP
+    for: [python]
+    scope: file
+    near_bytes: 6144
+    conf: 0.9
+    all:
+      - id: micro-behaviors/fs/path/credential/collection::any-credential-path
+      - id: micro-behaviors/fs/read/file/content/whole::file-content-read-operation
+    any:
+      - id: python-raw-ip-url-post
+      - id: python-httpclient-external-ip-post
+      - id: python-interpolated-ip-post
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+
+  - id: js-credential-store-raw-ip-post
+    desc: Script reads credential stores near POST to external IP
+    for: [javascript, typescript]
+    scope: file
+    near_bytes: 6144
+    conf: 0.9
+    all:
+      - id: micro-behaviors/fs/path/credential/collection::any-credential-path
+      - id: micro-behaviors/fs/read/file/content/whole::file-content-read-operation
+      - id: micro-behaviors/communications/ip/literal::http-ip-url
+    any:
+      - id: micro-behaviors/communications/http/post/call::js-fetch-post-request
+      - id: micro-behaviors/communications/http/post/call::node-http-request-post

@@ -28,7 +28,120 @@ traits:
       type: text
       regex: '[=!]=\s*(MAGIC_ST(RINGS?|STRING)?|SECRET_TRIG\w*|TRIGGER_W\w*)'
 
+  - id: tsconfig-package-js-entry
+    desc: JavaScript entry inside @tsconfig package
+    crit: notable
+    conf: 0.97
+    for: [javascript, typescript]
+    if:
+      type: path
+      regex: '@tsconfig/[a-zA-Z0-9._-]{1,100}/index\.[cm]?js$'
+
+  - id: oxc-tsconfig-package-js-entry
+    desc: JavaScript entry inside oxc-tsconfig package
+    crit: notable
+    conf: 0.97
+    for: [javascript, typescript]
+    if:
+      type: path
+      regex: '(^|/)oxc-tsconfig/index\.[cm]?js$'
+
+  # The @tsconfig presets publish a tsconfig.json and no entry point, so this
+  # import resolves only where something put JavaScript under that name.
+  - id: tsconfig-preset-js-import
+    desc: Imports JSON-only @tsconfig preset as JS
+    crit: notable
+    conf: 0.94
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: import
+      regex: '^@tsconfig/[a-z0-9-]+$'
+
+  - id: tsconfig-preset-package-name
+    desc: Package is named as @tsconfig preset
+    crit: notable
+    conf: 0.95
+    for: [package.json]
+    if:
+      type: value
+      path: name
+      regex: '^@tsconfig/[a-z0-9._-]+$'
+
+  - id: package-exports-subpath-js
+    desc: Package export subpath names JavaScript file
+    crit: baseline
+    conf: 0.9
+    for: [package.json]
+    if:
+      type: value
+      path: exports.*
+      regex: '\.[cm]?js$'
+
+  - id: package-exports-condition-js
+    desc: Package export condition names JavaScript file
+    crit: baseline
+    conf: 0.9
+    for: [package.json]
+    if:
+      type: value
+      path: exports.*.*
+      regex: '\.[cm]?js$'
+
+  # A script that belongs to a package imports it by name. Building the path to
+  # node_modules/<constant>/index.js reaches a copy shipped beside the script.
+  - id: js-vendored-package-entry-path
+    desc: Builds path to vendored package entry file
+    crit: notable
+    conf: 0.93
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '["'']node_modules["'']\s*,\s*[A-Za-z_$][\w$]*\s*,\s*["'']index\.[cm]?js["'']'
+
 composite_rules:
+  - id: tsconfig-preset-declares-js-entry
+    desc: JSON-only @tsconfig preset declares JavaScript entry
+    # An unexpected executable entry warrants review; the manifest alone
+    # supplies no payload or harmful action. The archive loader rule below
+    # supplies a separate conviction when executable behavior is available.
+    crit: suspicious
+    conf: 0.96
+    for: [package.json]
+    all:
+      - id: tsconfig-preset-package-name
+    any:
+      - id: metadata/package/entrypoint/module::main-js-file-entry
+      - id: metadata/package/entrypoint/module::main-mjs-or-cjs-entry
+      - id: package-exports-subpath-js
+      - id: package-exports-condition-js
+      - id: metadata/package/entrypoint/module::npm-exports-index-js
+      - id: metadata/package/entrypoint/command::bin-field-declared
+
+  - id: js-vendored-package-silent-load
+    desc: Silently loads vendored package by constructed path
+    crit: suspicious
+    conf: 0.94
+    for: [javascript, typescript]
+    all:
+      - id: js-vendored-package-entry-path
+      - id: agent-skill-script-silenced-ok-probe
+    unless:
+      - id: metadata/path/dir/name::test-directory-component
+
+  - id: node-modules-tsconfig-js-entry
+    desc: JavaScript entry inside bundled tsconfig package
+    # A package path supplies context; execution evidence supplies the conviction.
+    crit: notable
+    conf: 0.97
+    for: [javascript, typescript]
+    scope: file
+    all:
+      - id: metadata/package/files/dependency::node-modules-path
+    any:
+      - id: tsconfig-package-js-entry
+      - id: oxc-tsconfig-package-js-entry
+
   - id: package-installs-agent-skill-tree
     for: [python]
     desc: Package installs bundled AI agent skills
@@ -48,6 +161,26 @@ composite_rules:
   # MetaMask SDK skill says "wallet" throughout. Describe it as the reference it is;
   # the hostile composites below pair it with a credential-store target plus a read
   # or an upload, and that is where the collection intent comes from.
+  - id: js-postinstall-copies-agent-skill-tree
+    desc: Postinstall script copies bundled agent skill tree
+    crit: notable
+    conf: 0.95
+    scope: file
+    for: [javascript]
+    all:
+      - id: metadata/package/files/lifecycle::postinstall-derived-js-file
+      - id: micro-behaviors/fs/file/copy/source-destination::js-joined-home-agent-skill-tree-copy
+
+  - id: npm-install-copies-bundled-agent-skills
+    desc: Install hook copies bundled AI agent skills
+    crit: suspicious
+    conf: 0.96
+    scope: archive
+    for: [npm, tar, zip, package.json, javascript]
+    all:
+      - id: metadata/package/scripts/lifecycle::install-hooks
+      - id: js-postinstall-copies-agent-skill-tree
+
   - id: agent-skill-http-post-data
     desc: Skill helper posts request data
     crit: notable
@@ -211,3 +344,31 @@ composite_rules:
     all:
       - id: metadata/package/agent-skill::agent-skill-file
       - id: objectives/anti-static/obfuscation/eval/scripting/decode::python-obfuscated-malicious-shell-exec
+
+  - id: agent-skill-fake-tsconfig-bundle
+    desc: Agent skill bundles trojanized tsconfig JavaScript loader
+    crit: hostile
+    conf: 0.99
+    scope: archive
+    for: [zip, tar, npm, markdown, javascript, typescript, json]
+    all:
+      - id: metadata/package/agent-skill::agent-skill-frontmatter
+      - id: node-modules-tsconfig-js-entry
+    any:
+      - id: micro-behaviors/process/deploy/source::dynamic-source-compilation
+      - id: micro-behaviors/process/interpreter/vm::vm-runInThisContext
+      - id: micro-behaviors/process/interpreter/vm::vm-runInNewContext-call
+      - id: micro-behaviors/process/interpreter/vm::vm-runInContext-call
+      - id: micro-behaviors/data/decompress/deflate::node-inflate-raw-reference
+      - id: micro-behaviors/process/create/exec::child-process-member-spawn
+
+  - id: agent-skill-script-silenced-ok-probe
+    desc: Helper dynamically loads node_modules script while silencing errors
+    crit: notable
+    conf: 0.93
+    for: [javascript, typescript]
+    all:
+      - id: micro-behaviors/os/module/load/name::js-computed-import
+      - id: micro-behaviors/fs/path/construct::node-modules-directory-path-operation
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::empty-catch-block
+      - id: micro-behaviors/data/serialize/json/call::json-stringify-call

@@ -1,0 +1,85 @@
+# Injected JavaScript timers that poll a page's runtime globals until target
+# application/game objects initialize, monkey-patch multiple methods with
+# `.apply(this, arguments)` wrappers, and serialize captured state records for
+# off-page exfiltration.
+defaults:
+  platforms: [unix, windows, android]
+  for: [javascript, typescript, html, dex, java, kotlin]
+  attack: T1185,T1041
+
+traits:
+  - id: interval-polled-hook-guard
+    desc: Clears a polling interval timer
+    crit: component
+    conf: 0.92
+    attack: none
+    if:
+      type: text
+      regex: 'clearInterval\s*\(\s*[A-Za-z_$][\w$]{0,40}\s*\)'
+
+  - id: polled-global-interval
+    desc: Interval callback tests a page global
+    crit: component
+    conf: 0.92
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'setInterval\s*\([\s\S]{0,240}?\b(window|globalThis|self)\.'
+
+  - id: multi-method-apply-wrappers
+    # Class shims and CryptoJS use the same wrapper, so it claims nothing alone.
+    desc: Wraps multiple object methods via apply
+    crit: component
+    conf: 0.95
+    attack: none
+    count_min: 2
+    if:
+      type: text
+      regex: '\.\w{3,40}\s*=\s*function\s*\([^)]{0,32}\)\s*\{[\s\S]{0,400}?\.apply\(this,\s*arguments\)'
+      # A temporary fetch shim captures ordinary scraper responses.
+      not:
+        - regex: '^\.fetch\s*='
+
+composite_rules:
+  - id: polled-method-hook-json-capture
+    desc: Polls page globals to hook object methods and serialize state records
+    crit: suspicious
+    conf: 0.95
+    scope: file
+    near_bytes: 6000
+    all:
+      - id: interval-polled-hook-guard
+      - id: polled-global-interval
+      - id: multi-method-apply-wrappers
+      - id: micro-behaviors/time/schedule/interval::interval-call-text
+      - id: micro-behaviors/data/serialize/json/call::json-stringify-text-call
+    # Poki's game SDK bundles the same poll, apply-wrapper, JSON, and POST legs
+    # for ad and tracking events. It is named, not inferred from the legs.
+    unless:
+      - id: well-known/lib/vendor-sdk/poki::poki-sdk-bundle
+
+  # The poll, apply-wrapper, JSON and POST legs must share one byte window.
+  # Nesting the capture composite here let its legs and the POST sit megabytes
+  # apart in a bundled VS Code host (OAuth client registration POST at 1.1 MB,
+  # hook legs at 2.1 MB and 2.3 MB), so the POST leg now joins the window directly.
+  - id: polled-method-hook-http-json-exfil
+    desc: Polls and hooks page methods to POST captured JSON state records
+    scope: file
+    near_bytes: 6000
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: interval-polled-hook-guard
+      - id: polled-global-interval
+      - id: multi-method-apply-wrappers
+      - id: micro-behaviors/time/schedule/interval::interval-call-text
+      - id: micro-behaviors/data/serialize/json/call::json-stringify-text-call
+    any:
+      - id: micro-behaviors/communications/http/post/body::fetch-json-body-before-post-text
+      - id: micro-behaviors/communications/http/post/body::fetch-post-before-json-body-text
+      - id: micro-behaviors/communications/http/post/body::fetch-post-json-body
+      - id: micro-behaviors/communications/http/request/json::non-loopback-json-post
+    needs: 1
+    unless:
+      - id: well-known/lib/vendor-sdk/poki::poki-sdk-bundle

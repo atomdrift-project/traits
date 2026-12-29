@@ -5,7 +5,7 @@ one condition. A composite combines conditions. Both can cite existing findings.
 Choose the directory and criticality from the claim. [Taxonomy](TAXONOMY.md)
 
 [Rule fields](#a-rule-file) · [Matcher index](#condition-fields) ·
-[Composition](#composition) · [Exclusions](#exclusions-and-downgrades) ·
+[Composition](#composition) · [Changes](#changes-between-two-versions) · [Exclusions](#exclusions-and-downgrades) ·
 [Verification](#verification)
 
 ## Choose a matcher
@@ -109,7 +109,15 @@ Only the fields in the first three rows can be inherited.
   All YAML files in the directory share that namespace. A filename contributes
   nothing to the ID.
 - `desc` states what matched. Prefer a short verb phrase that holds for every
-  passing case. `conf` is confidence in that claim, from 0 to 1, default 1.
+  passing case. `conf` is confidence in that claim, from 0 to 1, default 0.7.
+  State it for `suspicious` and `hostile` rules: atomscan drops findings below
+  0.65 and counts only those of 0.76 or more toward overruling its models. State
+  1 only when a false positive is impossible. A `hostile` rule at 1 must rest on
+  two kinds of evidence however it matches: text, raw, hex, and YARA searches
+  are one kind together unless they read different encodings, and a path is
+  none. Two different tree-sitter matches are enough, and so is an exact
+  SHA-256 alone. Otherwise state 0.99: atomscan blocks a file of up to 16 KB on
+  one `hostile` finding at 1, whatever its models say.
 - `crit` sets significance, default `baseline`. `component` marks incomplete
   evidence, `baseline` a nearly universal observation, and `notable` an
   observation worth seeing in a diff. `suspicious` admits plausible benign use.
@@ -732,6 +740,80 @@ To tune an existing engine finding, define a trait at its ID with `desc` and
 gates on the trait. The override adjusts the emitted finding at its original
 criticality and cannot produce a finding on its own.
 
+## Changes between two versions
+
+A rule can be about what a release changed. It cites the same findings as any
+rule and says which side of the change they are on.
+
+| Reference | Holds when |
+| --- | --- |
+| `id` | The new file has the finding |
+| `gained` | The new file has it and the old file does not |
+| `lost` | The old file has it and the new file does not |
+
+```yaml
+- id: gains-detached-launch
+  desc: Release adds a detached process launch
+  all:
+    - gained: micro-behaviors/process/daemonize
+    - gained: micro-behaviors/process/create
+```
+
+`gained` and `lost` take what `id` takes. A directory is gained when the old
+file matched nothing in it, so replacing one HTTP client with another gains
+nothing under `communications/http`. A trait on a metric is gained when the
+measure crosses its bound.
+
+Files are paired by path. An added file has no older self, so its old side is
+the removed files of its type, one of which it may be under a new name. When
+none was removed, every finding of an added file is gained.
+
+Nothing marks such a rule. Using `gained`, `lost` or a `delta.` fact, or citing
+by ID a rule that does, is enough. File it by its claim, like any other. It runs
+where there is an old side: when two versions are compared, and on each file a
+scanned patch changes. An ordinary rule's directory references skip it.
+
+In a patch, the old side is the original file when it is found beside the patch
+or in the same archive, and otherwise the old lines the patch shows. The new
+side is what rests on added lines, and what was there before. A patch may show
+only part of a file, so `delta.status` is the only `delta.` fact it has. A plain
+`.patch` file is an ordinary fixture.
+
+The rule reads one file's record. For an archive's own type, that record pools
+its members. It has no bytes to search, so it takes references and `delta.`
+facts and no other matcher, `scope`, `near_lines` or `near_bytes`. State a
+relationship between matches in an ordinary rule, then say that rule was gained.
+It sees only findings at `notable` or above, by ID or by directory, because a
+report can omit a weaker one.
+
+These facts describe the change. Read them with `type: value` or
+`type: metrics` in a trait.
+
+| Value | Content |
+| --- | --- |
+| `delta.unit` | `prerelease`, `patch`, `minor`, `major`, `same`, `downgrade`, `commit`, `pr`, or `unknown` |
+| `delta.status` | `added` or `changed` |
+| `delta.identity` | Which of `name`, `identifier`, `organization`, `team_id`, `signer`, `trust` differ |
+| `delta.values` | Paths of the parsed values that differ |
+
+| Metric | Measure |
+| --- | --- |
+| `delta.steps` | How many of the unit: 5.4 to 5.6 is 2 minor steps |
+| `delta.files_added`, `_removed`, `_changed`, `_unchanged`, `_touched` | Files in the whole change |
+| `delta.overall_roc`, `delta.scope_roc.<scope>` | Share of the content that differs, 0 to 1 |
+| `delta.lost.hostile`, `delta.lost.suspicious` | Findings the whole change removed |
+| `delta.old.<metric>` | A moved metric's old value |
+| `delta.growth.<metric>` | Its new value over its old |
+
+The publisher picks the version number. A rule that names a mechanism should not
+soften because the release calls itself a minor one.
+
+`cleave diff OLD NEW` shows what each file gained and lost, and what these rules
+say of it. `cleave test-rules --rules ID OLD NEW` says which condition failed and
+why. A fixture is a directory `testdata/<severity>/<case>.diff` holding `old/`
+and `new/`. Its severity is the worst finding about the change, and `baseline`
+when there is none.
+
 ## Exclusions and downgrades
 
 | Directive | Operand | Effect |
@@ -808,8 +890,9 @@ selected cleave binary. Run it from the complete checkout. Select changed rules
 and their consumers with `test-rules --rules` while keeping the complete trait
 registry loaded. Use the [validation and fixture instructions](README.md#validation)
 when adding samples or recording a baseline failure. Unknown matchers and
-fields fail validation. During normal scanning, a build that supports
-forward-compatible loading skips an unparseable rule file with a warning.
+fields fail validation, though not `validate --soft`. During normal scanning a
+build skips the whole file that uses one, silently, so a rule for a newer build
+does no harm to an older one. A malformed file is skipped with a warning.
 Use the build that will run the rules.
 
 Validation checks regex cost, AST grammar and query cost, and whole-rule

@@ -4,6 +4,29 @@ defaults:
   crit: notable
   for: [text, python]
 traits:
+  - id: tsv-http-request-corpus
+    desc: Tab-separated HTTP request corpus rows
+    for: [text, javascript]
+    # Count request rows together, including extension HTTP methods.
+    count_min: 10
+    if:
+      type: text
+      regex: '(?m)^[^\t\r\n]{1,64}\t[^\r\n]{0,120}\b[A-Z]{3,10}\t[^\r\n]{0,80}/'
+    unless:
+      # Engine import IDs normalize the optional node: prefix.
+      - id: metadata/import/npm/child_process
+  # A request row on the first line is a syntax error in JavaScript, so a TSV
+  # typed as a script by its payloads cannot run. Scripts that only embed
+  # request rows in a string do not match.
+  - id: tsv-http-request-first-row
+    desc: File opens with TSV HTTP request row
+    for: [text, javascript]
+    if:
+      # Text facts anchor \A to each extracted string, so an embedded table
+      # would match. Only raw bytes give the position within the file.
+      type: raw
+      offset_range: [0, 96]
+      regex: '\A[\w.-]{1,64}\t(GET|POST|PUT|HEAD)\t/'
   - id: http-request-placement-records
     desc: Repeated HTTP payload placement fields
     for: [text]
@@ -31,30 +54,163 @@ traits:
     if:
       type: text
       regex: '(?m)^\{"id": "[^"\n]{1,80}", "set": "[a-z]{3,6}", "cat": '
+  # Compact JSON rows from an OWASP CRS-style replay set: an optional tag, then id, category, method.
+  - id: crs-json-request-records
+    desc: Repeated compact JSON HTTP request records
+    for: [text, python, php, javascript, shell, data, json, lua]
+    count_min: 3
+    if:
+      type: text
+      regex: '(?m)^[A-Z]{0,8} ?\{"id":"[^"\n]{1,80}","category":"[^"\n]{1,60}","method":"[A-Z]{0,10}",'
+  # WAF request corpora also arrive as TSV rows or CRS EVAL JSON lines.
+  - id: waf-http-request-corpus-rows-evidence
+    crit: component
+    desc: HTTP request corpus rows or eval records
+    for: [text, javascript, php, python]
+    if:
+      type: yara
+      source: |
+        rule waf_request_corpus_rows {
+          strings:
+            $tsv = /(?m)^[^\t\r\n]{1,64}\t([^\t\r\n]{1,40}\t){0,2}(GET|POST|PUT|HEAD|DELETE|PATCH|OPTIONS)\t([^\t\r\n]{1,40}\t){0,3}\//
+            $crs = /(?m)^EVAL \{"id":"/
+            $replay = /(?m)^crs-[0-9]{6}-[0-9]{1,3} [A-Z]{3,4} /
+          condition:
+            #tsv >= 10 or #crs >= 3 or #replay >= 3
+        }
+  # CRS replay logs print one request per line: id, method, path, then the
+  # matched rule numbers. Several such lines mean a WAF replay corpus.
+  - id: crs-replay-log-records
+    desc: Repeated CRS replay log request lines
+    for: [text, python, shell, data]
+    count_min: 3
+    if:
+      type: text
+      regex: '(?m)^crs-[0-9]{6}-[0-9]{1,3} [A-Z]{3,4} '
+  - id: waf-eval-corpus-seed-source
+    desc: References seed attack JSONL corpus
+    for: [python]
+    if:
+      type: text
+      substr: seed-attacks.jsonl
+  - id: waf-eval-corpus-batch-format
+    desc: Writes numbered eval request batches
+    for: [python]
+    if:
+      type: text
+      substr: batch-%02d.json
+  - id: waf-eval-corpus-request-array
+    desc: Describes evalRequest request array
+    for: [python]
+    if:
+      type: text
+      substr: evalRequest
+  - id: python-seed-attack-categories
+    desc: Python declares attack category table
+    for: [python]
+    if:
+      type: text
+      regex: '\bCATEGORIES\s*=\s*\['
+  - id: python-public-waf-source-table
+    desc: Python defines public WAF payload source list
+    for: [python]
+    if:
+      type: text
+      regex: '\bSOURCES\s*=\s*\['
+  - id: python-public-waf-source-names
+    desc: Python names public WAF payload dataset
+    for: [python]
+    if:
+      type: text
+      substr: waf-bypass
+  - id: public-waf-dataset-names
+    desc: Names public WAF payload datasets
+    for: [markdown, text]
+    if:
+      type: text
+      regex: '(?i)(PayloadsAllTheThings|waf-bypass|fuzzdb|SecLists)'
+  - id: waf-dataset-source-table-row
+    desc: Markdown table with GitHub repository links
+    for: [markdown, text]
+    count_min: 5
+    if:
+      type: text
+      regex: '(?m)^\|[^\n]{1,120}\|[^\n]{0,120}github\.com/[^\n]{1,120}\|'
   - id: python-corpus-process-call
     crit: baseline
     desc: Calls process APIs
     for: [python]
+    # Inspect this Python tree: decoded payload strings are corpus data.
     if:
-      type: symbol
+      type: tree-sitter
       kind: call
-      regex: '^(os\.(system|popen)|subprocess\.[A-Za-z_]{1,30})$'
-  - id: python-corpus-eval-call
-    crit: baseline
-    desc: Calls dynamic code evaluation
-    for: [python]
-    if:
-      type: symbol
-      kind: call
-      regex: '^(exec|eval)$'
+      regex: '^(os\.(system|popen)|subprocess\.[A-Za-z_]{1,30})\s*\('
+    # A Python snippet carved from a quoted payload is not a host call.
+    unless:
+      - id: metadata/parent/scripts::python
   - id: python-corpus-network-call
     crit: baseline
     desc: Calls HTTP request APIs
     for: [python]
+    # Inspect this Python tree: decoded payload strings are corpus data.
+    if:
+      type: tree-sitter
+      kind: call
+      regex: '^(requests\.(get|post)|urllib\.request\.urlopen)\s*\('
+    # A Python snippet carved from a quoted payload is not a host call.
+    unless:
+      - id: metadata/parent/scripts::python
+  # Atomic spelling counts: count_min over a regex alternation may count
+  # repeated matches of one alternative, so each spelling gets its own trait
+  # and the composite accepts any one of them.
+  - id: python-expected-rule-lists
+    desc: Scenarios list the expected rules
+    for: [python]
+    count_min: 3
+    if:
+      type: text
+      regex: '\bexpected_rules\s*=\s*[\[(]'
+      exclude_comments: true
+  - id: python-expected-detection-lists
+    desc: Scenarios list the expected detections
+    for: [python]
+    count_min: 3
+    if:
+      type: text
+      regex: '\bexpected_detections\s*=\s*[\[(]'
+      exclude_comments: true
+  - id: python-expected-alert-lists
+    desc: Scenarios list the expected alerts
+    for: [python]
+    count_min: 3
+    if:
+      type: text
+      regex: '\bexpected_alerts\s*=\s*[\[(]'
+      exclude_comments: true
+  - id: python-attack-record-calls
+    desc: Builds attack records
+    for: [python]
+    count_min: 3
     if:
       type: symbol
       kind: call
-      regex: '^(requests\.(get|post)|urllib\.request\.urlopen)$'
+      exact: Attack
+  - id: python-attack-scenario-calls
+    desc: Builds named attack scenario records
+    for: [python]
+    count_min: 3
+    if:
+      type: symbol
+      kind: call
+      exact: AttackScenario
+  - id: python-attack-case-calls
+    desc: Builds named attack case records
+    for: [python]
+    count_min: 3
+    if:
+      type: symbol
+      kind: call
+      exact: AttackCase
   # Zion-style regression corpora: a builder whose docstring names the WAF
   # regression corpus, and JSON records labeled with an attack category,
   # a malicious kind, and a payload string. Payloads are detector inputs.
@@ -71,6 +227,17 @@ traits:
     if:
       type: text
       regex: '"category": "[a-z]{2,20}",\s*"kind": "mal",\s*"payload":'
+  # A WAF evaluation log: each line replays one request record as
+  # EVAL {"id":...,"category":"value:...","value":...,"attack":...}. The
+  # value is an attack string given as data to the detector, not sent. A
+  # few such lines are not a corpus, so require many.
+  - id: waf-eval-record-line
+    desc: Repeated WAF evaluation record lines
+    for: [text, python, json, data]
+    count_min: 25
+    if:
+      type: text
+      regex: '^EVAL \{"id":"[a-z0-9-]{1,60}","category":"value:[a-z0-9-]{1,40}","method":"'
   # Laravel model factories and demo-data seeders build rows of sample traffic
   # (traversal and SQLi probes among them) that populate tests and dashboards.
   # The probes are stored as row data, never requested.
@@ -102,8 +269,130 @@ traits:
     if:
       type: text
       substr: 'use Illuminate\Support\Facades\Schema;'
+  # PHP WAF admin guides map each detector ID to prose, an example payload
+  # string, and its consequence; the categories table names attack classes.
+  # The strings are displayed and tested, never executed.
+  - id: php-waf-rule-guide-id-map
+    desc: PHP rule IDs map to example arrays
+    crit: notable
+    for: [php]
+    count_min: 5
+    if:
+      type: text
+      regex: '''[A-Z]{2,10}-[0-9]{3}''\s*=>\s*\['
+  - id: php-waf-rule-guide-category-map
+    desc: PHP WAF category table names attack classes
+    crit: notable
+    for: [php]
+    count_min: 5
+    if:
+      type: text
+      regex: '''[a-z][a-z_]{1,18}''\s*=>\s*\['
+  - id: rust-waf-engine-new-transaction
+    desc: Rust code opens a WAF engine transaction
+    for: [rust]
+    crit: component
+    if:
+      type: text
+      substr: '.new_transaction()'
+  - id: rust-waf-engine-process-uri
+    desc: Rust code submits a URI to WAF
+    for: [rust]
+    crit: component
+    if:
+      type: text
+      substr: '.process_uri('
+  - id: rust-waf-engine-process-headers
+    desc: Rust code runs WAF request-header inspection
+    for: [rust]
+    crit: component
+    if:
+      type: text
+      substr: '.process_request_headers('
+  # Go source whose payload tables are request paths grouped by attack class,
+  # such as `xssPayloads = []string{...}` or `webshellPaths = []string{...}`.
+  - id: go-attack-request-table
+    desc: Go request-path table grouped by attack class
+    for: [go]
+    crit: notable
+    if:
+      type: text
+      regex: '(?m)^\s*(var\s+)?\w{0,24}(Payloads|Paths)\s*=\s*\[\]string\{'
+  # Go format string for a combined access-log line ("... HTTP/1.1" status size).
+  - id: go-access-log-line-writer
+    desc: Go formats combined access-log line
+    for: [go]
+    crit: notable
+    if:
+      type: text
+      substr: '] "%s %s HTTP/1.1" %d %d'
+  # Go code that opens a raw network connection or an outbound HTTP request.
+  # Used only as an unless guard, so it stays a component finding.
+  - id: go-network-dial-call
+    desc: Go dials a raw network connection
+    for: [go]
+    crit: component
+    if:
+      type: text
+      regex: '\b(net\.Dial(Timeout|Context)?|grpc\.Dial|websocket\.Dial)\('
+  - id: go-http-client-call
+    desc: Go issues an outbound HTTP request
+    for: [go]
+    crit: component
+    if:
+      type: text
+      regex: '\bhttp\.(Get|Post|NewRequest|Client)'
+  # Dashboard demo fixtures replay aggregated HAR attack events as UI data.
+  - id: js-malicious-events-field
+    desc: Malicious events field in demo dataset
+    for: [javascript, typescript]
+    if:
+      type: text
+      substr: '"maliciousEvents"'
+  - id: js-aggregated-event-type
+    desc: Aggregated attack event type in fixture
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '"eventType":\s*"AGGREGATED"'
+  - id: js-har-source-payload
+    desc: HAR source field inside recorded payload
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: 'source\\?":\\?"HAR'
+  # Java detector benchmarks keep attack-class request rows and publish them
+  # as synthetic traffic records rather than fetching the probe URLs.
+  - id: java-attack-class-request-row
+    desc: Java attack-class HTTP request table row
+    for: [java]
+    if:
+      type: text
+      regex: '\{"(LFI|SQLi|XSS)[^"]{0,16}",\s*"(GET|POST)"'
+  - id: java-kafka-producer-client
+    desc: Java Kafka producer client reference
+    for: [java]
+    if:
+      type: text
+      substr: KafkaProducer
 
 composite_rules:
+  # Any one spelling of the expected-rule list, at the count above.
+  - id: python-attack-expected-rules
+    desc: Scenarios list the rules expected to fire
+    for: [python]
+    any:
+      - id: python-expected-rule-lists
+      - id: python-expected-detection-lists
+      - id: python-expected-alert-lists
+  # Any one record-class name, at the count above.
+  - id: python-attack-scenario-record
+    desc: Builds named attack scenario records
+    for: [python]
+    any:
+      - id: python-attack-record-calls
+      - id: python-attack-scenario-calls
+      - id: python-attack-case-calls
   - id: php-laravel-factory-file
     desc: Laravel model factory class file
     for: [php]
@@ -125,6 +414,13 @@ composite_rules:
     any:
       - id: php-laravel-factory-file
       - id: php-demo-dataset-seeder
+  - id: php-waf-rule-guide-catalog
+    desc: PHP WAF rule guide quotes attack examples as data
+    for: [php]
+    crit: exception
+    all:
+      - id: php-waf-rule-guide-id-map
+      - id: php-waf-rule-guide-category-map
 
   - id: attack-collection-or-waf-corpus
     desc: Attack payload collection or labeled WAF request corpus
@@ -132,9 +428,14 @@ composite_rules:
     crit: exception
     any:
       - id: metadata/format/security-corpus/payload::attack-payload-corpus
-      - id: waf-request-corpus-context
+      - id: labeled-waf-request-corpus
+      - id: python-waf-request-corpus-generator
       - id: waf-category-payload-record
+      - id: waf-eval-record-line
       - id: python-waf-regression-corpus-docstring
+      - id: php-waf-rule-guide-catalog
+      - id: crs-json-request-records
+      - id: crs-replay-log-records
   - id: labeled-waf-request-corpus
     desc: Labeled HTTP request corpus for WAF evaluation
     for: [text]
@@ -149,11 +450,145 @@ composite_rules:
       - id: python-jsonl-record-serialization
     unless:
       - id: python-corpus-process-call
-      - id: python-corpus-eval-call
+      - id: micro-behaviors/process/interpreter/eval/python-builtins::python-corpus-eval-call
       - id: python-corpus-network-call
+  # A detection product's traffic simulator writes attack requests into sample
+  # logs and names the rules that must catch each one. No request is sent, so
+  # any network, process, or evaluation call disqualifies the module.
+  - id: python-attack-log-simulator
+    desc: Offline Python attack scenarios list expected detections
+    for: [python]
+    crit: exception
+    all:
+      - id: python-attack-expected-rules
+      - id: python-attack-scenario-record
+    unless:
+      - id: python-corpus-process-call
+      - id: micro-behaviors/process/interpreter/eval/python-builtins::python-corpus-eval-call
+      - id: python-corpus-network-call
+      - id: metadata/import/python/subprocess
+      - id: metadata/import/python/socket
+      - id: metadata/import/python/requests
+      - id: metadata/import/python/httpx
+      - id: metadata/import/python/urllib
+  - id: js-aggregated-har-attack-event-fixture
+    desc: UI fixture lists aggregated HAR attack events
+    for: [javascript, typescript]
+    crit: exception
+    all:
+      - id: js-malicious-events-field
+      - id: js-aggregated-event-type
+      - id: js-har-source-payload
+  - id: java-attack-traffic-benchmark
+    desc: Java benchmark publishes attack-class traffic rows
+    for: [java]
+    crit: exception
+    all:
+      - id: java-attack-class-request-row
+      - id: java-kafka-producer-client
+  # A Go traffic generator keeps its attack request tables and writes the
+  # simulated access-log lines to local files. Nothing in the file dials a
+  # connection, issues an HTTP request, or runs a process to deliver them.
+  - id: go-attack-log-simulator
+    desc: Offline Go simulator writes attack access-log lines
+    for: [go]
+    crit: exception
+    all:
+      - id: go-attack-request-table
+      - id: go-access-log-line-writer
+    unless:
+      - id: go-network-dial-call
+      - id: go-http-client-call
+      - id: micro-behaviors/process/create/subprocess/launch::go-command-start
+  - id: waf-http-request-corpus-rows
+    desc: HTTP request corpus rows or eval records
+    crit: notable
+    for: [text, javascript, php, python]
+    all:
+      - id: waf-http-request-corpus-rows-evidence
+    unless:
+      - id: python-corpus-process-call
+      - id: micro-behaviors/process/interpreter/eval/python-builtins::python-corpus-eval-call
+      - id: python-corpus-network-call
+      - id: metadata/import/npm/child_process
+
+  - id: tsv-http-request-corpus-file
+    desc: Whole file is a tab-separated HTTP request corpus
+    crit: exception
+    for: [text, javascript]
+    all:
+      - id: tsv-http-request-first-row
+      - id: tsv-http-request-corpus
   - id: waf-request-corpus-context
     desc: WAF request records or their offline generator
     crit: exception
+    for: [text, python, javascript]
     any:
       - id: labeled-waf-request-corpus
       - id: python-waf-request-corpus-generator
+      - id: tsv-http-request-corpus
+      - id: crs-json-request-records
+  # A Rust benchmark, example, or test that feeds requests to an in-process WAF
+  # engine. The probe is inspected locally; nothing is sent over a socket.
+  - id: rust-waf-engine-driver
+    desc: Rust code drives an in-process WAF engine
+    for: [rust]
+    crit: notable
+    all:
+      - id: rust-waf-engine-new-transaction
+      - id: rust-waf-engine-process-uri
+      - id: rust-waf-engine-process-headers
+
+  - id: python-waf-eval-corpus-builder
+    desc: Python samples attack corpus into eval request batches
+    crit: notable
+    for: [python]
+    all:
+      - id: waf-eval-corpus-seed-source
+      - id: waf-eval-corpus-batch-format
+    any:
+      - id: waf-eval-corpus-request-array
+
+  - id: python-seed-attack-extractor
+    desc: Python extracts public attack samples into seed corpus
+    crit: notable
+    for: [python]
+    all:
+      - id: waf-eval-corpus-seed-source
+      - id: python-seed-attack-categories
+
+  - id: python-public-waf-source-context
+    desc: Python list of public WAF payload sources
+    crit: notable
+    for: [python]
+    all:
+      - id: python-public-waf-source-table
+      - id: python-public-waf-source-names
+
+  - id: waf-dataset-source-index
+    desc: Markdown table of public WAF payload dataset sources
+    crit: notable
+    for: [markdown, text]
+    all:
+      - id: waf-dataset-source-table-row
+      - id: public-waf-dataset-names
+
+  - id: waf-dataset-source-context
+    desc: Public WAF payload dataset index or extractor
+    crit: exception
+    for: [markdown, text, python]
+    any:
+      - id: waf-dataset-source-index
+      - id: python-public-waf-source-context
+      - id: python-seed-attack-extractor
+
+  # File scope carries recorded-data context into anonymous PHP views.
+  - id: js-aggregated-har-event-fixture
+    desc: Aggregated HAR attack events in fixture
+    crit: notable
+    for: [javascript, typescript, php]
+    scope: file
+    all:
+      - id: js-malicious-events-field
+      - id: js-aggregated-event-type
+      - id: js-har-source-payload

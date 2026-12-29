@@ -4,6 +4,15 @@ defaults:
   crit: notable
 
 traits:
+  # Bundled (webpack) code keeps the chmod and the exec adjacent but defeats
+  # the syntax-tree rules below through size alone.
+  - id: node-chmod-then-exec-text
+    desc: Sets executable mode, then runs the file
+    conf: 0.9
+    if:
+      type: text
+      regex: 'chmodSync\(\w{1,12},\s*(511|493)\),[^;{}]{0,50}\.exec(File)?\('
+
   - id: node-write-temp-response-body
     desc: Writes response body to temporary directory
     if:
@@ -38,6 +47,36 @@ traits:
             - call: '(^|\.)(join|resolve)$'
               arguments: [0, 1, 2]
 
+  # The OS temp directory (os.tmpdir) is the usual root when a downloaded
+  # stage is written directly beside its name instead of into mkdtemp.
+  - id: node-spawn-tmpdir-program
+    desc: Spawns program under OS temp directory
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)(spawn|spawnSync|execFile|execFileSync|exec)$'
+      arg:
+        index: 0
+        from:
+          call: '(^|\.)tmpdir$'
+          through:
+            - call: '(^|\.)(join|resolve)$'
+              arguments: [0, 1, 2]
+
+  # A downloaded executable or script staged under the OS temp directory.
+  # The name can sit inside a nested callback, where value flow does not reach,
+  # so the path spelling supplies the staging evidence.
+  - id: node-temp-exe-path
+    desc: Node temp path names executable
+    if:
+      type: text
+      regex: '(?i)(os\.)?tmpdir\(\s*\)[^\n]{0,120}\.(exe|bat|cmd|ps1)["''`]'
+  - id: node-temp-script-path
+    desc: Node temp path names script
+    if:
+      type: text
+      regex: '(?i)(os\.)?tmpdir\(\s*\)[^\n]{0,120}\.(js|mjs|sh|py)["''`]'
+
   - id: node-write-chmod-spawn-same-path
     desc: Writes and runs the same path
     if:
@@ -61,3 +100,16 @@ traits:
           (#eq? @path @chmod_path)
           (#eq? @path @spawn_path))
 
+
+composite_rules:
+  # Installers and droppers share this shape: a remote .sh address, a file
+  # write and a shell launch in one short routine (setup-nim-action runs the
+  # official choosenim installer this way). The host decides which it is.
+  - id: node-remote-shell-script-save-run
+    desc: Remote shell script URL near file write and shell launch
+    conf: 0.85
+    near_bytes: 1024
+    all:
+      - id: micro-behaviors/os/package-manager/run/editor-terminal::remote-shell-script-url
+      - id: micro-behaviors/fs/write/file/full/call::write-file-sync
+      - id: metadata/lang/source/syntax/command/launch::shell-script-launch-text

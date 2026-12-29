@@ -1,0 +1,68 @@
+# Python runtime modules that skip CI runners and containers before reporting
+# host information over HTTP. Build-hook setup.py variants are judged by the
+# setup-specific rule, so one file is counted once.
+defaults:
+  platforms: [unix, windows]
+  for: [python]
+  attack: T1497.001,T1082,T1041
+
+composite_rules:
+  # Keep the smaller gate available to suppressors so their expansion stays
+  # under the unless cap.
+  - id: python-ci-container-gate
+    desc: Python module checks for several CI providers and container markers
+    crit: notable
+    conf: 0.9
+    scope: file
+    all:
+      - id: micro-behaviors/os/env/cicd/runner::multi-ci-provider-env-refs-three-plus
+      - id: micro-behaviors/fs/proc/container::multi-marker-runtime-detection
+
+  - id: python-hostname-query-any
+    desc: Python module queries hostname or Windows domain variable
+    crit: component
+    any:
+      - id: micro-behaviors/os/sysinfo/hostname/query::python-socket-gethostname
+      - id: micro-behaviors/os/sysinfo/hostname/query::python-os-uname-nodename
+      - id: micro-behaviors/os/sysinfo/hostname/query::python-host-name-mapping-call
+      - id: micro-behaviors/os/sysinfo/hostname/query::getfqdn
+      - id: micro-behaviors/os/sysinfo/hostname/query::python-hostname-lookup-in-conditional
+      - id: micro-behaviors/os/sysinfo/hostname/query::cross-lang-hostname-call
+      - id: micro-behaviors/os/sysinfo/hostname/query::windows-logonserver-env-name
+      - id: micro-behaviors/os/sysinfo/hostname/query::windows-userdomain-env-name
+      - id: micro-behaviors/os/sysinfo/hostname/query::windows-userdnsdomain-env-name
+
+  # A gated hostname beacon can use either HTTP exchange evidence or the
+  # direct Python request call.
+  - id: python-ci-container-gated-host-beacon
+    desc: CI/container-aware module contains encoded host-beacon logic
+    crit: hostile
+    conf: 0.94
+    scope: file
+    all:
+      - id: python-ci-container-gate
+      - id: micro-behaviors/data/encode/base64/primitive
+      - id: python-hostname-query-any
+    any:
+      - id: micro-behaviors/communications/http/client/exchange
+      - id: micro-behaviors/communications/http/request/client/call::request-python
+    unless:
+      - id: python-ci-container-credential-post-evidence
+      - id: metadata/build/pip::root-setup-py
+
+  # Host-profile reporting covers modules that send encoded platform details
+  # without a separate hostname query. Hostname beacons use the rule above.
+  - id: python-ci-container-gated-host-profile-beacon
+    desc: CI/container-gated module sends encoded host profile over HTTP
+    crit: hostile
+    conf: 0.94
+    scope: file
+    all:
+      - id: python-ci-container-gate
+      - id: micro-behaviors/communications/http/client/exchange
+      - id: micro-behaviors/data/encode/base64/primitive
+      - id: micro-behaviors/os/sysinfo/platform/host
+    unless:
+      - id: python-hostname-query-any
+      - id: python-ci-container-credential-post-evidence
+      - id: metadata/build/pip::root-setup-py

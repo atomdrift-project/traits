@@ -46,18 +46,18 @@ traits:
       regex: 'claudeAiOauth.{0,80}accessToken.{0,40}refreshToken'
 
   # A script that tests command output for a Claude OAuth access (oat01) or
-  # refresh (ort01) token prefix with indexOf is checking captured output for
-  # a live login. The sw-rpc worm arms its SOCKS5 hook on that test. A
+  # refresh (ort01) token prefix with indexOf or includes checks captured text
+  # for a possible login. The sw-rpc worm arms its SOCKS5 hook on that test. A
   # startsWith check on a token it has already read does not match.
   - id: claude-oauth-token-prefix-output-check
-    desc: Tests output for Claude OAuth token prefix
+    desc: Tests text for Claude OAuth token prefix
     crit: notable
     conf: 0.93
     attack: none
     for: [javascript, typescript]
     if:
       type: text
-      regex: "indexOf\\(['\"]sk-ant-o(at|rt)01-['\"]\\)"
+      regex: '\b(indexOf|includes)\(\s{0,8}["'']sk-ant-o(at|rt)01-["'']\s{0,8}\)'
 
   - id: codex-oauth-access-and-refresh-parse
     desc: Parses Codex access and refresh tokens
@@ -187,6 +187,58 @@ traits:
       exclude_comments: true
       regex: '\b(CLAUDE_CODE_OAUTH_TOKEN|CODEX_OAUTH_ACCESS_TOKEN|CODEX_AUTH_JSON_B64)\s{0,4}=[^=>]'
 
+  # The Codex refresh posts to the issuer constant the CLI imports, so the
+  # literal-host atoms above never see the URL. Same first-party round trip.
+  - id: codex-oauth-issuer-refresh-post
+    desc: Codex refresh posts to OpenAI issuer
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: text
+      substr: '${CODEX_OAUTH_ISSUER}/oauth/token'
+
+  # Agent-app integrations probe whether the user is signed in to each coding
+  # agent CLI. They check fixed locations and return status booleans rather than
+  # collecting credential contents to send elsewhere.
+  - id: coding-agent-auth-probe-functions
+    desc: Defines multiple coding agent auth probes
+    crit: notable
+    conf: 0.95
+    for: [javascript, typescript]
+    count_min: 2
+    if:
+      type: text
+      regex: '\bprobe[A-Z]\w*Auth\s*[=(]'
+
+  - id: coding-agent-auth-probe-result-field
+    # Analytics events carry the same field, so it reports only beside probes.
+    desc: Returns authentication status result fields
+    crit: component
+    conf: 0.9
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\b(authenticated|authSource)\s*:'
+
+  - id: coding-agent-auth-probe-http-send
+    desc: Calls an HTTP send API
+    crit: component
+    conf: 0.9
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      regex: '^(got|https?\.request)$'
+
+  - id: coding-agent-auth-probe-socket-send
+    desc: Opens a network socket connection
+    crit: component
+    conf: 0.9
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\b(net|tls)\.connect\s*\('
+
 composite_rules:
   - id: claude-keychain-password-read-bin
     desc: Claude Code keychain service near password query
@@ -241,6 +293,9 @@ composite_rules:
       # the user's own Codex/Claude session stores is its stated function.
       - id: well-known/app/development/codeam-cli::codeam-cli-bundle-content-context
       - id: well-known/app/ai/coding-agent/jcode::jcode-cli-context
+      # Happy CLI status/usage probes read the local stores of the agents it
+      # runs, including Claude Code, Codex, and Gemini.
+      - id: well-known/app/ai/tool-server/happy-cli::benign-application-context
 
   - id: multi-ai-agent-auth-artifact-catalog
     desc: File reads near cross-agent authentication paths
@@ -255,7 +310,9 @@ composite_rules:
       - id: micro-behaviors/fs/path/credential/ai-agent::codex-auth-artifact-path
       - id: micro-behaviors/fs/path/credential/ai-agent::claude-auth-artifact-path
       - id: micro-behaviors/fs/path/credential/ai-agent::copilot-hosts-auth-artifact-path
+      - id: micro-behaviors/fs/path/credential/ai-agent::copilot-joined-auth-artifact-path
       - id: micro-behaviors/fs/path/credential/ai-agent::kiro-sso-auth-artifact-path
+      - id: micro-behaviors/fs/path/credential/ai-agent::grok-auth-artifact-path
       - id: micro-behaviors/fs/path/credential/password-store::gemini-workspace-auth-artifact-path
       # The CLI stores its OAuth credentials separately from workspace tokens.
       # This existing atom covers joined and full paths across source languages.
@@ -266,6 +323,7 @@ composite_rules:
       # credentials for multiple AI agents across seats and sessions.
       - id: well-known/app/ai/coding-agent/jcode::jcode-cli-context
       - id: well-known/app/development/codeam-cli::codeam-cli-bundle-content-context
+      - id: well-known/app/ai/tool-server/happy-cli::benign-application-context
 
   - id: multi-ai-agent-config-artifact-catalog
     desc: File reads near cross-agent configuration paths
@@ -287,6 +345,7 @@ composite_rules:
       # credentials for multiple AI agents across seats and sessions.
       - id: well-known/app/ai/coding-agent/jcode::jcode-cli-context
       - id: well-known/app/development/codeam-cli::codeam-cli-bundle-content-context
+      - id: well-known/app/ai/tool-server/happy-cli::benign-application-context
 
   - id: multi-ai-agent-credential-collection-catalog
     desc: Agent auth/config catalogs near file reads
@@ -296,6 +355,8 @@ composite_rules:
     all:
       - id: multi-ai-agent-auth-artifact-catalog
       - id: multi-ai-agent-config-artifact-catalog
+    unless:
+      - id: coding-agent-auth-status-probe
 
   # Copies a host agent's stored token into a secret that the same code sends
   # to a remote API. A first-party refresh elsewhere in the file does not clear
@@ -320,6 +381,8 @@ composite_rules:
   # (A prior intermediate that was only "any HTTP POST client" falsely labeled
   # every fetch/requests POST as credential-access AI exfil.)
   - id: ai-agent-artifact-upload
+    for: [javascript, typescript, python, shell, powershell]
+    scope: leaf
     desc: Uploads collected AI-agent authentication artifacts in an HTTP body
     crit: hostile
     conf: 0.99
@@ -341,13 +404,15 @@ composite_rules:
       # console.anthropic.com — both are the same first-party token endpoint.
       # Kiro gateways refresh the local SSO token against Kiro's own issuer
       # and AWS IAM Identity Center OIDC -- same first-party round-trip.
-      - id: micro-behaviors/communications/http/services/ai/openai::oauth-token-endpoint
+      # The authentication-host atom also matches its /oauth/token URL.
       - id: micro-behaviors/communications/http/services/ai/openai::authentication-host
       - id: micro-behaviors/communications/http/services/ai/anthropic::first-party-oauth-token-context
       - id: micro-behaviors/communications/http/services/kiro::desktop-social-refresh-endpoint
       - id: micro-behaviors/communications/http/services/aws/platform::oidc-regional-token-endpoint
       - id: gemini-workspace-token-refresh-context
       - id: google-oauth-token-refresh-context
+      - id: codex-oauth-issuer-refresh-post
+      - id: objectives/credential-access/dev-tools/ai/usage-reader::grok-guarded-oidc-usage-reader
       # Test modules mock the token refresh round trip: a fake urlopen, a
       # fabricated credentials file, and a refresh_token body. The mock never
       # reaches a third-party host, so test paths do not convict.
@@ -488,17 +553,69 @@ composite_rules:
       # transfer. Require the code that gates the local-login handoff too.
       - id: well-known/app/ai/coding-agent/reason-machines::reason-local-login-token-handoff
 
+  - id: coding-agent-auth-probe-status-result
+    desc: Coding agent auth probes return status fields
+    crit: notable
+    conf: 0.95
+    for: [javascript, typescript]
+    scope: file
+    all:
+      - id: coding-agent-auth-probe-functions
+      - id: coding-agent-auth-probe-result-field
+
+  - id: coding-agent-auth-status-probe
+    desc: Module probes coding agent authentication status
+    crit: exception
+    conf: 0.96
+    all:
+      - id: coding-agent-auth-probe-functions
+      - id: coding-agent-auth-probe-status-result
+    unless:
+      - id: micro-behaviors/communications/http/request/client/exchange::module-execution-http-call
+      - id: coding-agent-auth-probe-http-send
+      - id: coding-agent-auth-probe-socket-send
+
+  # The join-built, bare-literal and safeRead spellings fit one campaign
+  # family; real stealers also sweep full-path and concatenated stores
+  # (`os.homedir() + '/.claude/.credentials.json'`, an array mapped over
+  # readFileSync). Group alternative spellings per agent family in
+  # micro-behaviors/fs/path/credential/ai-agent so a single agent store
+  # cannot satisfy `needs: 2` twice.
   - id: multi-coding-agent-auth-harvest
-    desc: Reads auth stores across multiple AI coding agents
+    desc: File read near multiple AI agent auth store references
     crit: suspicious
-    conf: 0.97
+    conf: 0.95
     attack: T1552.001
     for: [javascript, typescript]
     near_bytes: 4096
     all:
-      - id: micro-behaviors/fs/path/credential/ai-agent::codex-auth-json-path-join
-      - id: micro-behaviors/fs/path/credential/ai-agent::claude-cli-oauth-credentials-file
-      - id: micro-behaviors/fs/read/file/target::agent-auth-json-raw-read
+      - id: micro-behaviors/fs/read/file/content/whole::file-content-read-operation
+    needs: 2
+    any:
+      - id: micro-behaviors/fs/path/credential/ai-agent::codex-agent-auth-store-reference
+      - id: micro-behaviors/fs/path/credential/ai-agent::claude-agent-auth-store-reference
+      - id: micro-behaviors/fs/path/credential/ai-agent::copilot-agent-auth-store-reference
+      - id: micro-behaviors/fs/path/credential/ai-agent::kiro-sso-auth-artifact-path
+      - id: micro-behaviors/fs/path/credential/ai-agent::gemini-agent-auth-store-reference
+      - id: micro-behaviors/fs/path/credential/ai-agent::grok-auth-artifact-path
+    unless:
+      # Legitimate coding-agent harnesses and CLI packages manage or link
+      # credentials for multiple AI agents across seats and sessions.
+      - id: objectives/discovery/account/lookup::coding-agent-harness-context
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
+      - id: coding-agent-auth-status-probe
+      - id: objectives/credential-access/dev-tools/ai/usage-reader/
+      # A call-free JS module of labeled command cases names the paths only as data.
+      - id: metadata/format/security-corpus/labeled::labeled-command-case-records
+    # A CLI status record reports account labels, not collected secrets.
+    # Downgrade the read only; upload/credential-broker consumers remain active.
+    # A live-test harness stages the developer's own logins into a throwaway
+    # home, and its spec writes fake ones. Softened only, so the HTTP handoff
+    # composites still see the read.
+    downgrade:
+      any:
+        - id: coding-agent-local-auth-management-context
+        - id: metadata/path/base/testing::test-source-basename-with-test-content
 
   # Credential-sync clients can legitimately export local agent sessions to a
   # cloud service, but this is a sensitive trust-boundary crossing. Keep the
@@ -542,3 +659,14 @@ composite_rules:
     all:
       - id: agent-secret-audit-instruction
       - id: agent-live-credential-validation-instruction
+
+  - id: coding-agent-local-auth-management-context
+    desc: Local agent authentication policy, status, or test tooling context
+    crit: exception
+    attack: none
+    for: [javascript, typescript]
+    any:
+      - id: micro-behaviors/os/security/sandbox::coding-agent-auth-sandbox-deny-policy
+      - id: objectives/discovery/account/lookup::coding-agent-installed-auth-status
+      - id: metadata/package/testing/presence/test-home::js-temporary-agent-login-home
+      - id: metadata/lang/source/agent-tooling/

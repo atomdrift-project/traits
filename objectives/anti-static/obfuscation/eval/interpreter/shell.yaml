@@ -21,14 +21,20 @@ traits:
   for: [shell, systemd, desktop_entry, github-actions, dockerfile, plist]
   attack: T1059.004,T1027
   not:
-  # A case-pattern list (`sh | bash | dash)` or `sh | sh[1234]`) ends in `|`, `)`, or `[`, not a pipeline.
-  - regex: '[|)\[]$'
+  # A case-pattern list (`sh | bash | dash)`, `sh | sh[1234]`, or a list continued
+  # with a trailing `\` line joiner) ends in `|`, `)`, `[`, or `\`, not a pipeline.
+  - regex: '[|)\[\\]$'
   if:
     type: text
-    # Optional trailing pipe/paren/bracket puts case-pattern lists in the match so
-    # `not` can discard them; real pipelines end at the second shell.
-    regex: '\s\|\s*(\S{0,20}/)?[bdz]?a?sh(\s+-s)?\s+\|\s*(\S{0,20}/)?[bdz]?a?sh\b(\s?[|)]|\[)?'
+    exclude_comments: true
+    # Optional trailing pipe/paren/bracket/continuation puts case-pattern lists in
+    # the match so `not` can discard them; real pipelines end at the second shell.
+    # The second shell must end at a separator. Ruby `do |sh|` followed by a line
+    # starting `sh.upload_path` is a block parameter, not a pipeline.
+    # EOF also terminates a command: crontab fragments need no final newline.
+    regex: '\|\s*(\S{0,20}/)?[bdz]?a?sh(\s+-s)?\s*\|\s*(\S{0,20}/)?[bdz]?a?sh(\s*[|)\\\[]|[\s;&"''`]|$)'
   unless:
+    - id: metadata/parent/manifests::yaml
     - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
     - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
     - id: metadata/catalog/threat-pattern::scan-report-quoted-code
@@ -83,27 +89,38 @@ traits:
     regex: '\|\s*(ba)?sh\b[^\n]{0,30}https?://evil\.com\b'
 - id: gunzip-pipe-shell
   unless:
-    - id: well-known/tool/detection/security-scanner-identity::agentsec-guard-source
+    - id: well-known/tool/detection/security-scanner-identity/agent-security::agentsec-guard-source
     - id: well-known/tool/detection/ai-agent/ai-guardrail::command-rule-corpus
     - id: metadata/format/security-corpus/labeled::policy-example-or-eval-context
     - id: metadata/package/testing/harness/fixture/declaration::expected-finding-testdata-fixture
+    - id: metadata/format/security-corpus/payload::python-attack-vector-corpus
   downgrade:
     scope: archive
     any:
     - id: 
         well-known/tool/detection/agent/cc-audit::cc-audit-source-package-identity
     - id: well-known/app/ai/coding-agent/hermes-agent::hermes-agent-package
+    - id: well-known/tool/detection/ai-agent/credenzo::credenzo-scanner-context
+    - id: well-known/tool/detection/ai-agent/purrmit::module-declaration
   desc: gunzip output piped to shell
   crit: suspicious
   conf: 0.9
-  # gunzip -c and zcat decompress to stdout, so the decompressor is the last
-  # stage before sh and the bytes it emits become the executed script. A
-  # filename operand between the stages would redirect the sink, so the gap
-  # between the tool and the pipe stays small.
+  # Match an actual pipeline, not generated shell text in a heredoc.
+  # Shell -c and file operands ignore piped input, so do not accept them.
   if:
-    type: text
-    case_insensitive: true
-    regex: '(^|[;&|]\s*)(gunzip|zcat)\s+[^|;\n]{0,16}\|\s*(ba|z|k)?sh\b'
+    type: tree-sitter
+    language: shell
+    query: |
+      ((_ (pipeline
+        (command name: (command_name (word)) @decode) @decoder
+        . "|"
+        . (command name: (command_name (word)) @consume) @sink .)) @context
+        (#match? @decode "^(/(usr/)?bin/)?(gunzip|zcat)$")
+        (#match? @consume "^(/(usr/)?bin/)?(ba|da|z|k)?sh$")
+        (#match? @sink "^[^ \\t]{1,32}([ \\t]+(-[seuvx]{1,5}|--noprofile|--norc)){0,3}$")
+        (#match? @decoder "(gunzip$|gunzip[ \\t]+-c|gunzip[ \\t]+--stdout|zcat)")
+        (#not-match? @decoder "[ \\t]+(-l|--list|-t|--test)([ \\t]|$)")
+        (#not-match? @context "\\|[^|\\r\\n]{0,160}<[^|]{0,80}$"))
 - id: shell-base64-variable-decode
   desc: Shell decodes base64 variable
   crit: suspicious
@@ -178,7 +195,7 @@ composite_rules:
   - id: micro-behaviors/os/syscall/invoke::linux-kernel-source-context
   - id: 
       micro-behaviors/communications/http/services/github/release::github-release-asset-publisher
-  - id: metadata/build/recognized-contexts::libreelec-distribution-build-marker
+  - id: metadata/build/recognized-contexts/script::libreelec-distribution-build-marker
   - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
   downgrade:
     scope: archive
@@ -231,6 +248,8 @@ composite_rules:
   - id: micro-behaviors/process/interpreter/eval/direct::shell-eval
 
 - id: shell-heredoc-base64-eval
+  unless:
+  - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-release-notes-context
   downgrade:
     scope: archive
     any:

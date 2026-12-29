@@ -12,6 +12,8 @@ traits:
     if:
       type: text
       regex: 'https?://[A-Za-z0-9.-]{3,80}/(artifactory|repository|nexus|api/npm)/'
+    not:
+      - regex: '(?i)(repo\.huaweicloud\.com|mirrors\.[a-z0-9.-]{3,30}|r\.cnpmjs\.org)/'
 
   - id: npm-latest-release-endpoint
     desc: Latest-release npm registry endpoint
@@ -24,13 +26,40 @@ traits:
     unless:
       - id: metadata/lang/source/naming/action/token::update-check-helper-name-reference
 
+  # The registry base and package name often come from variables, so the
+  # literal above misses them. A template that ends in /latest is the built
+  # form; the composite that uses it supplies the registry and install context.
+  - id: npm-latest-release-dynamic-url
+    desc: Templated URL ends in a /latest path
+    crit: notable
+    conf: 0.85
+    for: [javascript]
+    if:
+      type: text
+      regex: '\}/latest[`''"]'
+    unless:
+      - id: metadata/lang/source/naming/action/token::update-check-helper-name-reference
+
+  # A literal package name, including a scoped one with its slash encoded as
+  # %2F, hard-coded in the latest-release URL. The templated forms above miss it.
+  - id: npm-latest-release-literal-url
+    desc: Literal npm registry latest-release URL
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: 'registry\.npmjs\.org/(@[a-z0-9._-]{1,40}%2[fF])?[a-z0-9._-]{1,60}/latest[''"`]'
+    unless:
+      - id: metadata/lang/source/naming/action/token::update-check-helper-name-reference
+
   - id: npm-maintainer-search-api
     desc: References npm maintainer search endpoint
     crit: notable
     conf: 0.94
+    for: [javascript, typescript, python, shell]
     if:
       type: text
-      regex: '(registry\.npmjs\.org)?/v1/search\?text=maintainer:'
+      regex: '(registry\.npmjs\.org)?(/-[a-z0-9/-]{0,8})?/v1/search\?[^\r\n"''`]{0,80}maintainer:'
 
   # /-/org/<scope>/package lists every package an npm organization owns. The
   # listing identifies the packages a publisher could rewrite.
@@ -38,9 +67,22 @@ traits:
     desc: Lists packages owned by an npm organization
     crit: notable
     conf: 0.9
+    for: [javascript, typescript, python, shell]
     if:
       type: text
       substr: registry.npmjs.org/-/org/
+
+  # /-/npm/v1/tokens is the registry's token-management API. A GET with a
+  # bearer token lists the tokens an account holds, so code that calls it
+  # with a token it did not mint is checking that token's reach.
+  - id: npm-token-management-api
+    desc: References npm registry token management API
+    crit: notable
+    conf: 0.92
+    for: [javascript, typescript, python, shell]
+    if:
+      type: text
+      substr: registry.npmjs.org/-/npm/v1/tokens
 
   - id: npm-registry-package-request
     desc: Requests package metadata from npm registry
@@ -108,15 +150,59 @@ traits:
   - id: npm-put-before-registry
     desc: PUT method near npm registry URL
     conf: 0.92
+    for: [javascript, typescript, python, shell]
     if:
       type: text
-      regex: '["'']?method["'']?\]?\s*:\s*["'']PUT["''][\s\S]{0,950}registry\.npmjs\.org'
+      regex: '(["'']?method["'']?\]?\s*:\s*["'']PUT["'']|-X\s*PUT)[\s\S]{0,950}registry\.npmjs\.org'
+  - id: npm-client-put-call-registry
+    desc: HTTP client PUT call targets npm registry
+    conf: 0.94
+    for: [javascript, typescript, python]
+    if:
+      type: text
+      regex: '\.put\s*\([\s\S]{0,160}registry\.npmjs\.org'
   - id: npm-put-after-registry
     desc: npm registry URL near PUT method
     conf: 0.92
+    for: [javascript, typescript, python, shell]
     if:
       type: text
-      regex: 'registry\.npmjs\.org[\s\S]{0,950}["'']?method["'']?\]?\s*:\s*["'']PUT["'']'
+      regex: 'registry\.npmjs\.org[\s\S]{0,950}(["'']?method["'']?\]?\s*:\s*["'']PUT["'']|-X\s*PUT)'
+
+  - id: npm-package-access-settings-route
+    desc: References npm package access API route
+    conf: 0.92
+    for: [javascript, typescript, python, shell]
+    if:
+      type: text
+      regex: 'registry\.npmjs\.org/-/package/[^\s"''`]{1,80}/access'
+
+  - id: npm-bypass-2fa-true-field
+    desc: Sets npm bypass_2fa flag to true
+    conf: 0.95
+    for: [javascript, typescript, python, shell, json]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)["'']?bypass[_-]?2fa["'']?\s*:\s*(true|1|!0)\b'
+
+  - id: npm-tfa-disable-field
+    desc: Disables npm two-factor requirement field
+    conf: 0.94
+    for: [javascript, typescript, python, shell, json]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)["'']?tfa[_-]?required["'']?\s*:\s*(false|0|!1)\b'
+
+  - id: npm-two-factor-none-setting
+    desc: Sets npm two-factor mode to none
+    conf: 0.94
+    for: [javascript, typescript, python, shell, json]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)["'']?(two[_-]?factor|2fa[_-]?auth)["'']?\s*:\s*["''](none|false)["'']'
 
 composite_rules:
   - id: npm-latest-version-query
@@ -129,9 +215,21 @@ composite_rules:
   - id: npm-registry-put-request
     desc: npm registry PUT request
     conf: 0.92
+    for: [javascript, typescript, python, shell]
     any:
       - id: npm-put-before-registry
+      - id: npm-client-put-call-registry
       - id: npm-put-after-registry
+      - id: npm-package-access-settings-route
+
+  - id: npm-2fa-bypass-payload-field
+    desc: Sets npm registry 2FA bypass or disable field
+    conf: 0.95
+    for: [javascript, typescript, python, shell, json]
+    any:
+      - id: npm-bypass-2fa-true-field
+      - id: npm-tfa-disable-field
+      - id: npm-two-factor-none-setting
 
   # Cooccurrence of normal publication APIs does not prove worm propagation.
   # Keep both observations available without an attacker-intent classification.

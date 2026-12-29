@@ -1,0 +1,257 @@
+# The contents of a file become a command line. The engine follows the value
+# from the read call through text conversions to the launch call.
+defaults:
+  platforms: [unix, windows]
+  crit: notable
+  conf: 0.9
+  attack: T1059
+
+traits:
+  # check_\w+ also matched helpers such as check_signature, whose first
+  # argument can be a key loaded by a repository reader named read.
+  # A list argv can contain file text as a later argument while the program
+  # is a separate launcher path. File contents become the command only when
+  # the call asks the shell to interpret that first argument.
+  - id: python-file-content-run-call
+    desc: Python run call takes file contents
+    crit: notable
+    for: [python]
+    if:
+      type: symbol
+      kind: call
+      regex: '^(subprocess\.)?(run|call|Popen)$'
+      args:
+        - index: 0
+          from:
+            call: '(^|\.)(read(_bytes|_text)?|readline)$'
+            through:
+              - call: '\.(decode|strip|rstrip|lstrip|replace|join|format)$'
+                receiver: true
+              - call: '(^|\.)(str|bytes|b64decode|decompress|unquote|split|join|fsdecode)$'
+                arguments: [0]
+        - from:
+            field: shell
+            field_exists: true
+
+  - id: python-file-content-check-call
+    desc: Python check call takes file contents
+    crit: notable
+    for: [python]
+    if:
+      type: symbol
+      kind: call
+      regex: '^(subprocess\.)?(check_call|check_output)$'
+      args:
+        - index: 0
+          from:
+            call: '(^|\.)(read(_bytes|_text)?|readline)$'
+            through:
+              - call: '\.(decode|strip|rstrip|lstrip|replace|join|format)$'
+                receiver: true
+              - call: '(^|\.)(str|bytes|b64decode|decompress|unquote|split|join|fsdecode)$'
+                arguments: [0]
+        - from:
+            field: shell
+            field_exists: true
+
+  - id: python-file-content-os-launch
+    desc: Python shell API takes file contents
+    crit: notable
+    for: [python]
+    if:
+      type: symbol
+      kind: call
+      regex: '^((subprocess\.)?get\w*output|os\.(system|popen))$'
+      arg:
+        index: 0
+        from:
+          call: '(^|\.)(read(_bytes|_text)?|readline)$'
+          through:
+            - call: '\.(decode|strip|rstrip|lstrip|replace|join|format)$'
+              receiver: true
+            - call: '(^|\.)(str|bytes|b64decode|decompress|unquote|split|join|fsdecode)$'
+              arguments: [0]
+
+  # RegExp.exec shares a name with child_process.exec, so exec has its own
+  # traits below that require a bare call or a child_process receiver.
+  - id: js-file-content-launched
+    desc: Script launches contents of a file
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)(execSync|execFile(Sync)?|spawn(Sync)?)$'
+      arg:
+        index: 0
+        from:
+          call: '(^|\.)readFile(Sync)?$'
+          through:
+            - call: '\.(toString|trim|slice|replace)$'
+              receiver: true
+            - call: '\.decode$'
+              receiver: true
+            - call: '(^|\.)(String|from|atob)$'
+              arguments: [0]
+            - call: '(^|\.)(gunzipSync|inflateSync|decode)$'
+              arguments: [0]
+
+  # A shell's -c argv is executable text even though argv[0] is fixed.
+  # Ordinary program input/options (for example git hash-object stdin) are not.
+  - id: js-file-content-shell-argv-flow
+    desc: Shell argv contains file-derived text
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)(execFile|spawn)(Sync)?$'
+      arg:
+        index: 1
+        from:
+          value: '^-[a-z]*c[a-z]*$'
+      args:
+        - index: 0
+          regex: '^(/bin/)?(ba|da|z)?sh$'
+        - index: 1
+          from:
+            call: '(^|\.)readFile(Sync)?$'
+            through:
+              - call: '\.(toString|trim|slice|replace)$'
+                receiver: true
+              - call: '\.(decode|split)$'
+                receiver: true
+              - call: '(^|\.)(String|from|atob)$'
+                arguments: [0]
+              - call: '(^|\.)(gunzipSync|inflateSync|decode)$'
+                arguments: [0]
+
+  # Provenance sees the whole argv array. Require exactly flag + command so
+  # file data in extra positional arguments cannot masquerade as executed text.
+  - id: js-shell-command-pair-shape
+    desc: Shell command argv has two entries
+    for: [javascript]
+    if:
+      type: tree-sitter
+      query: |
+        ((call_expression
+          function: [(identifier) @fn
+            (member_expression property: (property_identifier) @fn)]
+          arguments: (arguments
+            (string (string_fragment) @shell)
+            (array . (string (string_fragment) @flag) . (_) .))) @call
+          (#match? @fn "^(execFile|spawn)(Sync)?$")
+          (#match? @shell "^(/bin/)?(ba|da|z)?sh$")
+          (#match? @flag "^-[a-z]*c[a-z]*$"))
+
+  - id: js-file-content-exec-by-name
+    desc: exec call receives contents of a file
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|^cp\.|child_?[pP]rocess\w{0,8}\.(default\.)?)exec$'
+      arg:
+        index: 0
+        from:
+          call: '(^|\.)readFile(Sync)?$'
+          through:
+            - call: '\.(toString|trim|slice|replace)$'
+              receiver: true
+            - call: '\.decode$'
+              receiver: true
+            - call: '(^|\.)(String|from|atob)$'
+              arguments: [0]
+            - call: '(^|\.)(gunzipSync|inflateSync|decode)$'
+              arguments: [0]
+
+  - id: js-file-content-exec-by-require
+    desc: Required child_process execs file contents
+    for: [javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      regex: '\.exec$'
+      receiver:
+        from:
+          call: '^require$'
+          literal: '^(node:)?child_process$'
+      arg:
+        index: 0
+        from:
+          call: '(^|\.)readFile(Sync)?$'
+          through:
+            - call: '\.(toString|trim|slice|replace)$'
+              receiver: true
+            - call: '\.decode$'
+              receiver: true
+            - call: '(^|\.)(String|from|atob)$'
+              arguments: [0]
+            - call: '(^|\.)(gunzipSync|inflateSync|decode)$'
+              arguments: [0]
+
+  - id: go-file-content-launched
+    desc: Go launches contents of a file
+    for: [go]
+    if:
+      type: symbol
+      kind: call
+      regex: '^os/exec\.Command(Context)?$'
+      arg:
+        from:
+          call: '^(os|io|io/ioutil)\.Read(File|All)$'
+          through:
+            - call: '^string$|^strings\.Trim\w*$|^bytes\.Trim\w*$'
+              arguments: [0]
+
+  - id: rust-file-content-launched
+    desc: Rust launches contents of a file
+    for: [rust]
+    if:
+      type: symbol
+      kind: call
+      regex: 'Command::new.*\.args?$'
+      arg:
+        from:
+          call: '(^|::)(read|read_to_string)$'
+          through:
+            - call: 'from_utf8(_lossy|_unchecked)?$'
+              arguments: [0]
+            - call: '\.(into_owned|to_string|unwrap|as_ref|trim|as_str|to_owned|expect)$'
+              receiver: true
+
+  - id: php-file-content-launched
+    desc: PHP launches contents of a file
+    for: [php]
+    if:
+      type: symbol
+      kind: call
+      regex: '^(system|exec|shell_exec|passthru|popen|proc_open)$'
+      arg:
+        index: 0
+        from:
+          call: '^(file_get_contents|fread|fgets|stream_get_contents)$'
+          through:
+            - call: '^(trim|rtrim|base64_decode|gzinflate|gzuncompress|str_replace|strval|substr)$'
+              arguments: [0]
+
+  - id: perl-file-content-launched
+    desc: Perl launches contents of a file
+    for: [perl]
+    if:
+      type: symbol
+      kind: call
+      regex: '^(system|exec|qx)$'
+      arg:
+        from:
+          call: '^(readline|read_file|slurp)$'
+          through:
+            - call: '^(join|decode_base64|decode)$'
+              arguments: [0, 1]
+
+composite_rules:
+  - id: js-file-content-shell-argument
+    desc: Shell command argument contains file text
+    for: [javascript]
+    near_lines: 0
+    all:
+      - id: js-file-content-shell-argv-flow
+      - id: js-shell-command-pair-shape

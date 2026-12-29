@@ -1,0 +1,207 @@
+# Date-seeded Numerical Recipes LCG domain generation algorithms (DGA).
+# Covers both native PE/ELF/Mach-O implementations (with MBA/SSE obfuscation)
+# and script/source implementations (Python, JS, PowerShell, C/C++, Go, Rust).
+defaults:
+  platforms: [windows, unix]
+  attack: T1568.002
+  mbc: B0030
+
+traits:
+  - id: source-year-10000-mul
+    desc: Multiplies year by 10000 for date integer
+    crit: component
+    conf: 0.88
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(10_?000|0x2710)[uUlL]{0,3}\b'
+
+  - id: source-month-100-mul
+    desc: Multiplies month by 100 for date integer
+    crit: component
+    conf: 0.85
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\*\s*(100|0x64)[uUlL]{0,3}\b|\b(100|0x64)[uUlL]{0,3}\s*\*'
+
+  - id: source-yyyymmdd-fmt-pack
+    desc: Formats decimal YYYYMMDD date string
+    crit: component
+    conf: 0.88
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[''"`](%Y%m%d|yyyyMMdd)[''"`]'
+
+  # A bare right shift by 16 is ordinary bit arithmetic (CRC, hashing, packing),
+  # so only the base-36 modulus or alphabet establishes the character map.
+  - id: source-base36-char-shift
+    desc: Maps a generated value to base-36 characters
+    crit: component
+    conf: 0.92
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)abcdefghijklmnopqrstuvwxyz0123456789|%\s*(36|0x24)'
+
+  # A quoted '.com' alone is an ordinary extension or host literal, such as a
+  # blocklist entry. Require the suffix to be appended to a computed label.
+  - id: source-dot-com-tld
+    desc: Appends .com suffix to a computed label
+    crit: component
+    conf: 0.88
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\+\s*[''"`]\.com[''"`]|\}\.com[''"`]|strcat\(.{0,40}[''"`]\.com[''"`]'
+
+  - id: native-dot-com-stack-or-literal
+    desc: Contains .com domain suffix string
+    crit: component
+    conf: 0.85
+    for: [pe, elf, macho]
+    if:
+      type: text
+      exact: '.com'
+
+composite_rules:
+  - id: source-yyyymmdd-mul-pack
+    desc: Packs year*10000 and month*100 date integer
+    crit: component
+    conf: 0.92
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    near_lines: 6
+    all:
+      - id: source-year-10000-mul
+      - id: source-month-100-mul
+
+  - id: source-yyyymmdd-date-pack
+    desc: Packs YYYYMMDD calendar date seed
+    crit: component
+    conf: 0.92
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    any:
+      - id: source-yyyymmdd-mul-pack
+      - id: source-yyyymmdd-fmt-pack
+
+  - id: native-base36-alnum-map
+    desc: Native base-36 alphanumeric character mapping
+    crit: component
+    conf: 0.92
+    for: [pe, elf, macho]
+    any:
+      - id: micro-behaviors/os/random/prng/lcg::base36-alnum-map-x86
+      - id: micro-behaviors/os/random/prng/lcg::sse-base36-alnum-map-pe
+      - id: micro-behaviors/os/random/prng/lcg::sse-base36-alnum-map-elf
+      - id: micro-behaviors/os/random/prng/lcg::sse-base36-alnum-map-macho
+      - id: micro-behaviors/os/random/prng/lcg::base36-alnum-map-arm64
+
+  - id: native-packed-yyyymmdd-date
+    desc: Native binary packs year*10000 and month*100 date integer
+    crit: component
+    conf: 0.92
+    for: [pe, elf, macho]
+    any:
+      - id: micro-behaviors/os/random/prng/lcg::packed-yyyymmdd-date-x86
+      - id: micro-behaviors/os/random/prng/lcg::packed-yyyymmdd-date-arm64
+
+  # The base-36 character map is the generated-label evidence. A bare
+  # '.com' string alone appears in most large web-enabled binaries, so it
+  # cannot stand in for that leg here.
+  - id: native-date-lcg-dga-standard
+    desc: Standard native date-seeded Numerical Recipes LCG DGA
+    crit: component
+    conf: 0.97
+    for: [pe, elf, macho]
+    all:
+      - id: micro-behaviors/os/random/prng/lcg::nr-lcg-prng-native
+      - id: native-packed-yyyymmdd-date
+      - id: native-base36-alnum-map
+
+  - id: native-date-lcg-dga-obfuscated
+    desc: Obfuscated native date-seeded Numerical Recipes LCG DGA
+    crit: component
+    conf: 0.97
+    for: [pe, elf, macho]
+    all:
+      - id: micro-behaviors/os/random/prng/lcg::nr-lcg-prng-native
+      - id: micro-behaviors/os/random/prng/lcg::year-word-10000-scale-x86
+      - id: native-base36-alnum-map
+      - id: native-dot-com-stack-or-literal
+
+  - id: native-date-lcg-dga
+    desc: Native binary implements date-seeded Numerical Recipes LCG DGA
+    crit: suspicious
+    conf: 0.97
+    for: [pe, elf, macho]
+    any:
+      - id: native-date-lcg-dga-standard
+      - id: native-date-lcg-dga-obfuscated
+    unless:
+      - id: metadata/signature/verified/
+      - id: well-known/lib/media/skia::node-canvas-skia-exception
+      - id: well-known/lib/media/skia::skiasharp-native-library
+      # CEF bundles unrelated PRNG, calendar and domain-handling routines.
+      # Its own export surface identifies the engine, not an embedding client.
+      - id: well-known/lib/ui/cef::cef-browser-engine
+      # Electron bundles unrelated PRNG, calendar and domain-handling routines.
+      - id: well-known/lib/runtime/scripted/electron::electron-framework-runtime-identity
+
+  - id: native-date-lcg-dga-c2
+    desc: Unsigned native binary uses date-seeded LCG DGA with network/hashing
+    crit: hostile
+    conf: 0.98
+    platforms: [windows]
+    for: [pe]
+    all:
+      - id: native-date-lcg-dga
+      - id: metadata/signature/absent::unsigned-missing-signature-record
+    any:
+      - id: micro-behaviors/communications/http/client/winhttp::winhttp-dll-name-text
+      - id: micro-behaviors/communications/http/client/winhttp::winhttp-dll-name-wide
+      - id: micro-behaviors/communications/http/client/winhttp::winhttp-connect
+      - id: micro-behaviors/communications/socket/lib::winsock-client-io-pe
+      - id: micro-behaviors/os/api-resolution/digest-export/hash::djb2-hash-constant
+    unless:
+      - id: metadata/signature/verified/
+
+  - id: source-date-lcg-dga
+    desc: Source implements date-seeded Numerical Recipes LCG DGA
+    crit: suspicious
+    conf: 0.96
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    # The four legs are one generator: seed pack, LCG step, base-36 map, and
+    # TLD must share a function. Whole-file co-occurrence matched unrelated
+    # Monte Carlo and date code in large bundles.
+    near_bytes: 4096
+    all:
+      - id: micro-behaviors/os/random/prng/lcg::nr-lcg-source-constants
+      - id: source-yyyymmdd-date-pack
+      - id: source-base36-char-shift
+      - id: source-dot-com-tld
+
+  - id: source-network-client-or-resolver
+    desc: Source uses HTTP, DNS, or socket networking
+    crit: component
+    conf: 0.9
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    any:
+      - id: micro-behaviors/communications/http/client/
+      - id: micro-behaviors/communications/dns/resolver/
+      - id: micro-behaviors/communications/socket/
+
+  - id: source-date-lcg-dga-c2
+    desc: Source combines date-seeded LCG DGA with network client
+    crit: hostile
+    conf: 0.96
+    near_bytes: 8192
+    for: [python, javascript, typescript, powershell, c, cpp, go, rust, csharp, java]
+    all:
+      - id: source-date-lcg-dga
+      - id: source-network-client-or-resolver

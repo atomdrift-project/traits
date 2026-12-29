@@ -7,19 +7,6 @@ defaults:
   crit: notable
 
 traits:
-  - id: serialized-artifact-digest-field
-    desc: Serialized MD5 or SHA-256 digest field
-    conf: 0.94
-    for: [json, javascript, typescript, python, java, kotlin, csharp, go, rust]
-    if:
-      type: text
-      regex: '(?i)["''](md5|sha256|checksum|digest)["'']\s*:\s*["''][0-9a-f]{32}([0-9a-f]{32})?["'']'
-      not:
-      - regex: '[a-fA-F]{64}'
-      - regex: '[0-9]{64}'
-      - regex: '[a-fA-F]{32}'
-      - regex: '[0-9]{32}'
-
   - id: actual-hash-variable
     desc: Stores computed actualHash variable
     conf: 0.84
@@ -48,6 +35,27 @@ traits:
     if:
       type: text
       regex: 'ACTUAL_HASH="\$\([^)]{0,48}sha256[\s\S]{0,200}\$ACTUAL_HASH"\s*=\s*"\$EXPECTED_HASH"'
+
+  # Helper functions compute the downloaded artifact's digest into a local
+  # variable and compare it with the expected digest a few lines below.
+  - id: shell-sha256-computed-variable
+    desc: Stores computed SHA-256 in shell variable
+    conf: 0.93
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\w+="?\$\((sha256sum|shasum[ \t]+-a[ \t]+256)\b'
+
+  - id: shell-variable-digest-compare
+    desc: Shell compares two variables in a test
+    conf: 0.88
+    crit: component
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\[\[?[ \t]+["'']?\$\{?\w+\}?["'']?[ \t]*[!=]=?[ \t]*["'']?\$\{?\w+\}?["'']?[ \t]*\]\]?'
   # Check mode verifies a checksum list; the text alone does not prove that
   # installation is gated on success or that the checksum source is trusted.
   # javascript/typescript cover the same command embedded in build-generator
@@ -77,7 +85,18 @@ traits:
     for: [powershell, batch, lnk]
     if:
       type: text
-      regex: '(?i)Get-FileHash[\s\S]{0,240}\.Hash\s+-(eq|ne)\s+\S'
+      regex: '(?i)Get-FileHash[\s\S]{0,240}\.Hash(\.To(Lower|Upper)\(\))?\s+-(eq|ne)\s+\S'
+  # The expected digest is quoted in the script itself, so the check holds even
+  # when the transport is untrusted. A digest held in a variable may come from
+  # the same unverified server and does not count. Other languages carry the
+  # script as a string literal and splice the digest in between the quotes.
+  - id: powershell-embedded-sha256-mismatch-aborts
+    desc: Aborts on embedded SHA-256 mismatch
+    conf: 0.95
+    for: [powershell, ruby, go, python, javascript, shell]
+    if:
+      type: text
+      regex: '(?i)Get-FileHash.{0,80}SHA256.{0,20}Hash\s+-ne\s+["''][^$][^}]{0,100}\b(throw|exit)\b'
   # The comparison itself, in the form every hashlib-style API produces. Catches
   # verifiers whose pinned constant is named for its role rather than its
   # algorithm (`expected = '81b1...'; if digest.hexdigest() != expected: raise`)
@@ -185,6 +204,17 @@ composite_rules:
       - id: computed-digest-compare
       - id: micro-behaviors/crypto/hash/digest/unnamed-algorithm::digest-mismatch-diagnostic
 
+  # Shell helper functions compute the downloaded artifact digest into a
+  # variable and compare it with expected release metadata a few lines later.
+  - id: shell-sha256-computed-variable-compare
+    desc: Shell compares computed SHA-256 with expected
+    conf: 0.93
+    for: [shell]
+    near_lines: 12
+    all:
+      - id: shell-sha256-computed-variable
+      - id: shell-variable-digest-compare
+
   # SHA-512 sibling of the suppressor above, kept separate so the shared
   # exception's expansion weight (referenced across many download/execute
   # composites) does not grow: Alpine's apk flow pins 128-hex sums and
@@ -210,6 +240,20 @@ composite_rules:
     all:
       - id: sha256-sidecar-filename
       - id: micro-behaviors/crypto/hash/digest/sha2::node-sha256-near-strict-inequality
+
+  # The expected digests are pinned in the source, one per platform build of
+  # the same release (Hoprig's cloudflared installer). Two or more entries are
+  # required: a dropper that checks its one payload does not qualify.
+  - id: node-sha256-table-verified-download
+    desc: Node verifies a download against a pinned digest table
+    crit: exception
+    conf: 0.95
+    for: [javascript, typescript]
+    all:
+      - id: micro-behaviors/crypto/hash/digest/sha2::node-sha256-near-strict-inequality
+    any:
+      - id: metadata/package/integrity::js-platform-asset-sha256-entries
+      - id: metadata/package/integrity::js-sha256-property-entries
 
   # Python form of the same check: a .sha256 sidecar name, a hashlib
   # hexdigest, and a mismatch diagnostic (ddtrace's libddwaf fetch).
@@ -250,4 +294,19 @@ composite_rules:
     near_lines: 40
     all:
       - id: micro-behaviors/communications/http/lib/urllib::urllib-urlretrieve-dup
+      - id: micro-behaviors/crypto/hash/file::computed-digest-compare
+
+  # The same verification written with urlopen: an inline
+  # `if digest.hexdigest() != expected:` after a streamed read (a pinned
+  # release download that is checked before it is used). Only a digest
+  # comparison within 40 lines of the open call counts.
+  - id: python-urlopen-digest-verified-context
+    desc: Digest comparison beside a urlopen fetch
+    crit: exception
+    conf: 0.9
+    for: [python]
+    scope: file
+    near_lines: 40
+    all:
+      - id: micro-behaviors/communications/http/lib/urllib::urllib-request-urlopen-call
       - id: micro-behaviors/crypto/hash/file::computed-digest-compare

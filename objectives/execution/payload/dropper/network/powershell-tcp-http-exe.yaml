@@ -1,0 +1,48 @@
+# HTTP written by hand over TcpClient keeps WebClient and Invoke-WebRequest out
+# of script logs. The reply is buffered, its header is cut off by scanning for
+# CR LF CR LF, and the body lands in a temp directory as an executable.
+defaults:
+  platforms: [windows]
+  for: [powershell]
+  attack: T1105,T1071.001,T1059.001
+traits:
+  - id: crlf-header-end-scan
+    desc: Scans bytes for the HTTP header end
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      regex: '(?i)-eq\s*(13|0x0?d)\s*-and.{1,40}-eq\s*(10|0x0?a)\s*-and.{1,40}-eq\s*(13|0x0?d)\b'
+composite_rules:
+  - id: executable-write
+    desc: PowerShell opens or writes an output file
+    crit: notable
+    conf: 0.9
+    any:
+      - id: micro-behaviors/fs/file/open/call::dotnet-file-open
+      - id: micro-behaviors/fs/file/open/call::powershell-io-filestream-constructor
+      - id: micro-behaviors/fs/write/file/full/bytes::write-all-bytes
+  - id: raw-ip-http-socket-exe-drop
+    desc: Fetches a raw-IP executable by hand-written HTTP and saves it to TEMP
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: micro-behaviors/communications/socket/tcp::powershell-tcpclient-stream
+      - id: micro-behaviors/communications/http/message::raw-http-safe-request-line
+      - id: micro-behaviors/fs/path/temporary-artifact::windows-temp-executable-path
+      - id: executable-write
+    any:
+      - id: micro-behaviors/communications/ip/literal::http-ip-url
+      - id: micro-behaviors/communications/ip/literal::external-ipv4-script
+  - id: socket-http-body-carved-to-exe
+    desc: Strips the HTTP header from a socket reply and saves a TEMP executable
+    crit: hostile
+    conf: 0.95
+    all:
+      - id: micro-behaviors/communications/socket/tcp::powershell-tcpclient-stream
+      - id: crlf-header-end-scan
+      - id: micro-behaviors/fs/path/temporary-artifact::windows-temp-executable-path
+      - id: executable-write
+    # A raw-IP source is already reported above.
+    unless:
+      - id: raw-ip-http-socket-exe-drop

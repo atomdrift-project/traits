@@ -20,15 +20,28 @@ composite_rules:
       - id: micro-behaviors/process/replace::execve-import
       - id: micro-behaviors/process/replace::x86-execve-syscall-sequence
       - id: micro-behaviors/process/replace::aarch64-execve-syscall-sequence
+      - id: micro-behaviors/process/replace::m68k-execve-syscall-sequence
       - id: micro-behaviors/process/replace::go-elf-syscall-exec-func
+    # GLib walks /proc/self/fd to close inherited descriptors before it spawns
+    # a child; Gecko relaunches its own processes; SwiftShader JITs into memfds.
+    unless:
+      - id: well-known/lib/native/glib::libglib-core-library
+      - id: well-known/app/browser/mozilla-firefox::gecko-libxul
+      - id: well-known/lib/platform/swiftshader::vulkan-driver
+      # Velopack's static updater carries the Rust runtime syscall surface.
+      - id: well-known/lib/platform/velopack::velopack-updater-binary
+      # Static bionic supplies the /proc/self/fd format and links its whole
+      # syscall object, so execve and memfd_create appear without a caller.
+      - id: well-known/lib/native/glibc::bionic-libc-marker
 
   # Notable identities of runtimes whose ordinary memfd re-exec is not a
   # staging loader. Members must stay notable so this exception can cite them.
   # The consumer below already requires anonymous memfd creation, so this
   # exception carries only the runtime identity; repeating that all leg here
   # would expand the suppression past its width limit.
-  # glibc-fatal-error-marker is baseline and bun-compiled-elf-context is
-  # already an exception, so those two stay as direct unless legs below.
+  # glibc-fatal-error-marker is baseline, so it stays a direct unless leg.
+  # Bun unix-runtime-context already includes every compiled-ELF context: its
+  # any list contains both the required trailer and all ELF identity alternatives.
   # No memfd leg here: its only consumer already requires anonymous-memfd-creation
   # in its own all:, and that leg's closure alone exceeds the unless budget.
   - id: recognized-native-memfd-reexec-runtime
@@ -39,24 +52,39 @@ composite_rules:
       - id: well-known/tool/packaging/apk-tools::libapk-memfd-script-runner
       - id: well-known/tool/sysadmin/container::runc-libcontainer-package
       # Rootless runtimes (kern) start their container init the same way.
-      - id: well-known/tool/sysadmin/container::container-runtime-binary
+      - id: well-known/tool/sysadmin/container::kern-runtime-binary
       - id: well-known/lib/native/glibc::libc-soname
       # Zig's std.Progress passes a memfd to child processes (ZIG_PROGRESS).
       - id: well-known/lib/runtime/compiled/zig-runtime::zig-std-progress-ipc
       - id: well-known/lib/native/musl::musl-loader-banner
       - id: well-known/lib/native/musl::musl-strerror-table
+      # The V8 registration symbol also covers node-elf-runtime-identity,
+      # which requires that same symbol; keep only the broader alternative.
+      # Node.js loads native addons from memory through /proc/self/fd and
+      # memfd_create as a runtime feature. It exports V8 registration symbols;
+      # a native implant does not.
+      - id: well-known/lib/runtime/scripted/v8::node-runtime-registration-symbol
       - id: well-known/lib/runtime/scripted/bun-runtime::unix-runtime-context
       - id: well-known/lib/platform/libkrun::libkrun-embedded-init
       - id: well-known/tool/sysadmin/proot::proot-binary
+      - id: well-known/lib/platform/velopack::velopack-updater-binary
       - id: well-known/lib/runtime/compiled/wasmtime::wasmtime-runtime-vm-source
       - id: well-known/tool/sysadmin/container::wmd-ccshim-binary
+      # QEMU backs guest RAM with memfd and re-execs helpers via /proc/self/fd;
+      # its emulator exports identify the binary without a staging loader.
+      - id: well-known/tool/development/runtime/qemu::qemu-system-emulator
       # OpenAI Codex (and forks) ship a Linux sandbox helper that re-execs
       # itself through memfd;/proc/self/fd as part of its normal launcher.
       - id: well-known/tool/development/agent/openai-codex::openai-codex-native-repo-string
       # systemd uses memfds for serialized execution state and IPC buffers.
       # Require its ELF package note as well as a helper/library identity.
+      # libsystemd-shared exports memfd and exec helpers to systemd's daemons.
       - id: well-known/app/infrastructure/systemd::legitimate-systemd-helper-basename
       - id: well-known/lib/native/systemd::systemd-packaged-native-library
+      - id: well-known/app/infrastructure/systemd::systemd-build-source-path
+      # Frida's agent stages itself into a memfd and re-execs from the
+      # descriptor as its documented injection transport.
+      - id: well-known/tool/reverse-engineering/frida::frida-agent-raw-soname-elf
 
   - id: packaged-bun-reexec-context
     desc: Packaged Bun runtime context for embedded ELF members
@@ -96,13 +124,16 @@ composite_rules:
     unless:
       - id: recognized-native-memfd-reexec-runtime
       - id: metadata/binary/linking/runtime::glibc-fatal-error-marker
-      - id: well-known/lib/runtime/scripted/bun-runtime::bun-compiled-elf-context
     # The Magisk app's native helpers re-exec from memfd descriptors. Its
     # package identity lowers the tier but keeps the finding visible.
     downgrade:
       scope: file-or-parent
       any:
         - id: well-known/dual-use/access-control/magisk::magisk-manager-app
+        # Static bionic Android SDK tools (aapt, adb, dexdump, ...) carry libc's
+        # memfd and /proc/self/fd helpers. The identity spans too many tools for
+        # the unless budget, so it lowers the tier here instead.
+        - id: well-known/tool/development/mobile/android-sdk-tools::android-sdk-static-tool-identity
         # OpenTUI's clipboard transport uses memfd. Its execve import
         # comes from separate child-process code.
         - id: well-known/lib/runtime/scripted/opentui::native-linux-library
@@ -116,6 +147,28 @@ composite_rules:
         # and execve across tens of megabytes; in an extension those clues
         # describe bundled library code, not a loader entry point.
         - id: metadata/lang/compiler/native::python-pyinit-export
+        - id: objectives/evasion/fileless/memfd::recognized-memfd-reexec-host
+
+  # Hosts and runtimes whose ordinary memfd re-exec is not a staging loader.
+  # Grouped so the downgrade of native-memfd-proc-fd-exec names one entry.
+  # libkrun-api-consumer: VMM hosts that load libkrun.so and call its API
+  # (smolvm, boxlite, krunvm) back guest RAM with memfd; the embedded-init test
+  # misses them when libkrun is shared. gccgo-libgo-runtime: GCC's libgo.so
+  # carries memfd, /proc/self/fd and execve helpers for its runtime packages.
+  - id: recognized-memfd-reexec-host
+    desc: Recognized host, runtime, compositor or fuzzer with benign memfd use
+    crit: exception
+    conf: 0.95
+    any:
+      - id: well-known/lib/platform/libkrun::libkrun-api-consumer
+      - id: well-known/lib/runtime/compiled/gccgo-libgo::gccgo-libgo-runtime
+      # Fuzzers such as honggfuzz launch their target through a memfd-backed
+      # descriptor (execveat AT_EMPTY_PATH) as normal fuzzing operation. Keep
+      # the finding visible at notable instead of calling it a staging loader.
+      - id: well-known/tool/development/testing/honggfuzz::honggfuzz-fuzzer-binary
+      # Rust Wayland compositors send keymaps and dmabuf tables to clients as
+      # memfds, map surfaces via /proc/self/fd, and exec children separately.
+      - id: well-known/lib/ui/wayland-rs::rust-wayland-compositor
 
   - id: native-remote-memfd-exec-loader
     desc: Native ELF fileless memfd loader with external-IP HTTP endpoint
@@ -184,6 +237,27 @@ composite_rules:
     unless:
       - id: well-known/lib/runtime/scripted/bun-runtime::bun-compiled-elf-context
 
+  # Static Android tools inherit the libc syscall surface alongside their
+  # own large data sections.
+  - id: static-android-bionic-tool
+    desc: Static Android bionic system tool
+    crit: exception
+    conf: 0.94
+    scope: file
+    all:
+      - id: well-known/lib/native/glibc::bionic-libc-marker
+    any:
+      - id: well-known/tool/development/mobile/android-sdk-tools::android-sdk-static-tool-identity
+      - id: well-known/tool/sysadmin/busybox::busybox-binary
+
+  - id: native-libc-memfd-context
+    desc: Native libc identity with ordinary memfd syscall surface
+    crit: exception
+    conf: 0.95
+    any:
+      - id: well-known/lib/native/glibc::libc-soname
+      - id: well-known/lib/native/musl::musl-loader-banner
+
   # String-free behavioral backstop: survives compile-time string encryption
   # (obfstr!/litcrypt!/garble) by relying purely on direct syscalls and section
   # entropy. Kept suspicious to avoid hostile FPs on static container runtimes.
@@ -201,19 +275,21 @@ composite_rules:
     # An AppImage is an ELF runtime with a compressed squashfs appended. Its
     # overlay entropy and the syscalls of its bundled native members join here.
     unless:
-      - id: well-known/lib/native/glibc::libc-soname
+      - id: native-libc-memfd-context
       - id: metadata/binary/linking/runtime::glibc-fatal-error-marker
-      - id: well-known/lib/native/musl::musl-loader-banner
       - id: well-known/lib/platform/libkrun::libkrun-embedded-init
+      - id: well-known/tool/development/runtime/qemu::qemu-system-emulator
       - id: metadata/installer/layout::appimage-squashfs
-    # Static Android tools inherit the libc syscall surface alongside their
-    # own large data sections. Keep that combination visible at notable.
+      - id: well-known/lib/platform/velopack::velopack-updater-binary
+      - id: well-known/tool/sysadmin/container::runc-libcontainer-package
+    # Static Android tools and the Magisk app's static busybox/helpers inherit
+    # the libc syscall surface alongside large data sections. Keep the finding
+    # visible at notable rather than suspicious.
     downgrade:
-      all:
-        - id: well-known/lib/native/glibc::bionic-libc-marker
+      scope: file-or-parent
       any:
-        - id: well-known/tool/development/toolchain/compilers/aapt2::aapt2-standalone-elf
-        - id: well-known/tool/sysadmin/busybox::busybox-binary
+        - id: static-android-bionic-tool
+        - id: well-known/dual-use/access-control/magisk::magisk-manager-app
 
   # Compact outer crypter/packer stub: memfd_create + execve/execveat + encrypted
   # payload (section, custom segment, or overlay) in a small ELF (<= 256 KiB).
@@ -227,6 +303,8 @@ composite_rules:
       - id: micro-behaviors/mem/anonymous/create::anonymous-memfd-creation
       - id: native-any-execve-syscall
       - id: native-any-high-entropy-elf-payload
+    unless:
+      - id: metadata/binary/provenance/build::recognized-upx-packer
 
   # Any-size high-entropy memfd crypter paired with direct anti-debug syscalls
   # (prctl(PR_SET_DUMPABLE, 0) or ptrace(PTRACE_TRACEME)) on x86-64 or AArch64.
@@ -247,3 +325,5 @@ composite_rules:
     # high-entropy compiled sections; known agent CLI identity excludes it.
     unless:
       - id: well-known/tool/development/agent/openai-codex::openai-codex-native-repo-string
+      # QEMU's user-mode emulators pass these system calls through for guests.
+      - id: well-known/tool/development/runtime/qemu::qemu-user-mode-emulator

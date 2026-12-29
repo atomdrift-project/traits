@@ -1,0 +1,83 @@
+# Tiny HTTP downloaders read the response one byte at a time into a sliding
+# 32-bit window and stop when it equals CRLFCRLF (0x0d0a0d0a), then copy the
+# body. The constant is the header-strip step, not the transfer itself;
+# full HTTP clients can compare it as well.
+defaults:
+  for: [elf]
+  platforms: [linux]
+  crit: notable
+  conf: 0.9
+  size_max: 65536
+
+traits:
+  - id: x86-http-header-end-compare
+    desc: x86 code compares HTTP header end
+    arch: [x86, x86-64]
+    if:
+      type: hex
+      section: .text
+      # cmp r32, 0x0d0a0d0a or cmp eax, 0x0d0a0d0a
+      pattern: '(81 F? 0A 0D 0A 0D|3D 0A 0D 0A 0D)'
+
+  # Sectionless x86 downloaders keep the same compare; there is no .text to scope.
+  - id: x86-http-header-end-compare-sectionless
+    desc: x86 HTTP header-end compare, sectionless
+    arch: [x86, x86-64]
+    if:
+      type: hex
+      offset_range: [0, null]
+      pattern: '(81 F? 0A 0D 0A 0D|3D 0A 0D 0A 0D)'
+    unless:
+      - type: section
+        exact: .text
+
+  - id: superh-http-header-end-literal
+    desc: SuperH code holds HTTP header-end constant
+    arch: [superh]
+    if:
+      type: hex
+      # SH loads 32-bit immediates from a literal pool inside .text.
+      section: .text
+      pattern: '0A 0D 0A 0D'
+
+  # Compilers may keep the window in memory and test CR and LF one byte at a
+  # time: cmp rN,#13; ldrbeq; cmpeq rN,#10, then the same pair again.
+  - id: arm-http-header-end-byte-compare
+    desc: ARM code compares CRLFCRLF byte by byte
+    arch: [arm]
+    if:
+      type: hex
+      section: .text
+      pattern: '0D 00 5? E3 [4] 0A 00 5? 03 [4-12] 0D 00 5? E3 [4] 0A 00 5? 03'
+
+  # Section tables are optional in freestanding stagers. Match the sliding
+  # byte window, literal load, comparison and backward conditional branch;
+  # require the CRLFCRLF literal nearby rather than an unrelated constant.
+  - id: arm-http-header-end-window-compare
+    desc: ARM sliding window compares HTTP header end
+    arch: [arm]
+    if:
+      type: hex
+      offset_range: [0, null]
+      pattern: '9? 30 DD E5 04 44 83 E1 ?? 30 9F E5 03 00 54 E1 ?? ?? ?? 1A [0-256] 0A 0D 0A 0D'
+
+  - id: ppc-http-header-end-window-compare
+    desc: PowerPC window compares HTTP header end
+    arch: [powerpc]
+    if:
+      type: hex
+      offset_range: [0, null]
+      # lbz, shift, CRLF high half, or, CRLF low half, cmpw, bne.
+      pattern: '89 61 ?? ?? 57 A9 40 2E 3C 00 0D 0A 7D 3D 5B 78 60 00 0D 0A 7F 9D 00 00 40 9E ?? ??'
+
+composite_rules:
+  - id: native-http-header-end-compare
+    desc: Native code seeks the end of HTTP headers
+    any:
+      - id: x86-http-header-end-compare
+      - id: x86-http-header-end-compare-sectionless
+      - id: superh-http-header-end-literal
+      - id: mips-http-header-end-compare
+      - id: arm-http-header-end-byte-compare
+      - id: arm-http-header-end-window-compare
+      - id: ppc-http-header-end-window-compare

@@ -5,30 +5,92 @@ defaults:
   platforms: [linux]
   attack: T1552.001,T1057,T1041
 
+traits:
 composite_rules:
+  - id: js-fetch-remote-write
+    desc: Fetch writes to a remote URL
+    crit: component
+    conf: 0.92
+    near_bytes: 256
+    all:
+      - id: micro-behaviors/communications/http/client/exchange::fetch-remote-url-literal
+    any:
+      - id: micro-behaviors/communications/http/request/client/exchange::fetch-post-pattern
+      - id: micro-behaviors/communications/http/request/verb::fetch-put-or-patch-call
+      - id: micro-behaviors/communications/http/request/verb::window-or-bare-fetch-write-method-call
+
+  - id: js-node-http-remote-write
+    desc: Node HTTP client writes to remote host
+    crit: component
+    conf: 0.9
+    near_bytes: 1024
+    all:
+      - id: micro-behaviors/communications/http/request/client/call::node-http
+      - id: micro-behaviors/communications/http/request/verb::mutating-method-option
+    any:
+      - id: micro-behaviors/communications/url/host/domain-http/literal::js-non-github-remote-url
+      - id: micro-behaviors/communications/http/request/configuration::js-remote-hostname-option
+
+  - id: js-remote-http-write
+    desc: Writes to a remote HTTP endpoint
+    crit: component
+    conf: 0.9
+    any:
+      - id: js-fetch-remote-write
+      - id: js-node-http-remote-write
+      - id: micro-behaviors/communications/http/request/client/target::axios-post-literal-https-url
+
   - id: node-proc-environ-sweep-http-send
-    desc: Process environment sweep near a remote HTTP POST
+    desc: Process environment sweep near remote HTTP upload
+    crit: hostile
+    conf: 0.93
+    scope: file
+    near_bytes: 8192
+    all:
+      - id: micro-behaviors/os/env/read/process::js-cross-proc-environ-reference
+      - id: micro-behaviors/fs/proc/info/listing::javascript-proc-directory-read
+      - id: js-remote-http-write
+
+  # PID 1 holds the variables a container or hosted build was started with,
+  # including secrets its child processes no longer inherit.
+  - id: node-proc1-environ-http-send
+    desc: PID 1 environment read near remote HTTP upload
     crit: hostile
     conf: 0.93
     scope: file
     near_bytes: 4096
     all:
-      - id: micro-behaviors/os/env/read/process::js-cross-proc-environ-reference
-      - id: micro-behaviors/fs/proc/info/listing::javascript-proc-directory-read
-      - id: micro-behaviors/communications/http/client/exchange::fetch-remote-url-literal
-      - id: micro-behaviors/communications/http/request/client/exchange::fetch-post-pattern
+      - id: micro-behaviors/fs/proc/info/path::proc-init-environ
+      - id: micro-behaviors/fs/read/file/content/whole
+      - id: js-remote-http-write
+
+  # A package manager or CI runner often strips its child's environment. The
+  # parent process still holds the original variables.
+  - id: node-parent-environ-http-send
+    desc: Parent process environment read near remote HTTP upload
+    crit: hostile
+    conf: 0.93
+    scope: file
+    near_bytes: 4096
+    all:
+      - id: micro-behaviors/os/env/read/process::node-parent-proc-environ-path
+      - id: micro-behaviors/fs/read/file/content/whole
+      - id: js-remote-http-write
 
   # Python form of the same sweep: list /proc, open each PID's environ, and
   # issue a POST or PUT from the same file.
   - id: python-proc-environ-sweep-http-send
-    desc: Python sweeps other processes' environments and sends over HTTP
+    desc: Process environment sweep near HTTP upload calls
     crit: hostile
     conf: 0.93
     for: [python]
-    scope: file
+    scope: leaf
+    near_lines: 40
     all:
       - id: micro-behaviors/fs/proc/info/path::process-var-environ
       - id: micro-behaviors/fs/proc/info/listing::python-proc-enumerate
     any:
       - id: micro-behaviors/communications/http/post
-      - id: micro-behaviors/communications/http/request/verb
+      - id: micro-behaviors/communications/http/request/verb::python-http-post-any
+      - id: micro-behaviors/communications/http/request/result::http-put-client-call
+      - id: micro-behaviors/communications/http/patch::http-patch-client-call

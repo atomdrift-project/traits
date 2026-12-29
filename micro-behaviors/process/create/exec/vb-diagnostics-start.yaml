@@ -1,12 +1,96 @@
 defaults:
-  for: [vbs, text, pe]
+  for: [vbs, text, pe, asp]
   platforms: [windows]
   crit: notable
   conf: 0.98
 
 traits:
   - id: vb-diagnostics-process-start
-    desc: VB Diagnostics.Process.Start call
+    desc: Diagnostics.Process.Start call
     if:
       type: text
       regex: '(?i)Diagnostics\.Process\.Start\('
+
+  # The VB.NET runtime function, bare or as Interaction.Shell. A leading dot
+  # is the WScript.Shell or Shell.Application object, not this call.
+  # Ordinary in VB alone, so it only counts beside injection evidence.
+  - id: vb-shell-function-call
+    desc: VB Shell function launches a program
+    for: [vbs]
+    crit: component
+    conf: 0.93
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?im)(^|[ \t=:(,]|\bInteraction\.)Shell[ \t]?\([ \t]?["“”＂A-Za-z_]'
+
+  # A Declare statement binds the native API under any local name, so the
+  # later call need not spell WinExec, ShellExecute, or CreateProcess.
+  - id: vb-declare-process-launch-api
+    desc: VB declares a native process-launch API
+    for: [vbs]
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\bDeclare\s[^\r\n]{1,120}"?\b(WinExec|ShellExecute|CreateProcess)(Ex)?[AW]?\b'
+
+  # Late binding hides the Start method name, which may sit in a variable or a
+  # joined string. The Process receiver still shows what is being called.
+  - id: vb-callbyname-process-object
+    desc: CallByName late-binds a Process object
+    for: [vbs]
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\bCallByName\s?\(\s?(New |GetType\()\s?[\w.]{0,30}\bProcess\b'
+
+  # The same dispatch with the Process held in a local. The receiver name is
+  # not tied to the constructor, so the claim stops at the order of the calls.
+  - id: vb-callbyname-after-process-object
+    desc: VB creates a Process object, then CallByName
+    for: [vbs]
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)\bNew\s+[\w.]{0,30}\bProcess(\(\))?\s*[:\r\n][\s\S]{0,400}\bCallByName\s?\(\s?\w+\s?,'
+
+  # Reflection hides `Process.Start(...)` behind `GetType(Process).GetMethod("Start"...).Invoke(...)`
+  # or `Type.GetType("System.Diagnostics.Process").InvokeMember("Start"...)`.
+  - id: vb-reflected-process-gettype
+    desc: VB reflectively looks up Process type
+    for: [vbs, text, asp]
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      exclude_comments: true
+      case_insensitive: true
+      regex: 'GetType\s*\(\s*"?[\w.]{0,20}\bProcess"?\s*\)'
+
+  - id: vb-reflected-start-invoke
+    desc: VB reflectively invokes Start method
+    for: [vbs, text, asp]
+    crit: notable
+    conf: 0.94
+    if:
+      type: text
+      exclude_comments: true
+      case_insensitive: true
+      regex: '\.\s*(GetMethod|InvokeMember)\(\s*"Start"'
+
+composite_rules:
+  - id: vb-reflected-process-launch
+    desc: VB reflectively invokes Process Start
+    for: [vbs, text, asp]
+    crit: notable
+    conf: 0.94
+    near_lines: 1
+    all:
+      - id: vb-reflected-process-gettype
+      - id: vb-reflected-start-invoke

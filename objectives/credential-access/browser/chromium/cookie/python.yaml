@@ -96,23 +96,43 @@ composite_rules:
     all:
       - id: micro-behaviors/fs/path/application/browser/profile::edge-path
       - id: python-browser-cookie-extraction
-      - id: objectives/command-and-control/webshell/request/eval::python-http-url-eval-backdoor
+      - id: objectives/command-and-control/webshell/request/eval/request-eval::python-http-url-eval-backdoor
+  # The SQL query and the DPAPI call often live in different modules of one
+  # package: a reader module selects encrypted_value, and a crypto helper module
+  # unprotects it. A package-scoped join keeps both legs in the same boundary.
   - id: python-chromium-cookie-dpapi-decrypt
-    desc: Python reads Chromium cookies and DPAPI-unprotects values
+    desc: Chromium cookie SQL and DPAPI unprotect calls
     crit: suspicious
     conf: 0.9
     mbc: E1003
     platforms: [windows]
-    near_lines: 40
+    scope: package
+    for: [python, tar, zip, whl, python-sdist]
     all:
       - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
       - id: micro-behaviors/os/security/dpapi::python-dpapi-unprotect
+    # yt-dlp's cookies module carries both legs (encrypted_value SQL and DPAPI
+    # unprotect) as its documented --cookies-from-browser feature.
+    unless:
+      - id: well-known/tool/media/gallery-dl::package-context
+      - id: well-known/tool/media/yt-dlp::cookies-module
+    # Recognized browser-cookie3 code supplies a library capability, even when
+    # vendored in an application. Keep the finding for attack composites.
+    # The multi-keyring rule below covers the same SQL and DPAPI legs with more
+    # evidence. One cross-platform extractor should count once.
+    downgrade:
+      scope: archive
+      any:
+        - id: python-custom-multibrowser-cookie-decryption
+        - id: well-known/dual-use/credentials/browser-cookie3::browser-cookie3-library-context
   # Custom cookie extractors split key derivation, OS keyring access, and the
   # SQLite query across modules instead of importing browser_cookie3. The
   # package-scoped join keeps the three required roles together; the keyring
-  # leg accepts macOS Keychain, Windows DPAPI, and Linux Secret Service.
+  # leg accepts macOS Keychain, Windows DPAPI, and Linux Secret Service/keyring
+  # libraries, and the crypto legs accept cryptography, hashlib, and
+  # PyCryptodome spellings.
   - id: python-custom-multibrowser-cookie-decryption
-    desc: Python decrypts browser cookie stores with keyring keys
+    desc: Chromium cookie SQL, key derivation and keyring clues
     crit: suspicious
     conf: 0.94
     mbc: E1003
@@ -120,9 +140,21 @@ composite_rules:
     for: [python, npm, tar, zip, whl, python-sdist]
     all:
       - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
-      - id: micro-behaviors/crypto/kdf/algorithm::chrome-compatible-kdf-source-salt
-      - id: micro-behaviors/crypto/decrypt/initialize::python-cipher-decryptor-call
+      # Python's own salt: a TypeScript cookie importer elsewhere in a bundle
+      # does not derive keys for an unrelated Python cipher.
+      - id: micro-behaviors/crypto/kdf/algorithm::python-chromium-key-derivation
+      - id: micro-behaviors/communications/http/cookie-store::python-cookie-decryptor-call
     any:
       - id: micro-behaviors/os/security/keychain::python-find-generic-password
+      - id: micro-behaviors/os/security/keychain::keychain-generic-password-print
+      - id: micro-behaviors/os/security/keychain::python-keyring-get-password
+      - id: micro-behaviors/os/security/keychain::python-keyring-import
+      - id: micro-behaviors/os/security/keyring::pygobject-libsecret-retrieve
+      - id: micro-behaviors/os/security/keyring::pygobject-libsecret-search
       - id: micro-behaviors/os/security/dpapi::python-dpapi-unprotect
       - id: metadata/import/python/secretstorage::secretstorage
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/app/ai/coding-agent/connectonion::connectonion-browser-cookie-import-context
+        - id: well-known/dual-use/credentials/browser-cookie3::browser-cookie3-library-context

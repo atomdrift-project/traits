@@ -1,0 +1,137 @@
+# Release packaging and source-verification scripts compare pinned hashes or
+# signatures before extracting, patching, or launching build outputs. The
+# digest is an integrity control on local or vendor release data, not a
+# trigger that selects attacker-supplied code.
+defaults:
+  platforms: [unix, windows]
+  crit: notable
+  conf: 0.96
+
+traits:
+  - id: release-manifest-terms
+    desc: Names release manifest or source lock file
+    for: [javascript, typescript, text]
+    if:
+      type: text
+      regex: '(?i)(release[._-]manifest|sources[._-]lock\.json|install\.manifest|source\.bundle)'
+
+  - id: release-signature-terms
+    desc: Verifies release signature or signed manifest
+    for: [javascript, typescript, text]
+    if:
+      type: text
+      regex: '(?i)(gpgv|verifyNativeManifestSignature|verifyArchive|source\.signature\.sha256)'
+
+  - id: shell-lock-source
+    desc: Shell sources a lock or environment file
+    for: [shell]
+    if:
+      type: text
+      regex: '(?im)(^[ \t]*source|^[ \t]*\.)[ \t]+["'']?\$\{?[A-Za-z0-9_]{0,30}(lock|env)'
+
+  - id: shell-digest-verification
+    desc: Shell compares SHA-256 command output
+    for: [shell]
+    if:
+      type: text
+      regex: '(?i)\b(sha256sum|shasum -a 256)\b[^\n]{0,160}(==|!=|[ \t]=[ \t])'
+
+  - id: shell-curl-download-variable-output
+    desc: Shell curl download writes a variable path
+    for: [shell]
+    if:
+      type: text
+      regex: '(?i)curl\b[^\n]{0,120}(-o|--output)[ \t]+["'']?\$\{?[A-Za-z0-9_]+'
+
+  - id: shell-sha256-variable-compare
+    desc: Shell compares SHA-256 against variable digest
+    for: [shell]
+    if:
+      type: text
+      regex: '(?i)\b(sha256sum|shasum -a 256)\b[^\n]{0,160}(=|==)[^\n]{0,80}\$\{?[A-Za-z0-9_]+\}?'
+
+  - id: shell-sha256-assignment-compare
+    desc: Shell compares assigned SHA-256 variable
+    for: [shell]
+    if:
+      type: text
+      regex: '(?i)\b(sha256sum|shasum -a 256)\b[^\n]{0,100}\n[^\n]{0,80}\$\{?\w{1,40}\}?[^\n]{0,10}!?='
+
+  # Source-tree integrity manifests map relative paths to SHA-256 digests.
+  # Verification scripts check the checkout against this manifest before
+  # building or timing it, unlike a dropper that selects an external payload.
+  - id: source-manifest-name
+    desc: Names a source manifest
+    for: [scripts, source]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)source[_-]?manifest'
+
+  - id: manifest-file-sha256-field
+    desc: Names a manifest file SHA-256 field
+    for: [scripts, source]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?i)file[_-]?sha-?256'
+
+composite_rules:
+  - id: release-manifest-verification
+    desc: Verifies signed release manifest and sources
+    for: [javascript, typescript]
+    crit: notable
+    all:
+      - id: release-manifest-terms
+      - id: release-signature-terms
+
+  - id: release-lock-verification
+    desc: Shell sources lock file and compares SHA-256 output
+    for: [shell]
+    crit: notable
+    all:
+      - id: shell-lock-source
+      - id: shell-digest-verification
+
+  - id: shell-checksum-verified-download
+    desc: Shell verifies checksum of downloaded file
+    for: [shell]
+    crit: notable
+    all:
+      - id: shell-curl-download-variable-output
+    any:
+      - id: shell-sha256-variable-compare
+      - id: shell-sha256-assignment-compare
+
+  - id: python-source-manifest-hash-verification
+    desc: Python verifies source manifest file SHA-256
+    crit: notable
+    for: [python]
+    all:
+      - id: source-manifest-name
+      - id: manifest-file-sha256-field
+      - id: micro-behaviors/crypto/hash/file::python-file-content-hashed
+      - id: micro-behaviors/crypto/hash/file::computed-digest-compare
+
+  - id: node-source-manifest-hash-verification
+    desc: Node verifies source manifest file SHA-256
+    crit: notable
+    for: [javascript, typescript]
+    all:
+      - id: source-manifest-name
+      - id: manifest-file-sha256-field
+      - id: micro-behaviors/crypto/hash/file::node-file-content-hash-update
+    any:
+      - id: micro-behaviors/crypto/hash/digest/sha2::node-sha256-near-strict-inequality
+      - id: micro-behaviors/crypto/hash/digest/sha2::node-sha256-manifest-field-mismatch
+
+  - id: release-verification-script
+    desc: Release packaging or source verification script
+    crit: notable
+    for: [javascript, typescript, shell, python]
+    any:
+      - id: release-manifest-verification
+      - id: release-lock-verification
+      - id: shell-checksum-verified-download
+      - id: python-source-manifest-hash-verification
+      - id: node-source-manifest-hash-verification

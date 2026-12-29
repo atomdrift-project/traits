@@ -2,9 +2,14 @@ defaults:
   platforms: [unix, windows]
   for: [python]
   attack: T1071.001,T1059.006
+
 traits:
+  # Keep the response-to-compile identity and statement adjacency. The URL
+  # may be a literal, an f-string, or a two/three-term addition beginning
+  # with HTTP(S), as in a response-selected loader host. Multiplication and
+  # non-HTTP paths must not satisfy the URL role.
   - id: python-urllib-direct-compiled-exec-poll
-    desc: Loop compiles and executes urllib response bytes
+    desc: Poll executes compiled urllib response bytes
     crit: suspicious
     conf: 0.99
     if:
@@ -16,14 +21,75 @@ traits:
             (expression_statement (assignment left: (identifier) @source
               right: (call function: (attribute object: (call
                 function: (attribute) @urlopen
-                arguments: (argument_list . (string) @url))
+                arguments: (argument_list . [
+                  (string) @url
+                  (binary_operator left: (string) @url operator: "+")
+                  (binary_operator
+                    left: (binary_operator left: (string) @url operator: "+")
+                    operator: "+")
+                ]))
                 attribute: (identifier) @read))))
             . (expression_statement (call function: (identifier) @exec
               arguments: (argument_list . (call function: (identifier) @compile
                 arguments: (argument_list . (identifier) @compiled
                   (string) (string) @mode .)))))))))
           (#eq? @urlopen "urllib.request.urlopen") (#eq? @read "read")
-          (#match? @url "^['\"]https?://")
+          (#match? @url "^[fFrR]{0,2}['\"]https?://")
           (#eq? @source @compiled)
           (#eq? @exec "exec") (#eq? @compile "compile")
           (#match? @mode "^['\"]exec['\"]$"))
+    unless:
+      - id: metadata/parent
+
+composite_rules:
+  # A console tool that dispatches its own user's "cmd:" lines beside an HTTP
+  # client. A reply that reaches a shell, or a host-name read as in a beacon,
+  # voids the exception, so adding a prompt to an agent does not hide it.
+  - id: python-local-prompt-command-context
+    desc: Console prompt supplies the text that is dispatched
+    crit: exception
+    conf: 0.9
+    scope: file
+    all:
+      - id: micro-behaviors/ui/terminal::python-input-text-call-argument
+      - id: micro-behaviors/communications/http/request/client/initialize::python-http-client-connection
+    unless:
+      - id: micro-behaviors/process/create/shell/command-string/response::python-http-response-shell-command
+      - id: micro-behaviors/os/sysinfo/hostname/query::python-socket-gethostname
+      - id: micro-behaviors/os/sysinfo/platform/host::platform-node
+      - id: micro-behaviors/os/sysinfo/hostname/query::python-os-uname-nodename
+
+  # These file-local legs establish command-handling ingredients, not a
+  # recurring poll loop or proof that command output leaves the host.
+  - id: python-urllib-cmd-shell-exec
+    desc: HTTP client with prefixed shell-command handling
+    crit: hostile
+    conf: 0.98
+    scope: file
+    near_bytes: 2048
+    all:
+      - id: micro-behaviors/data/string/search/affix::python-command-or-task-prefix-check
+      - id: micro-behaviors/process/create/shell
+      - id: micro-behaviors/communications/http/request/client/call::request-python
+    # Command output travels in a query string, so agents encode it first.
+    any:
+      - id: micro-behaviors/data/encode/base64/primitive
+      - id: micro-behaviors/data/encode/hex::python-bytes-hex-call
+      - id: micro-behaviors/data/encode/hex::python-hexlify-call
+    unless:
+      - id: python-local-prompt-command-context
+
+  # The flow leg proves the shell text came from the reply, so a local prompt
+  # that dispatches "cmd:" lines beside an HTTP client does not match.
+  - id: python-http-client-prefixed-response-shell
+    desc: Runs prefixed http.client response text as a shell command
+    crit: hostile
+    conf: 0.97
+    scope: file
+    near_lines: 40
+    all:
+      - id: micro-behaviors/data/string/search/affix::python-command-or-task-prefix-check
+      - id: micro-behaviors/process/create/shell/command-string/response::python-http-response-shell-command
+      - id: micro-behaviors/communications/http/request/client/initialize::python-http-client-connection
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file

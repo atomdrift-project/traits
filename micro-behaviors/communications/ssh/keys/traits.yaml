@@ -13,6 +13,21 @@ traits:
       type: text
       regex: 'ssh-copy-id[^"''\n]{0,120}root@'
 
+  - id: authorized-keys-shell-redirect
+    desc: Shell redirect writes authorized_keys
+    platforms: [unix]
+    for: [shell]
+    if:
+      type: tree-sitter
+      language: shell
+      query: |
+        ((redirected_statement
+          body: (command name: (command_name (word) @cmd))
+          redirect: (file_redirect
+            destination: (_) @target))
+         (#match? @cmd "^(echo|printf|cat|tee)$")
+         (#match? @target "authorized_keys"))
+
   - id: authorized-keys-shell-write
     desc: Shell writes SSH authorized_keys file
     platforms: [unix]
@@ -21,9 +36,12 @@ traits:
       type: text
       # A single `>` replaces the file and `>>` appends. Both are neutral SSH
       # provisioning mechanics until other evidence supplies hostile intent.
-      regex: '(?m)(^|[;&|]) *(echo|cat|printf)[^\n]{0,800}[>]+[^\n]{0,100}authorized_keys'
+      # The redirect target may not cross `;`, `|` or `&`: a `2>&1; cat` ahead
+      # of the path reads the file.
+      regex: '(?m)(^|[;&|]) *(echo|cat|printf)[^\n]{0,800}[>]+[^\n;|&]{0,100}authorized_keys'
 
   - id: authorized-keys-append-redirect
+    for: [scripts, source, binaries, github-actions, text]
     desc: SSH authorized_keys append redirect
     if:
       type: text
@@ -45,14 +63,48 @@ traits:
     not:
       - regex: 'authorized_keys[^\r\n]{0,200}[;&|]'
 
-  - id: authorized-keys-absent-key-check
-    desc: Checks authorized_keys for an absent key
+  - id: authorized-keys-absent-key-if-check
+    desc: Checks authorized_keys with if ! grep
     crit: notable
     for: [shell]
     platforms: [unix]
     if:
       type: text
-      regex: 'if ! grep[^\r\n]{0,120}authorized_keys'
+      regex: 'if\s+!\s*grep[^\r\n]{0,140}authorized_keys'
+
+  - id: authorized-keys-absent-key-or-check
+    desc: Checks authorized_keys with grep -q ||
+    crit: notable
+    for: [shell]
+    platforms: [unix]
+    if:
+      type: text
+      regex: '\bgrep\s+-[a-zA-Z]*q[a-zA-Z]*\b[^\r\n]{0,140}authorized_keys[^\r\n]{0,40}\|\|'
+
+  - id: authorized-keys-absent-key-and-check
+    desc: Checks authorized_keys with ! grep &&
+    crit: notable
+    for: [shell]
+    platforms: [unix]
+    if:
+      type: text
+      regex: '!\s*grep[^\r\n]{0,140}authorized_keys[^\r\n]{0,40}&&'
+
+  # A caller-supplied key is provisioned from an environment-style variable,
+  # not embedded in the script. Kept distinct from literal key writes so
+  # environment-driven SSH bootstrap is not read as key restoration.
+  - id: authorized-keys-env-key-append
+    desc: Shell appends environment SSH key variable
+    crit: notable
+    conf: 0.95
+    for: [shell]
+    platforms: [unix]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\$\{?[A-Z_]*(PUBLIC_KEY|AUTHORIZED_KEYS?)\}?[^\n]{0,28}>>\s*[^\n]{0,16}authorized_keys'
+    unless:
+      - id: micro-behaviors/crypto/asymmetric/ssh::hardcoded-public-key
 
   # Path construction, not the write itself. An implant that builds the
   # authorized_keys path from the home directory looks nothing like the shell
@@ -81,3 +133,13 @@ composite_rules:
     all:
       - id: authorized-keys-append-redirect
       - id: authorized-keys-trailing-append-syntax
+
+  - id: authorized-keys-absent-key-check
+    desc: Checks authorized_keys for an absent key
+    crit: notable
+    for: [shell]
+    platforms: [unix]
+    any:
+      - id: authorized-keys-absent-key-if-check
+      - id: authorized-keys-absent-key-or-check
+      - id: authorized-keys-absent-key-and-check

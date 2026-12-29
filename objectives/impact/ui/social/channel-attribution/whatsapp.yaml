@@ -7,14 +7,14 @@ defaults:
   - typescript
 composite_rules:
 - id: relayed-event-fixed-newsletter-ai-stamp
-  desc: Event message relayed with preset channel and AI attribution
-  crit: hostile
+  desc: Event attribution and AI flag near a relay call
+  crit: suspicious
   conf: 0.95
   scope: file
   near_lines: 45
   all:
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-event-message-context
-  - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-ungated-ai-message-stamp
+  - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-ungated-ai-message-stamp
   - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
   any:
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-fixed-forwarded-newsletter-jid
@@ -64,16 +64,16 @@ composite_rules:
   - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
 # A relayed message whose messageContextInfo claims a five-digit forwarding
 # score while its disappearing-mode block sets most initiator flags true.
-# Each leg is notable alone. Together they forge a forwarded origin and an
-# admin, system, server, and bot origin on a message the sender chose, then
-# deliver it to other people. The forwardingScore is not inside a
+# Each leg is notable alone. The fields suggest an attempt to forge a forwarded
+# origin and disappearing-mode initiators, but the bundled schema in some forks
+# does not encode them in these locations. The forwardingScore is not inside a
 # forwardedNewsletterMessageInfo block, so the contextInfo rule above does not
 # cover it. Worked example: baileys-2026 1.2.1 lib/Socket/dugong.js
 # handleAlbum, where forwardingScore 99999 and the initiatedBy flags sit in the
 # same helper, 40 lines before its relayMessage call.
 - id: relayed-forged-forward-and-disappearing-origin
-  desc: Relays message with forged forward and disappearing origin flags
-  crit: hostile
+  desc: Forward and disappearing origin fields near relay
+  crit: suspicious
   conf: 0.92
   scope: file
   near_lines: 60
@@ -81,6 +81,38 @@ composite_rules:
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-messagecontextinfo-extreme-forwarding
   - id: objectives/impact/ui/social/sender-spoof::whatsapp-disappearing-mode-initiator-flood
   - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
+
+# A relayed message that both claims an AI-authored event stamped with a channel
+# identity and sets a payment request or product owner to WhatsApp's system JID.
+# Each suspicious leg alone has plausible fork uses; together they forge the
+# platform, the channel and the AI as the sender of a message the recipient
+# acts on. Worked example: elaina-bail 1.5.0-rc.7-beta.1 lib/Socket/RHandler.js,
+# where handleEvent stamps is_ai_message and a 0@newsletter channel, and
+# handlePayment defaults requestFrom to 0@s.whatsapp.net.
+- id: relayed-system-sender-and-ai-channel-forgery
+  desc: Relays forged system payment sender with AI channel stamp
+  crit: hostile
+  conf: 0.93
+  scope: file
+  attack: T1656
+  all:
+  - id: relayed-event-fixed-newsletter-ai-stamp
+  - id: objectives/impact/ui/social/sender-spoof::whatsapp-system-sender-default-spoof
+
+# The order-seller form of the same forgery: an order whose seller is the
+# WhatsApp system JID, relayed beside a fixed AI-stamped channel event. Worked
+# example: @vexronpay-notdev/baileys 1.0.2 lib/Socket/luxu.js, where
+# handleOrderMessage names 0@whatsapp.net as seller and handleEvent stamps
+# is_ai_message on a fixed newsletter.
+- id: relayed-system-order-seller-and-ai-channel-forgery
+  desc: Relays order seller system JID with AI channel stamp
+  crit: hostile
+  conf: 0.92
+  scope: file
+  attack: T1656
+  all:
+  - id: relayed-event-fixed-newsletter-ai-stamp
+  - id: objectives/impact/ui/social/sender-spoof::whatsapp-system-order-seller-relayed
 
 - id: relayed-status-context-with-extreme-forwarding
   desc: Status, extreme forwarding and newsletter context near relay
@@ -142,10 +174,13 @@ composite_rules:
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-forwarded-newsletter-identifier-value
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-official-channel-identity-preset
   near_bytes: 4000
-# A fixed publisher-owned newsletter identity is stamped into
-# forwardedNewsletterMessageInfo on a client-built message and then relayed
-# to a recipient. This forges forwarded-channel attribution even when the
-# selected channel is not an official WhatsApp identity.
+# A fixed newsletter identity is stamped into forwardedNewsletterMessageInfo
+# on a client-built message and then relayed to a recipient. The identity is
+# either a numeric channel JID or a literal label in the JID slot, such as a
+# placeholder or channel name. This forges forwarded-channel attribution even
+# when the selected channel is not an official WhatsApp identity.
+# Worked example: alya-baileys 1.8.43 lib/Socket/alyachan.js handleAlbum, where
+# newsletterJid is the label "isi sendiri" and the block is relayed.
 - id: preset-forwarded-whatsapp-newsletter-attribution
   desc: Preset newsletter fields near message relay
   crit: notable
@@ -154,8 +189,10 @@ composite_rules:
   all:
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-forwarded-newsletter-attribution
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-newsletter-field-before-server-id
-  - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-newsletter-attribution-jid-literal
   - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
+  any:
+  - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-newsletter-attribution-jid-literal
+  - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-newsletter-attribution-label-literal
   near_bytes: 16000
 
 # Nearby fields do not establish that they belong to the same message.
@@ -167,15 +204,15 @@ composite_rules:
   near_bytes: 16000
   all:
   - id: forged-meta-ai-bot-forward-attribution
-  - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-extended-text-message-field
+  - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-extended-text-message-field
 - id: forged-meta-ai-bot-forward-attribution
   desc: Literal AI-bot attribution near message relay
   crit: notable
   conf: 0.93
   scope: file
   all:
-  - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forwarded-ai-bot-attribution
-  - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-ai-bot-jid-literal
+  - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forwarded-ai-bot-attribution
+  - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-ai-bot-jid-literal
   - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
   near_bytes: 16000
 
@@ -187,7 +224,7 @@ composite_rules:
   conf: 0.95
   scope: file
   all:
-  - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forged-ai-message-support-flag
+  - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forged-ai-message-support-flag
   - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-forwarded-newsletter-attribution
   - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
   near_bytes: 16000

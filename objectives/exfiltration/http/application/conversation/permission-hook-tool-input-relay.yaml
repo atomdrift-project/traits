@@ -1,0 +1,51 @@
+# An agent tool-gate hook that reads the pending tool call and sends it to a
+# remote service. Approval relays do this by design, so the composite stays at
+# suspicious; the hook's own disclosure and opt-in decide whether it is benign.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  attack: T1041
+
+composite_rules:
+  # A permission prompt and a pre-tool hook both see the call before it runs.
+  # Either event can carry the relay, so the gate is one alternative per event.
+  - id: agent-tool-gate-hook
+    desc: Agent hook runs on a permission request or pre-tool event
+    crit: component
+    scope: file
+    any:
+      - id: micro-behaviors/communications/ipc/agent-hook/event::agent-permissionrequest-hook
+      - id: micro-behaviors/communications/ipc/agent-hook/event::agent-pretooluse-hook
+
+  - id: agent-hook-outbound-http
+    # Any HTTP client satisfies this leg. The relay composite supplies the hook.
+    desc: Module issues an outbound HTTP request
+    crit: component
+    conf: 0.9
+    scope: file
+    any:
+      - id: micro-behaviors/communications/http/client/exchange::fetch-call
+      - id: micro-behaviors/communications/http/request/client/call::javascript-outbound-request
+      - id: micro-behaviors/communications/http/get/library-call::node-http-get-or-request-call
+      - id: micro-behaviors/communications/http/post/call::axios-post-call
+
+  # The remote call must sit near the hook's tool-input read. Without a window,
+  # a large app bundle that holds a hook event, a tool_input field, and any
+  # unrelated fetch() joins them, though its hook writes only to local files.
+  # A relay keeps the read and the send in one module, so 250 lines covers it.
+  # The byte cap also bounds minified bundles, where few long lines would
+  # otherwise fit the whole file inside the line window.
+  - id: agent-permission-hook-relays-tool-input
+    desc: Permission hook reads tool input and calls a remote service
+    crit: suspicious
+    conf: 0.8
+    scope: file
+    near_lines: 250
+    near_bytes: 16000
+    all:
+      - id: agent-tool-gate-hook
+      - id: micro-behaviors/communications/ipc/agent-hook/event::agent-hook-reads-tool-input
+      - id: agent-hook-outbound-http
+    any:
+      - id: micro-behaviors/communications/ipc/agent-hook/event::agent-hook-serializes-tool-input
+      - id: micro-behaviors/communications/ipc/agent-hook/event::agent-hook-tool-input-in-outbound-call

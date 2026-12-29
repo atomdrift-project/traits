@@ -91,37 +91,6 @@ traits:
 
   # Source-level variants request the same SMS control surface before
   # packaging a manifest. Keep these separate from manifest declarations.
-  # Compiled-Dalvik variant of the same reference: a permission name in a DEX
-  # string pool is a code reference (request/check/declare), not a manifest
-  # grant, so it stays notable and only becomes hostile in composites that
-  # also carry loader or permission-request evidence.
-  - id: android-source-send-sms-permission
-    desc: Android code references SMS send permission
-    crit: notable
-    conf: 0.9
-    for: [java, kotlin, dex]
-    if:
-      type: text
-      substr: android.permission.SEND_SMS
-
-  - id: android-source-receive-sms-permission
-    desc: Android code references SMS receive permission
-    crit: notable
-    conf: 0.9
-    for: [java, kotlin, dex]
-    if:
-      type: text
-      substr: android.permission.RECEIVE_SMS
-
-  - id: android-source-read-sms-permission
-    desc: Android code references SMS read permission
-    crit: notable
-    conf: 0.9
-    for: [java, kotlin, dex]
-    if:
-      type: text
-      substr: android.permission.READ_SMS
-
   - id: android-source-sensitive-phone-permission
     desc: Android source references phone data permission
     crit: notable
@@ -177,6 +146,18 @@ traits:
     if:
       type: text
       regex: '(?i)action=(allsms|searchsms|reciveSMS|allbanksms|lastsms)'
+
+  # Bank-only SMS harvest verbs in a dispatch table. The query-action atom
+  # above needs an action= query form; a bare command switch names the
+  # verb directly. Mail and inbox tools do not name a bank-only subset.
+  - id: android-dex-bank-sms-harvest-verb
+    desc: DEX names a bank-SMS harvest command
+    crit: notable
+    conf: 0.93
+    for: [dex]
+    if:
+      type: text
+      regex: '(?i)(all|last)_?bank_?sms'
 
   # Control verbs an SMS-stealing C2 uses to send SMS or run USSD codes
   # from the victim device.
@@ -326,7 +307,7 @@ composite_rules:
     conf: 0.97
     scope: outer
     all:
-      - id: android-source-send-sms-permission
+      - id: metadata/permission/network::android-source-send-sms-permission
       - id: micro-behaviors/os/privilege/request::android-runtime-permission-request
       - id: objectives/execution/staging/store/local::android-native-entropy-file-write-chmod-clues
 
@@ -380,9 +361,9 @@ composite_rules:
       - id: metadata/permission/management::android-dangerous-permission-catalog
       - id: well-known/lib/testing/robolectric-framework::robolectric-framework-source
     all:
-      - id: android-source-send-sms-permission
-      - id: android-source-receive-sms-permission
-      - id: android-source-read-sms-permission
+      - id: metadata/permission/network::android-source-send-sms-permission
+      - id: metadata/permission/network::android-source-receive-sms-permission
+      - id: metadata/permission/storage::android-source-read-sms-permission
       - id: android-source-sensitive-phone-permission
 
   - id: android-profile-sms-rat
@@ -412,8 +393,11 @@ composite_rules:
     desc: Android app references SMS inbox and HTTP POST
     crit: suspicious
     conf: 0.85
+    # Evaluate per app, never at a zip container: a Go module or SDK zip holds
+    # several unrelated APKs, and the SMS reader and HTTP client of two
+    # different apps must not pair. Archive scope then joins one APK's members.
     scope: archive
-    for: [android_apk, apk, zip, dex, xml]
+    for: [android_apk, apk, dex, xml]
     attack: T1636.004
     all:
       - id: objectives/collection/messaging/sms::android-sms-inbox-content-uri
@@ -421,7 +405,7 @@ composite_rules:
     any:
       - id: metadata/permission/storage::android-read-sms-apk-request
       - id: metadata/permission/storage::android-read-sms-request-axml
-      - id: objectives/collection/messaging/sms::android-source-read-sms-permission
+      - id: metadata/permission/storage::android-source-read-sms-permission
     unless:
       - id: well-known/dual-use/remote-admin/sms-forwarder::smsforwarder-dex-communication-features
       - id: well-known/dual-use/remote-admin/mobilego::mobilego-dex-identity
@@ -435,12 +419,13 @@ composite_rules:
         - id: well-known/app/utility/tasker::tasker-appfactory-engine-context
         - id: well-known/app/development/hbuilder::dcloud-hbuilder-base-context
 
-  # DEX does not inherit the Java/Kotlin source rules: the SMS and network
-  # APIs are present as descriptors/method strings. Pair the compiled-Dalvik
-  # observations directly so a single-file DEX is analyzed on its own.
+  # These DEX-wide string-pool observations can belong to separate SDKs.
+  # Payment SDKs include SMS OTP readers alongside unrelated HTTP clients.
+  # Keep this co-occurrence notable; the consumers below require additional
+  # collector routes or command evidence before inferring an attack.
   - id: android-dex-sms-http-report
-    desc: Android DEX reads SMS sender and body and posts request data
-    crit: suspicious
+    desc: DEX SMS reader and HTTP POST references
+    crit: notable
     conf: 0.96
     for: [dex]
     all:
@@ -552,3 +537,35 @@ composite_rules:
     any:
       - id: metadata/import/java/android/telephony/subscriptionmanager::android/telephony/subscriptionmanager
       - id: micro-behaviors/communications/telephony/call::android-action-call-dial
+
+  # A table of rival banks' app packages is the target list of a banking
+  # controller. Read SMS, then drive a USSD code or the screen of the
+  # apps on that list. A carrier or OTP tool has no reason to catalogue
+  # other banks' apps and operate their screens.
+  - id: android-dex-banking-app-sms-control
+    desc: DEX targets banking apps with SMS reads and USSD or screen control
+    crit: hostile
+    conf: 0.97
+    attack: T1636.004
+    for: [dex]
+    all:
+      - id: objectives/discovery/host/software/app::android-dex-banking-app-package-list
+      - id: micro-behaviors/os/message/intent::android-dex-sms-pdu-message-read
+    any:
+      - id: android-dex-ussd-request-api
+      - id: micro-behaviors/hardware/input/accessibility::dex-accessibility-node-text-read
+      - id: micro-behaviors/hardware/input/accessibility::dex-accessibility-node-action
+
+  # The bank-SMS harvest verb names what the dispatch table fetches; the
+  # SMS PDU read and the HTTP POST show it is read and sent out. Local
+  # parsers for bank notices have no POST leg.
+  - id: android-dex-bank-sms-harvest-upload
+    desc: DEX uploads a bank-SMS harvest over HTTP POST
+    crit: hostile
+    conf: 0.96
+    attack: T1636.004,T1041
+    for: [dex]
+    all:
+      - id: micro-behaviors/os/message/intent::android-dex-sms-pdu-message-read
+      - id: android-dex-bank-sms-harvest-verb
+      - id: micro-behaviors/communications/http/post/call::jvm-urlconnection-post-dex

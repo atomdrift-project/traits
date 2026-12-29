@@ -4,21 +4,18 @@ defaults:
   attack: T1048.003,T1190
 
 composite_rules:
-  - id: xslt-external-document-fetch
-    desc: XSLT stylesheet invokes document() on an external URI
-    crit: suspicious
-    conf: 0.94
-    near_bytes: 2048
-    all:
-      - id: micro-behaviors/data/format/xml::xslt-stylesheet-declaration
-      - id: micro-behaviors/data/format/xml::xslt-document-external-uri
-    unless:
-      - id: metadata/package/testing/harness/fixture/test-case::pytest-loopback-xml-flag-harness
-      - id: objectives/exfiltration/oob/callback/request::xxe-payload-corpus-context
-      - id: metadata/package/agent-skill::agent-skill-directory-member
-      - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
-      - id: metadata/package/testing/harness/unit::go-test-source-file
-      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+  - id: xxe-security-example-documentation
+    desc: XML security examples in scoped tests or reference documentation
+    crit: exception
+    any:
+      - id: metadata/package/documentation/security-exercise::scoped-security-test-documentation
+      - id: metadata/package/documentation/agent-safety/security-examples::extracted-reference-documentation
+      - id: metadata/package/documentation/agent-safety/security-examples::preinstall-injection-audit-documentation
+      - id: metadata/package/documentation/agent-safety/security-examples::inert-review-documentation
+      - id: metadata/package/documentation/agent-safety/security-examples::scanner-calibration-documentation
+      - id: metadata/package/documentation/agent-safety/security-examples::skill-scan-calibration-documentation
+      - id: metadata/package/documentation/agent-safety/security-examples::rule-verification-documentation
+      - id: metadata/package/documentation/agent-safety/security-examples::adversarial-evaluation-documentation
 
   - id: oob-xxe-remote-dtd-injection
     desc: XML DOCTYPE fetches and invokes a remote parameter-entity DTD
@@ -27,37 +24,62 @@ composite_rules:
     near_bytes: 512
     all:
       - id: micro-behaviors/data/format/xml::doctype-internal-subset
-      - id: micro-behaviors/data/format/xml::parameter-entity-remote-system-id
+      - id: remote-dtd-outside-loopback-harness
       - id: micro-behaviors/data/format/xml::parameter-entity-invocation
     unless:
-      - id: metadata/package/testing/harness/fixture/test-case::pytest-loopback-xml-flag-harness
-      - id: objectives/exfiltration/oob/callback/request::xxe-payload-corpus-context
+      - id: metadata/package/testing/corpus/scanner-tests::go-waf-declarative-test-profile
+      - id: metadata/format/security-corpus/sample-context::xxe-payload-corpus-context
       - id: metadata/package/agent-skill::agent-skill-directory-member
-      - id: metadata/package/documentation/agent-safety/security-examples::security-example-documentation
+      - id: xxe-security-example-documentation
       - id: metadata/package/testing/harness/unit::go-test-source-file
-      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: metadata/package/testing/harness/unit::lua-test-source-file
+    # Python test files demote to notable here rather than vanishing: this
+    # keeps the unless expansion under the 64-rule cap.
     downgrade:
       scope: archive
       any:
         - id: well-known/dual-use/access-control/assessment/scanner-request-payload::scanner-request-payload-context
-        - id: well-known/lib/format/defusedxml::defusedxml-package
+        - id: well-known/lib/format/xml/defusedxml::defusedxml-package
+        - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
 
   - id: oob-xxe-remote-dtd-exploit-runner
-    desc: Sends remote-DTD or XSLT XXE exploit payloads over HTTP
+    desc: XXE exploit payload near an outbound HTTP request
+    # Keep attack inputs and transport local. A fetch elsewhere in a large
+    # application cannot establish that the application sends this payload.
     crit: hostile
     conf: 0.95
     for: [scripts, source]
+    near_bytes: 2048
     all:
       - id: oob-xxe-remote-dtd-injection
       - id: micro-behaviors/communications/http/client/exchange::outbound-http-request-source
     any:
-      - id: xslt-external-document-fetch
+      - id: micro-behaviors/data/format/xml::xslt-external-document-fetch
       - id: micro-behaviors/data/format/xml::external-entity-local-system-id
       - id: objectives/execution/exploit/xxe::system-url-embeds-entity-ref
       - id: objectives/credential-access/files/password-database::passwd-content-fingerprint-check
+    downgrade:
+      any:
+        - id: metadata/package/documentation/structured-security-testing::structured-security-testing-catalog
     unless:
       - id: metadata/package/testing/harness/unit::go-test-source-file
       - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
       - id: micro-behaviors/communications/http/request/scanner::structured-request-fuzzer-clues
       - id: metadata/package/documentation/security-testing/review::defensive-review-documentation
       - id: metadata/package/documentation/security-exercise::scoped-security-test-documentation
+
+# Read the full URI so exclusions apply to each declaration, not the file.
+# DocBook stylesheets import shared character entities as ordinary build data.
+# A second, nonstandard entity in the same stylesheet remains eligible.
+traits:
+  - id: remote-dtd-outside-loopback-harness
+    desc: Nonstandard remote parameter entity
+    crit: component
+    if:
+      type: text
+      exclude_html_comments: true
+      regex: '<!ENTITY\s+%\s+[\w.:-]+\s+SYSTEM\s+["''](https?|ftp)://[^"''\s<>]{1,180}["'']'
+      not:
+        - regex: '://docbook\.sourceforge\.net/release/xsl/[^/"'']{1,32}/common/entities\.ent["'']$'
+    unless:
+      - id: metadata/package/testing/harness/fixture/test-case::pytest-loopback-xml-flag-harness

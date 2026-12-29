@@ -27,6 +27,7 @@ traits:
     conf: 0.9
     if:
       type: text
+      exclude_comments: true
       regex: \*/[0-9]{1,2} \* \* \* \* /tmp/\.
     unless:
     - id: metadata/format/security-corpus/detection-catalog::inline-detection-rule-corpus
@@ -59,9 +60,12 @@ composite_rules:
       - id: micro-behaviors/process/create/shell/pipe::base64-decode-piped-to-shell
       - id: micro-behaviors/communications/http/curl/command::decoded-curl-command
     unless:
+      - id: metadata/format/security-corpus/labeled::labeled-tool-input-jsonl
       # Quoted crontab text in Go is detector input, not an installed job.
       - id: metadata/parent/source::go
       - id: metadata/package/testing/harness/unit::go-test-source-file
+      # A command-guard test corpus quotes crontab commands as data records.
+      - id: metadata/package/testing/corpus/guard-assertions::guard-verdict-record-corpus
   - id: cron-encoded-remote-execution
     desc: Cron installs encoded remote shell payload
     crit: hostile
@@ -69,7 +73,9 @@ composite_rules:
     near_lines: 20
     all:
       - id: micro-behaviors/os/autorun/cron/reference::cron-text-near-base64-decode
+    any:
       - id: metadata/lang/source/syntax/command/download::curl-pipe-exec
+      - id: micro-behaviors/process/deploy/interpreter-stdin/network::shell-pipes-downloaded-script
     unless:
       - id: metadata/path/dir/name::test-directory-component
       - id: well-known/tool/detection/agent/skillspector::skillspector-regression-corpus
@@ -84,6 +90,8 @@ composite_rules:
     - id: micro-behaviors/metaprogramming/generation/source::configured-assessment-plugin
     - id: micro-behaviors/metaprogramming/generation/source::configured-payload-generator
   - id: system-cron-hidden-payload-stage
+    unless:
+      - id: well-known/tool/detection/spoor::spoor-container-plant-fixture
     desc: System cron drop-in fetches and arms a hidden payload
     crit: hostile
     conf: 0.98
@@ -95,6 +103,10 @@ composite_rules:
       - id: micro-behaviors/os/autorun/cron/reference::cron-download-command-reference
       - id: micro-behaviors/fs/path/hidden::tmp-hidden-file
       - id: micro-behaviors/fs/chmod/executable/mode::chmod-exec-var-target
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/detection/spoor::spoor-scanner-context
   - id: cron-implant-redundant-root-access
     desc: Cron implant accompanies SSH-key and sudoers root backdoors
     crit: hostile
@@ -104,6 +116,10 @@ composite_rules:
       - id: system-cron-hidden-payload-stage
       - id: objectives/command-and-control/backdoor/ssh::hardcoded-root-authorized-key
       - id: micro-behaviors/fs/config/sudo::installs-unrestricted-sudoers-dropin
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/detection/spoor::spoor-scanner-context
   - id: cron-hidden
     desc: Hidden or obfuscated cron entries
     crit: suspicious
@@ -151,6 +167,22 @@ composite_rules:
       - id: micro-behaviors/fs/chmod/executable/evidence::executable-permission-staging
       - id: micro-behaviors/fs/chmod/executable/mode::install-owner-execute-mode-option
       - id: metadata/lang/source/syntax/command/pipeline::shell-pipe-token
+  # Decoding to a file is ordinary for a scheduled job. It is a dropper only
+  # when the same line goes on to arm or run what it wrote.
+  - id: cron-base64-file-exec
+    desc: Cron line decodes base64 then arms or runs a file
+    crit: component
+    conf: 0.95
+    for: [shell]
+    near_lines: 0
+    all:
+      - id: micro-behaviors/os/autorun/cron/entry::cron-entry-base64-decode
+    any:
+      - id: micro-behaviors/process/create/path-execution::shell-redirect-then-exec
+      - id: micro-behaviors/process/create/path-execution::shell-tmp-execution
+      - id: micro-behaviors/process/create/path-execution::hidden-temp-dotfile-execution
+      - id: micro-behaviors/fs/chmod/executable/evidence::executable-permission-staging
+      - id: micro-behaviors/fs/chmod/executable/mode::install-owner-execute-mode-option
   - id: cron-entry-base64-payload
     desc: Crontab entry decodes concealed payload
     crit: hostile
@@ -162,7 +194,8 @@ composite_rules:
       - id: micro-behaviors/os/autorun/cron/entry::cron-schedule-entry
     any:
       - id: micro-behaviors/process/deploy/interpreter-stdin/decoded/
-      - id: micro-behaviors/os/autorun/cron/entry::cron-entry-base64-decode
+      - id: cron-base64-file-exec
+      - id: objectives/anti-static/obfuscation/encoding/base64::base64-decode-redirect-exec
       - id: micro-behaviors/process/create/shell/pipeline::base64-decode-shell-stdin
     unless:
       - id: well-known/app/utility/cmdchamp/
@@ -182,16 +215,19 @@ composite_rules:
       - id: cron-exotic-downloader-exec
       - id: micro-behaviors/os/autorun/cron/entry::shell-procsubst-download-exec
       - id: micro-behaviors/os/autorun/cron/entry::shell-cmdsubst-download-exec
-      - id: micro-behaviors/communications/socket/tcp::dev-tcp-path
+      - id: cron-dev-tcp-stage-exec
     unless:
+      - id: well-known/tool/detection/spoor::spoor-container-plant-fixture
       - id: well-known/app/utility/cmdchamp/
       - id: metadata/format/security-corpus/labeled::labeled-action-benchmark
       - id: metadata/parent
       - id: metadata/path/dir/name::security-challenge-fixture-path
+      - id: well-known/tool/detection/code-analysis/syntaxflow::syntaxflow-rule-pack-fixture
     downgrade:
       scope: archive
-      all:
+      any:
         - id: well-known/tool/detection/sketchy::sketchy-testdata-fixture-context
+        - id: well-known/tool/detection/spoor::spoor-scanner-context
   - id: cron-inline-http-fetch-leg
     desc: Cron inline script invokes HTTP fetch
     crit: component
@@ -203,6 +239,7 @@ composite_rules:
     any:
       - id: micro-behaviors/communications/http/request/inline::shell-python-http-helper
       - id: micro-behaviors/communications/http/request/inline::shell-script-web-helper
+      - id: micro-behaviors/communications/http/request/inline::shell-script-http-class
       - id: micro-behaviors/os/autorun/cron/entry::node-inline-http-fetch
   - id: cron-entry-inline-http-fetch-exec
     desc: Crontab inline script fetches and runs payload
@@ -239,3 +276,16 @@ composite_rules:
     unless:
       - id: well-known/app/utility/cmdchamp/
       - id: metadata/parent
+
+  - id: cron-dev-tcp-stage-exec
+    desc: Shell dev-tcp download with chmod and temporary execution
+    crit: notable
+    conf: 0.97
+    for: [shell]
+    platforms: [unix]
+    attack: T1105,T1059.004
+    near_lines: 0
+    all:
+      - id: micro-behaviors/communications/http/download/shell::shell-dev-tcp-http-get-download
+      - id: micro-behaviors/fs/chmod/executable/mode::chmod-exec-target
+      - id: micro-behaviors/process/create/path-execution::shell-tmp-execution

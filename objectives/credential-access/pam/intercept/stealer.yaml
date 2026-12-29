@@ -4,31 +4,6 @@ defaults:
   platforms:
     - linux
   attack: T1556.003
-# The hidden-name prefix may hold single dashes but not `--`, so a dot-file in a
-# binary's string table does not run on into the `--webdav-pass` flag names
-# packed after it (`/tmp/.ddnsto3.pid--webdav-child--webdav-pass`).
-traits:
-  - id: tmp-hidden-file-dup--rx-1
-    desc: Regex component marker
-    crit: suspicious
-    conf: 0.85
-    if:
-      type: text
-      regex: '(/tmp/|/var/tmp/)\.([A-Za-z0-9._]|-[A-Za-z0-9_])*(pass|cred)[A-Za-z0-9._-]*\b'
-  - id: tmp-hidden-file-dup--rx-2
-    desc: Regex component marker
-    crit: suspicious
-    conf: 0.85
-    if:
-      type: text
-      regex: '(/tmp/|/var/tmp/)\.([A-Za-z0-9._]|-[A-Za-z0-9_])*(login|keylog)[A-Za-z0-9._-]*\b'
-  - id: tmp-hidden-file-dup--rx-3
-    desc: Regex component marker
-    crit: suspicious
-    conf: 0.85
-    if:
-      type: text
-      regex: '(/tmp/|/var/tmp/)\.([A-Za-z0-9._]|-[A-Za-z0-9_])*(keystroke|pam)[A-Za-z0-9._-]*\b'
 composite_rules:
   - id: pam-with-curl
     desc: PAM module with HTTP client capability
@@ -66,7 +41,7 @@ composite_rules:
     all:
       - id: micro-behaviors/os/pam/client::pam-token-library-context
     any:
-      - id: objectives/credential-access/pam/intercept::tmp-hidden-file-dup
+      - id: micro-behaviors/fs/path/credential/generic-basename::hidden-temp-credential-name
       - id: micro-behaviors/fs/path/log/system::hidden-system-log-path
   - id: pam-credential-stealer
     desc: PAM module steals and exfiltrates credentials
@@ -77,11 +52,35 @@ composite_rules:
       - id: micro-behaviors/os/pam/client::pam-token-library-context
       - id: pam-with-curl
       - id: pam-credential-logger
-  - id: tmp-hidden-file-dup
-    desc: Hidden credential log path
-    crit: suspicious
-    conf: 0.85
+  - id: pam-socket-send-pair
+    desc: Connects and sends data over POSIX sockets
+    crit: component
+    conf: 0.88
+    all:
+      - id: micro-behaviors/communications/socket/connect/attempt::connect-import
     any:
-      - id: tmp-hidden-file-dup--rx-1
-      - id: tmp-hidden-file-dup--rx-2
-      - id: tmp-hidden-file-dup--rx-3
+      - id: micro-behaviors/communications/socket/send/reference::send-symbol
+      - id: micro-behaviors/communications/socket/send/reference::sendto-symbol
+  - id: pam-token-or-item-read
+    desc: Imports PAM token or item retrieval API
+    crit: notable
+    conf: 0.88
+    for: [elf, so]
+    any:
+      - id: micro-behaviors/os/pam/auth::pam-get-item
+      - id: micro-behaviors/os/pam/client::pam-get-authtok
+  - id: pam-hook-network-exfil
+    desc: PAM interposition hook exfiltrates captured auth tokens
+    crit: hostile
+    conf: 0.97
+    mbc: E1003
+    attack: T1556.003,T1041
+    all:
+      - id: objectives/evasion/hijack-execution-flow/env/preload::pam-authenticate-dlsym-interposer
+      - id: pam-token-or-item-read
+    any:
+      - id: micro-behaviors/communications/http/direct-socket::direct-socket-http-request-binary
+      - id: micro-behaviors/communications/http/client/curl::curl-easy-perform
+      - id: micro-behaviors/communications/http/client/curl::curl-easy-init
+      - id: micro-behaviors/communications/http/client/reference::libcurl-ref
+      - id: pam-socket-send-pair

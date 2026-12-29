@@ -24,6 +24,8 @@ traits:
   conf: 0.97
   for:
   - asp
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   if:
     type: text
     regex: (?i)StandardInput\s*\.\s*WriteLine\s*\([^)]{0,80}\[[\w$]{1,30}\]
@@ -33,6 +35,8 @@ traits:
   conf: 0.98
   for:
   - asp
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   if:
     type: text
     regex: (?i)SITE\s+EXEC\s*["']?\s*&\s*Command
@@ -42,6 +46,8 @@ traits:
   conf: 0.96
   for:
   - asp
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   if:
     type: text
     regex: (?i)Command\s+As\s+String\s*=\s*Text_cmd\.Text
@@ -49,56 +55,215 @@ traits:
   desc: ASP.NET webshell default recon command
   crit: suspicious
   conf: 0.95
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   if:
     type: text
     substr: whoami /all && hostname && ipconfig
 - id: aspnet-request-processstartinfo-argument
   desc: Request access in ProcessStartInfo arguments
   crit: suspicious
+  # NemesIIS X-C/X-Cmd command stages pass Request.Headers straight into
+  # the constructor's arguments slot, so header reads and VB call forms
+  # count. Standalone .vb bodies (generated page source) and text logs are covered too.
+  for: [html, csharp, asp, vbs, text]
   downgrade:
     scope: archive
     any:
       - id: well-known/tool/detection/cleave::cleave-traits-package-identity
   conf: 0.96
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   if:
     type: text
-    regex: ProcessStartInfo\s*\([^;\r\n]{0,240}\bRequest(\.Form|\.QueryString|\[)
-- id: aspnet-startinfo-arguments-request
-  desc: Assigns Request input to StartInfo.Arguments
+    regex: '(?i)ProcessStartInfo\s*\([^;\r\n]{0,240}\bRequest(\.(Form|QueryString|Headers)|\s*[\[(])'
+# The header table and the other request collections reach the same slot.
+- id: aspnet-request-collection-processstartinfo
+  desc: Request collection in ProcessStartInfo arguments
   crit: suspicious
-  conf: 0.97
-  for: [asp, csharp, vbs]
+  conf: 0.96
+  for: [html, csharp, asp, vbs, text]
   downgrade:
     scope: archive
     any:
       - id: well-known/tool/detection/cleave::cleave-traits-package-identity
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
+  if:
+    type: text
+    regex: '(?i)ProcessStartInfo\s*\([^;\r\n]{0,240}\bRequest\.(ServerVariables|Cookies|Params|Item)\b'
+- id: aspnet-startinfo-arguments-request
+  desc: Assigns Request input to StartInfo.Arguments
+  crit: suspicious
+  conf: 0.97
+  for: [asp, csharp, vbs, text]
+  downgrade:
+    scope: archive
+    any:
+      - id: well-known/tool/detection/cleave::cleave-traits-package-identity
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   if:
     type: text
     exclude_comments: true
     exclude_html_comments: true
-    regex: '(?i)\.StartInfo\.Arguments\s*=[^\r\n]{0,80}\bRequest(\s*[\[(]|\.\w{4,11}[\[(])'
+    regex: '(?i)\.StartInfo\.Arguments\s*=[^\r\n]{0,180}\bRequest(\s*[\[(]|\.\w{4,15}[\[(])'
 - id: aspnet-request-cmd-exe-startinfo
   desc: Request builds cmd ProcessStartInfo launch
   crit: component
   conf: 0.98
   if:
     type: text
-    regex: '(?i)ProcessStartInfo\s*\(\s*"cmd(\.exe)?"\s*,\s*"(/c|-c) "\s*\+\s*[\w.]*Request\b'
+    regex: '(?i)ProcessStartInfo\s*\(\s*"cmd(\.exe)?"\s*,\s*"(/c|-c) "\s*[+&]\s*[\w.]*Request\b'
 - id: aspnet-request-sh-startinfo
   desc: Request builds shell ProcessStartInfo launch
   crit: component
   conf: 0.98
   if:
     type: text
-    regex: '(?i)ProcessStartInfo\s*\(\s*"(/bin/)?sh"\s*,\s*"(/c|-c) "\s*\+\s*[\w.]*Request\b'
+    regex: '(?i)ProcessStartInfo\s*\(\s*"(/bin/)?sh"\s*,\s*"(/c|-c) "\s*[+&]\s*[\w.]*Request\b'
+# C# .aspx pages pass the command as a constructor argument, not "/c " & Request.
+- id: aspnet-request-cmd-ctor-startinfo
+  desc: Request argument feeds cmd/sh ProcessStartInfo
+  crit: component
+  conf: 0.96
+  if:
+    type: text
+    regex: '(?i)ProcessStartInfo\s*\(\s*"(cmd(\.exe)?|(/bin/)?sh)"\s*,[^;\r\n]{0,180}\bRequest\b'
 - id: aspnet-request-cmd-process-start
   desc: Request text enters shell process launch
   crit: suspicious
   conf: 0.98
-  for: [asp, python]
+  # vbs covers standalone VB bodies; aspx pages arrive as asp.
+  for: [asp, python, vbs, text]
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   if:
     type: text
-    regex: '(?i)Process\.Start\s*\(\s*["''](cmd|(/bin/)?sh)["'']\s*,[^;\r\n]{0,90}\bRequest[\[.(]'
+    regex: '(?i)Process\.Start\s*\(\s*["''](cmd|(/bin/)?sh)["'']\s*,[^;\r\n]{0,180}\bRequest\??[\[.(]'
+# VB leaves are case-insensitive: VB.NET ignores case, so a lowercase call is still a call.
+- id: aspnet-vb-startinfo-request-arg
+  desc: ProcessStartInfo takes Request arguments
+  crit: suspicious
+  conf: 0.95
+  for: [vbs, text, asp]
+  if:
+    type: text
+    # VB continues a statement after ` _`, a comma, `(` or `&`. Any other line
+    # break ends it, so a Request read on the next statement does not count.
+    regex: '(?i)ProcessStartInfo\s*\(([^;\r\n]|( _|[,(&]) ?\r?\n){0,200}\bRequest\??[.(\[]'
+# `New ProcessStartInfo With {.FileName="cmd", .Arguments=Request...}` omits ctor parens.
+- id: aspnet-vb-startinfo-init-request-arg
+  desc: ProcessStartInfo initializer takes Request input
+  crit: suspicious
+  conf: 0.95
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    regex: '(?i)ProcessStartInfo(\(\))?\s+With\s*\{[^}\r\n]{0,220}\bRequest\??[.(\[]'
+# Process.Start(file, args) with cmd, a cmd path/Environ("COMSPEC"), pwsh, or PowerShell.
+# ProcessStartInfo("cmd", ...) has its own traits above and is excluded here.
+- id: aspnet-vb-interpreter-start-request-arg
+  desc: VB starts shell with Request argument
+  crit: suspicious
+  conf: 0.95
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    case_insensitive: true
+    regex: '\.Start ?\([^,\n]{1,60}(comspec|cmd|pwsh|powershell)(\.exe)?\"\)?,[^;\n]{0,99}\bRequest\W'
+    not:
+      - substr: ProcessStartInfo
+# The request names the program itself, so no interpreter literal appears.
+- id: aspnet-vb-start-request-program
+  desc: VB starts program named by Request
+  crit: suspicious
+  conf: 0.95
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    regex: '(?i)\bProcess\.Start\s*\(\s*([a-z]+\.){0,5}Request(\s*\(|\.[a-z])'
+# WMI starts the process outside the IIS worker's process tree.
+- id: aspnet-vb-wmi-create-request-arg
+  desc: VB WMI process creation takes Request input
+  crit: suspicious
+  conf: 0.95
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    regex: '(?i)Win32_Process"?\s*\)\s*\.Create\s*\([^;\r\n]{0,180}\bRequest(\s*\(|\.[a-z])'
+# `.Arguments` set by property assignment or in a With {} initializer. The
+# owner object is not visible here, so the composite requires a launch nearby.
+- id: aspnet-vb-arguments-property-request
+  desc: VB Arguments property takes Request input
+  crit: notable
+  conf: 0.93
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    regex: '(?i)\.Arguments\s*=[^\r\n]{0,180}\bRequest(\s*\(|\.(Headers|Form|QueryString)\b)'
+# The remaining request collections, split out to keep each regex short.
+- id: aspnet-vb-arguments-property-collection
+  desc: VB Arguments property takes request collection
+  crit: notable
+  conf: 0.93
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    regex: '(?i)\.Arguments\s*=[^\r\n]{0,180}\bRequest\.(Cookies|Params|ServerVariables|Item)\b'
+# ProcessStartInfo.ArgumentList takes one argument per Add call.
+- id: aspnet-vb-argumentlist-request
+  desc: VB ArgumentList takes Request input
+  crit: notable
+  conf: 0.93
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    regex: '(?i)\.ArgumentList\.Add\s*\([^\r\n]{0,180}\bRequest(\s*\(|\.[a-z])'
+# A shell started without arguments reads the command from its input pipe.
+- id: aspnet-vb-standardinput-request
+  desc: VB process StandardInput takes Request input
+  crit: notable
+  conf: 0.93
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    regex: '(?i)\.StandardInput\.Write(Line)?\s*\([^\r\n]{0,180}\bRequest(\s*\(|\.[a-z])'
+- id: aspnet-vb-shell-run-request-arg
+  desc: VB Run/Shell call takes Request input
+  crit: suspicious
+  conf: 0.93
+  for: [vbs, text, asp]
+  unless:
+    # CRS replay records quote the VB shell call as detector input.
+    - id: metadata/package/testing/corpus/http-requests::crs-json-request-records
+    # Ballerina's .run(request.message) takes an HTTP argument, not VB Request.
+    - type: path
+      basename: true
+      regex: '(?i)\.bal$'
+  if:
+    type: text
+    case_insensitive: true
+    regex: '(\.(Run|Exec|ShellExecute)|\bShell) ?\([^;\n\\]{0,150}\bRequest(\.[fhqscpi][\w.]+)? ?[(\[]'
+# Late-bound Process launch (`CallByName(New Process, m, CallType.Method, "cmd", Request...)`).
+- id: aspnet-vb-callbyname-process-request-arg
+  desc: VB CallByName Process takes Request input
+  crit: suspicious
+  conf: 0.94
+  for: [vbs, text, asp]
+  if:
+    type: text
+    exclude_comments: true
+    case_insensitive: true
+    regex: '\bCallByName ?\([^;\n]{1,80}\bProcess\b[^;\n]{1,120}\bRequest(\.[\w.]+)? ?[(\[]'
 composite_rules:
 - id: aspnet-request-cmd-startinfo
   desc: Request text builds a shell command launch
@@ -108,6 +273,8 @@ composite_rules:
     any:
       - id: well-known/tool/detection/cleave::cleave-traits-package-identity
   conf: 0.98
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   any:
   - id: aspnet-request-cmd-exe-startinfo
   - id: aspnet-request-sh-startinfo
@@ -142,6 +309,7 @@ composite_rules:
   - id: aspnet-request-processstartinfo
   unless:
   - id: metadata/package/testing/presence/harness/filename::csharp-test-file
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   any:
   - id: micro-behaviors/process/stdio/read::aspnet-process-output-page-rendering
   - id: micro-behaviors/process/stdio/read::dotnet-standard-output-read-to-end
@@ -150,6 +318,7 @@ composite_rules:
   # ASHX is analyzed as ASP source, without C# call facts. Require a literal
   # shell /c prefix concatenated with Request, rather than any process launch.
   - id: aspnet-request-cmd-startinfo
+  - id: aspnet-request-cmd-ctor-startinfo
 - id: aspnet-request-body-action-process-webshell
   desc: ASP.NET dispatches request-carried commands to a child process
   crit: hostile
@@ -178,8 +347,11 @@ composite_rules:
     scope: archive
     any:
       - id: well-known/tool/detection/cleave::cleave-traits-package-identity
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
   any:
   - id: aspnet-request-processstartinfo-argument
+  - id: aspnet-request-collection-processstartinfo
   - id: aspnet-startinfo-arguments-request
 - id: aspnet-request-processstartinfo
   desc: ASP.NET request launches process
@@ -198,6 +370,7 @@ composite_rules:
   - id: micro-behaviors/process/create/subprocess/launch::aspnet-source-process-static-start
   unless:
   - id: metadata/package/testing/presence/harness/filename::csharp-test-file
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
 
 - id: aspnet-query-cmd-output-webshell
   desc: ASP.NET query command webshell echoes child stdout
@@ -210,3 +383,85 @@ composite_rules:
   - id: micro-behaviors/communications/http/request/superglobal::classic-asp-command-querystring-field
   - id: micro-behaviors/process/stdio/read::dotnet-standard-output-read-to-end
   - id: micro-behaviors/communications/http/response/call::asp-response-write
+
+- id: aspnet-vb-arguments-property-input
+  desc: VB process arguments or input take a request value
+  crit: notable
+  conf: 0.93
+  for: [vbs, text, asp]
+  any:
+  - id: aspnet-vb-arguments-property-request
+  - id: aspnet-vb-arguments-property-collection
+  - id: aspnet-vb-argumentlist-request
+  - id: aspnet-vb-standardinput-request
+
+- id: aspnet-vb-arguments-property-launch
+  desc: VB process launch takes Request input as arguments or standard input
+  crit: suspicious
+  conf: 0.95
+  for: [vbs, text, asp]
+  near_lines: 10
+  all:
+  - id: aspnet-vb-arguments-property-input
+  any:
+  - id: micro-behaviors/process/create/exec::vb-diagnostics-process-start
+  - id: micro-behaviors/process/create/subprocess/reference::dotnet-process-start-text
+  # A Process object started with p.Start().
+  - id: micro-behaviors/process/create/subprocess/launch::dotnet-source-process-instance-start
+  # The same object started through late binding or reflection.
+  - id: micro-behaviors/process/create/exec::vb-callbyname-process-object
+  - id: micro-behaviors/process/create/exec::vb-callbyname-after-process-object
+  - id: micro-behaviors/process/create/exec::vb-reflected-process-launch
+
+# Bare VB page bodies (vbs) and saved text fragments reach the frame composite below.
+- id: aspnet-vb-request-process-input
+  desc: VB page passes Request input to a process launch
+  crit: suspicious
+  conf: 0.95
+  for: [vbs, text, asp]
+  any:
+  - id: aspnet-vb-startinfo-request-arg
+  - id: aspnet-vb-startinfo-init-request-arg
+  - id: aspnet-vb-shell-run-request-arg
+  - id: aspnet-vb-callbyname-process-request-arg
+  - id: aspnet-vb-arguments-property-launch
+  - id: aspnet-request-cmd-process-start
+  - id: aspnet-vb-interpreter-start-request-arg
+  - id: aspnet-vb-start-request-program
+  - id: aspnet-vb-wmi-create-request-arg
+  - id: aspnet-vb-local-request-command
+  - id: aspnet-vb-wsh-local-command
+  - id: aspnet-vb-request-object-command
+
+# Standalone VB page bodies (vbs) that echo a Request-fed command's output.
+# The stdio read is the webshell's return path; the launch alone stays suspicious.
+- id: aspnet-vb-request-command-output-webshell
+  desc: VB page runs Request-supplied command and returns its output
+  crit: hostile
+  conf: 0.95
+  for: [vbs, text]
+  near_lines: 20
+  all:
+  - id: aspnet-vb-request-process-input
+  any:
+  - id: micro-behaviors/process/stdio/read::dotnet-standard-output-read-to-end
+  - id: micro-behaviors/process/stdio/read::wsh-process-output-readall
+  unless:
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
+
+- id: aspnet-vb-frame-request-command
+  desc: Injected VB page code runs request-supplied command
+  crit: hostile
+  conf: 0.97
+  for: [vbs, text, asp]
+  attack: T1505.003,T1190
+  ref: https://isc.sans.edu/diary.html?storyid=33616
+  near_lines: 40
+  all:
+  - id: aspnet-vb-request-process-input
+  # The member leg covers event handlers, field initializers, and instance
+  # constructors. The last leg covers frames that rename the P constant.
+  any:
+  - id: objectives/execution/exploit/vb-compiler-injection::vb-conditional-constructor-injection
+  - id: objectives/execution/exploit/vb-compiler-injection::vb-conditional-member-injection
+  - id: objectives/execution/exploit/vb-compiler-injection::vb-injected-constructor-command

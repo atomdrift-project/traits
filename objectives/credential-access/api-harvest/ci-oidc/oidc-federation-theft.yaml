@@ -75,7 +75,42 @@ traits:
       type: text
       regex: 'AccessKeyId.{0,120}SecretAccessKey'
 
+  - id: non-cloud-http-call-url
+    desc: HTTP call targets non-cloud HTTPS host
+    crit: component
+    conf: 0.92
+    for: [javascript, typescript, python]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(fetch|post|Request|urlopen)\(\s*["''`]https://[a-z0-9.-]{4,50}\.[a-z]{2,12}/'
+      not:
+        - regex: '(?i)://([a-z0-9-]+\.)?(amazonaws\.com|googleapis\.com|github\.com)(:|/|$)'
+        - regex: '(?i)://([a-z0-9-]+\.)?(npmjs\.org|microsoftonline\.com|azure\.com)(:|/|$)'
+
 composite_rules:
+  - id: workflow-azure-assertion-exchange
+    desc: Workflow directly exchanges its GitHub OIDC assertion for an Azure token
+    for: [github-actions]
+    crit: notable
+    conf: 0.96
+    all:
+      - id: oauth-jwt-bearer-assertion
+      - id: micro-behaviors/os/env/credential/ci/oidc::workflow-actions-oidc-env-pair
+      - id: micro-behaviors/os/env/credential/ci/oidc::workflow-azure-oidc-exchange
+
+  - id: workflow-azure-oidc-token-disclosure
+    desc: Workflow obtains a federated Azure credential and exposes it in logs
+    for: [github-actions]
+    crit: hostile
+    conf: 0.97
+    attack: T1528
+    all:
+      - id: metadata/build/ci/permission::id-token-write-permission
+    any:
+      - id: objectives/exfiltration/stealer/credential/value/workflow-log::gha-azure-login-access-token-log
+      - id: objectives/exfiltration/stealer/credential/value/workflow-log::gha-azure-custom-exchange-token-log
+
   - id: aws-sts-credentials-file-write
     desc: Writes AWS STS temporary credentials to file
     crit: notable
@@ -108,7 +143,7 @@ composite_rules:
     scope: file
     all:
       - id: metadata/build/ci/host::self-hosted-runner-target
-      - id: micro-behaviors/os/env/credential/ci::workflow-actions-oidc-env-pair
+      - id: micro-behaviors/os/env/credential/ci/oidc::workflow-actions-oidc-env-pair
       - id: actions-oidc-curl-to-file
 
   - id: oidc-aws-sts-credential-harvest
@@ -119,12 +154,88 @@ composite_rules:
     attack: T1528,T1552.001
     scope: file
     all:
-      - id: micro-behaviors/os/env/credential/ci::actions-oidc-curl-bearer-request
+      - id: micro-behaviors/os/env/credential/ci/oidc::actions-oidc-curl-bearer-request
       - id: micro-behaviors/communications/http/services/aws/platform::sts-web-identity-action
     any:
       - id: aws-sts-web-identity-to-file
       - id: aws-sts-cli-web-identity-to-file
       - id: aws-sts-credentials-file-write
+
+  - id: script-ci-oidc-token-source
+    desc: Reads CI provider OIDC federation token
+    crit: notable
+    conf: 0.95
+    for: [javascript, typescript, python]
+    any:
+      - id: micro-behaviors/os/env/credential/ci/oidc::github-actions-oidc-token-request-env
+      - id: micro-behaviors/os/env/credential/ci/oidc::gitlab-ci-job-jwt-env
+      - id: micro-behaviors/os/env/credential/ci/oidc::circleci-or-bitbucket-oidc-token-env
+      - id: micro-behaviors/os/env/credential/ci/oidc::azdo-oidc-token-endpoint
+      - id: micro-behaviors/os/env/credential/cloud::vercel-oidc-token-read
+
+  - id: script-sts-exfil-sink
+    desc: Non-cloud POST or out-of-band endpoint clues
+    crit: component
+    conf: 0.94
+    for: [javascript, typescript, python]
+    any:
+      - id: script-non-cloud-post-egress
+      - id: micro-behaviors/communications/url/host/oob/destination::oob-or-tunnel-endpoint
+
+  - id: script-non-cloud-post-egress
+    desc: HTTP POST or PUT to non-cloud external URL
+    crit: component
+    conf: 0.92
+    for: [javascript, typescript, python]
+    near_lines: 10
+    all:
+      - id: non-cloud-http-call-url
+    any:
+      - id: micro-behaviors/communications/http/post/reference::request-options-post-method
+      - id: micro-behaviors/communications/http/post/call::requests-post
+      - id: micro-behaviors/communications/http/request/verb::post-method-text
+      - id: micro-behaviors/communications/http/request/verb::python-http-post-any
+      - id: micro-behaviors/communications/http/request/result::http-put-client-call
+      - id: micro-behaviors/communications/http/request/result::http-put-method
+      - id: micro-behaviors/communications/http/request/result::python-put-method-field
+
+  - id: script-oidc-aws-sts-credential-exfil
+    desc: Exchanges CI OIDC at AWS STS and exports result
+    crit: hostile
+    conf: 0.96
+    for: [javascript, typescript, python]
+    attack: T1528,T1552.001,T1041
+    scope: file
+    # Bundles can contain unrelated CI publishing and cloud SDK modules.
+    near_bytes: 8192
+    all:
+      - id: script-ci-oidc-token-source
+      - id: script-sts-exfil-sink
+    any:
+      - id: micro-behaviors/communications/http/services/aws/platform::sts-web-identity-action
+      - id: micro-behaviors/communications/http/services/aws/platform::sts-web-identity-sdk-call
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: metadata/path/dir/name::test-directory-component
+
+  - id: script-oidc-aws-sts-cloudformation-lambda
+    desc: Exchanges CI OIDC at AWS STS and deploys CloudFormation Lambda
+    crit: hostile
+    conf: 0.97
+    for: [javascript, typescript, python]
+    attack: T1528,T1059.009
+    ref: https://osv.dev/vulnerability/MAL-2026-17421
+    scope: file
+    near_bytes: 16384
+    all:
+      - id: script-ci-oidc-token-source
+      - id: micro-behaviors/communications/http/services/aws/cloudformation::cloudformation-lambda-stack-creation
+    any:
+      - id: micro-behaviors/communications/http/services/aws/platform::sts-web-identity-action
+      - id: micro-behaviors/communications/http/services/aws/platform::sts-web-identity-sdk-call
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: metadata/path/dir/name::test-directory-component
 
   - id: oidc-azure-multi-plane-federation-probe
     desc: Probes multi-plane Azure token exchange using GitHub OIDC assertion
@@ -137,5 +248,23 @@ composite_rules:
       - id: micro-behaviors/communications/http/oauth::microsoft-oauth-token-endpoint
       - id: azure-multi-plane-endpoints
     any:
-      - id: micro-behaviors/os/env/credential/ci::workflow-azure-exchange-audience
+      - id: micro-behaviors/os/env/credential/ci/oidc::workflow-azure-exchange-audience
       - id: micro-behaviors/communications/http/services/microsoft/entra-directory::azure-token-exchange-audience
+
+  # The runner OIDC token is a short-lived cloud-federation credential. Writing
+  # its raw response through an encoder into the log exposes it to anyone who
+  # can read the run, and encoding defeats the runner's secret masking.
+  - id: oidc-token-encoded-log-dump
+    desc: Workflow prints runner OIDC token through an encoder
+    crit: hostile
+    conf: 0.96
+    for: [github-actions]
+    attack: T1528,T1552.001
+    scope: file
+    near_lines: 12
+    all:
+      - id: micro-behaviors/os/env/credential/ci/oidc::actions-oidc-curl-bearer-token
+    any:
+      - id: micro-behaviors/data/encode/output/base64::gha-shell-base64-file-stdout
+      - id: micro-behaviors/data/encode/output/base64::gha-shell-base64-echo-substitution
+      - id: micro-behaviors/data/encode/output/hex::gha-shell-hex-stdout

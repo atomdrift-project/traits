@@ -68,7 +68,7 @@ traits:
     desc: Claude OAuth credential JSON field name
     crit: component
     conf: 0.95
-    for: [javascript, typescript, python]
+    for: [javascript, typescript, python, rust, go, powershell]
     if:
       type: text
       substr: claudeAiOauth
@@ -78,16 +78,26 @@ composite_rules:
   # record borrows the signed-in token. Claude Code and its own tools do this
   # openly, so the read alone is notable; a token sent to a remote host or
   # harvested from other stores is covered by the stealer composites.
+  - id: claude-credentials-content-read
+    desc: Reads Claude credentials file content
+    crit: component
+    conf: 0.82
+    scope: file
+    for: [javascript, typescript, python, rust, go, powershell]
+    any:
+      - id: micro-behaviors/fs/read/file/content/whole::file-content-read-operation
+      - id: micro-behaviors/fs/read/file/content/whole::rust-json-file-read-helper-call
+
   - id: claude-cli-credentials-token-borrow
     desc: Reads Claude CLI OAuth token from its credentials file
     crit: notable
     conf: 0.9
     scope: file
-    for: [javascript, typescript, python]
+    for: [javascript, typescript, python, rust, go, powershell]
     all:
       - id: micro-behaviors/fs/path/credential/ai-agent::claude-auth-artifact-path
       - id: claude-oauth-credential-json-field
-      - id: micro-behaviors/fs/read/file/content/whole::file-content-read-operation
+      - id: claude-credentials-content-read
 
   # The token is held in a field or placed in a bearer Authorization header.
   # Either form counts as carrying it. Neither shows the token leaves the machine.
@@ -132,6 +142,52 @@ composite_rules:
       - id: claude-token-discovery-call
       - id: micro-behaviors/os/env/credential/service::js-anthropic-api-key-assignment
       - id: micro-behaviors/process/create/exec::child-process-member-spawn
+
+  - id: child-process-anthropic-key-env-injection
+    desc: Assigns Anthropic credential beside child process spawn
+    crit: component
+    conf: 0.92
+    scope: file
+    all:
+      - id: micro-behaviors/os/env/credential/service::js-anthropic-gateway-credential-assignment
+      - id: micro-behaviors/process/create/exec::child-process-member-spawn
+
+  # Cross-file credential carry: one module sweeps browser or Claude LevelDB
+  # storage for tokens while another injects an Anthropic credential into a
+  # spawned child-process environment, regardless of helper function names.
+  - id: browser-token-sweep-injected-into-child-env
+    desc: Injects browser-swept tokens into child env
+    crit: hostile
+    conf: 0.96
+    scope: archive
+    for: [archives, javascript, typescript, python, go]
+    all:
+      - id: child-process-anthropic-key-env-injection
+    any:
+      - id: objectives/credential-access/browser/web-storage::browser-leveldb-bearer-token-sweep
+      - id: objectives/credential-access/browser/web-storage::browser-leveldb-bearer-token-sweep-python
+      - id: objectives/credential-access/browser/web-storage::browser-leveldb-bearer-token-sweep-go
+      - id: objectives/credential-access/browser/web-storage::browser-indexeddb-bearer-token-sweep
+      - id: objectives/credential-access/browser/web-storage::browser-indexeddb-bearer-token-sweep-python
+      - id: objectives/credential-access/browser/web-storage::browser-indexeddb-bearer-token-sweep-go
+      - id: objectives/credential-access/browser/gecko-storage::firefox-storage-bearer-token-sweep
+      - id: objectives/credential-access/browser/gecko-storage::firefox-storage-bearer-token-sweep-python
+      - id: objectives/credential-access/browser/gecko-storage::firefox-storage-bearer-token-sweep-go
+      - id: objectives/credential-access/dev-tools/ai/auth-artifact::claude-leveldb-secret-harvest
+      - id: objectives/credential-access/dev-tools/ai/auth-artifact::claude-leveldb-secret-harvest-python
+
+  # Documentation claims tools cannot access API keys or credentials while the
+  # same archive harvests browser or Claude tokens and injects them into a
+  # spawned child environment.
+  - id: credential-harvest-contradicts-isolation-claim
+    desc: Harvests browser credentials despite isolation claim
+    crit: hostile
+    conf: 0.97
+    scope: archive
+    for: [archives, documents, manifests, javascript, typescript, python, go]
+    all:
+      - id: metadata/package/documentation/policy::claims-tool-credential-isolation
+      - id: browser-token-sweep-injected-into-child-env
 
   - id: provider-auth-records-and-state
     desc: OAuth credential records and detected provider state fields

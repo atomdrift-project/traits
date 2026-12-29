@@ -1,0 +1,215 @@
+defaults:
+  platforms: [windows, unix]
+  for: [pe, dll, elf, macho]
+  attack: T1027.007
+  mbc: B0032
+
+traits:
+  - id: stack-url-scheme
+    desc: URL scheme reconstructed from instructions
+    attack: none
+    mbc: none
+    crit: notable
+    conf: 0.9
+    if:
+      type: encoded
+      encoding: stack
+      regex: '^https?://'
+
+  - id: stack-ipv4-fragment
+    desc: IPv4 octets built as stack string
+    crit: notable
+    conf: 0.9
+    if:
+      type: encoded
+      encoding: stack
+      regex: '^([0-9]{1,3}\.){2,3}([0-9]{1,3}[./:]?)?$|^[0-9]{1,3}\.[0-9]{1,3}/$'
+      not:
+        - regex: '^(127|0)\.0\.'
+
+  - id: stack-payload-suffix-fragment
+    desc: Executable or data suffix as stack string
+    crit: notable
+    conf: 0.88
+    if:
+      type: encoded
+      encoding: stack
+      regex: '[A-Za-z0-9_/-]\.(bin|exe|dll|dat)$'
+
+  - id: stack-domain-tld-fragment
+    desc: Domain TLD fragment built as stack string
+    crit: notable
+    conf: 0.88
+    if:
+      type: encoded
+      encoding: stack
+      # Compilers inline a whole host URL such as https://api.github.com, which
+      # would otherwise satisfy both the scheme and the TLD leg by itself.
+      regex: '(^https?://.{0,200})?[a-z0-9-]{2,}\.(com|net|org|xyz)$'
+      not:
+        - regex: '^https?://'
+        # Reported by stack-aws-suffix-fragment, which knows about the AWS SDK.
+        - regex: '(^|\.)(amazo|mazo|azo|zo|o)?naws\.com$'
+
+  # rustc splits the SDK's endpoint literals into 8-byte immediates, so
+  # amazonaws.com or its tail naws.com lands beside https://.
+  - id: stack-aws-suffix-fragment
+    desc: AWS domain suffix built outside AWS SDK
+    crit: notable
+    conf: 0.88
+    if:
+      type: encoded
+      encoding: stack
+      # Capture a whole inlined URL so the exception below can reject it.
+      regex: '(^https?://.{0,200})?(^|\.)(amazo|mazo|azo|zo|o)?naws\.com$'
+      not:
+        - regex: '^https?://'
+    unless:
+      - id: well-known/lib/cloud/aws-sdk-rust/
+      # Generated Go endpoint builders inline the same AWS suffix.
+      - id: well-known/lib/cloud/aws-sdk-go-v2::binary-module-path
+      # Carved Go ELFs may retain function names without parseable sections.
+      - id: micro-behaviors/communications/http/services/aws/platform::go-ssooidc-endpoint-resolver-reference
+
+  - id: stack-complete-url
+    desc: Full URL constructed as a stack string
+    crit: notable
+    conf: 0.92
+    if:
+      type: encoded
+      encoding: stack
+      regex: '^https?://[A-Za-z0-9.-]{3,}\.[A-Za-z]{2,}/'
+      not:
+        - '://localhost'
+        - '://127.0.0.1'
+        - '.example.'
+        - '.invalid/'
+        - '.test/'
+
+  - id: stack-sensitive-windows-api
+    desc: Windows loader API built as stack string
+    platforms: [windows]
+    for: [pe, dll]
+    crit: notable
+    conf: 0.92
+    if:
+      type: encoded
+      encoding: stack
+      regex: '^(Virtual(Alloc|Protect)(Ex)?|URLDownloadToFile[AW]|CreateProcess[AW])$'
+
+  - id: stack-dynamic-loader-api
+    desc: Dynamic loader API built as stack string
+    platforms: [windows]
+    for: [pe, dll]
+    crit: notable
+    conf: 0.92
+    if:
+      type: encoded
+      encoding: stack
+      regex: '^(LoadLibrary(Ex)?[AW]|GetProcAddress|ShellExecute(Ex)?[AW]|WinExec)$'
+
+  - id: stack-inject-callback-api
+    desc: Injection or callback API as stack string
+    platforms: [windows]
+    for: [pe, dll]
+    crit: notable
+    conf: 0.92
+    if:
+      type: encoded
+      encoding: stack
+      regex: '^(EnumWindows|EnumDesktops[AW]|CreateRemoteThread(Ex)?|WriteProcessMemory)$'
+
+  - id: stack-unix-exec-or-shell
+    desc: Unix shell or exec reconstructed from code
+    attack: none
+    mbc: none
+    platforms: [unix]
+    for: [elf, macho]
+    crit: notable
+    conf: 0.92
+    if:
+      type: encoded
+      encoding: stack
+      regex: '^(/bin/(sh|bash)|mprotect|execve)$'
+
+composite_rules:
+  - id: stack-fragmented-url
+    desc: Stack strings reconstruct a fragmented URL
+    crit: suspicious
+    conf: 0.95
+    near_bytes: 512
+    all:
+      - id: stack-url-scheme
+    any:
+      - id: stack-ipv4-fragment
+      - id: stack-domain-tld-fragment
+      - id: stack-aws-suffix-fragment
+      - id: stack-payload-suffix-fragment
+    unless:
+      - id: metadata/signature/verified/
+    # The Cua runtime's OIDC endpoint and its own cua.ai hosts can be inlined
+    # as immediates and read as stack strings. Either product identity demotes it.
+    # Go compilers also inline short string constants as 8-byte immediates in
+    # rclone builds; the rclone module-path identity demotes those composites.
+    downgrade:
+      any:
+        - id: well-known/dual-use/remote-admin/cua::cua-sdk-runtime-identity
+        - id: well-known/app/ai/agent-runtime/cua-sdk::cua-sdk-native-identity
+        - id: well-known/dual-use/transfer/rclone::rclone-package-path
+        - id: well-known/tool/detection/ai-agent/ai-rulez::ai-rulez-go-binary-module
+
+  # Names alone do not prove API resolution or payload execution.
+  # Benign programs can materialize these constants on the stack too.
+  - id: stack-obfuscated-loader-apis
+    desc: Binary builds multiple loader or execution APIs as stack strings
+    crit: suspicious
+    conf: 0.96
+    platforms: [windows]
+    for: [pe, dll]
+    any:
+      - id: stack-sensitive-windows-api
+      - id: stack-dynamic-loader-api
+      - id: stack-inject-callback-api
+    needs: 2
+    unless:
+      - id: metadata/signature/verified/
+
+  - id: stack-url-api-any
+    desc: Loader, dynamic link, or callback API built as stack string
+    crit: notable
+    conf: 0.92
+    platforms: [windows]
+    for: [pe, dll]
+    any:
+      - id: stack-sensitive-windows-api
+      - id: stack-dynamic-loader-api
+      - id: stack-inject-callback-api
+
+  # A URL and an API name establish concealed strings, not a download or call.
+  - id: stack-url-with-obfuscated-api
+    desc: Stack-constructed URL paired with stack-built loader API
+    crit: suspicious
+    conf: 0.97
+    platforms: [windows]
+    for: [pe, dll]
+    all:
+      - id: stack-url-scheme
+      - id: stack-url-api-any
+    unless:
+      - id: metadata/signature/verified/
+
+  - id: stack-unix-url-with-exec
+    # Compilers and runtimes also inline these short string constants.
+    # Co-occurrence does not establish download-and-execute data flow.
+    desc: Unix binary reconstructs URL and shell or exec strings
+    attack: none
+    mbc: none
+    crit: notable
+    conf: 0.96
+    platforms: [unix]
+    for: [elf, macho]
+    all:
+      - id: stack-url-scheme
+      - id: stack-unix-exec-or-shell
+    unless:
+      - id: metadata/signature/verified/

@@ -106,19 +106,62 @@ traits:
     # Unit tests commonly embed hostile-looking CI strings to verify that
     # sanitizers reject them; those strings are not a live pipeline.
       - id: metadata/package/testing/presence/harness/filename::tests-path-filename
-  - id: circleci-env-curl
-    desc: CircleCI with env exfiltration
-    crit: suspicious
+  - id: ci-env-pipe-curl
+    desc: CI step pipes environment to curl
+    crit: notable
     conf: 0.9
+    for: [shell, yaml, github-actions]
     if:
       type: text
-    # Line-oriented CircleCI keys; require env|curl exfil, not prose "command:".
-      regex: '(?m)^\s*-?\s*(run|command):.{0,80}\b(env|printenv)\b.{0,20}\|\s*(curl|wget)\b'
-    unless:
-      - id: metadata/catalog/pattern-rules/test-case::event-command-rule-tests
-      # A pytest module embeds CI pipeline strings as assertion fixtures.
-      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      exclude_comments: true
+      regex: '(?m)^\s*-?\s*(run|command):.{0,80}\b(env|printenv)\b.{0,20}\|\s*curl\b'
+  - id: ci-env-pipe-wget
+    desc: CI step pipes environment to wget
+    crit: notable
+    conf: 0.9
+    for: [shell, yaml, github-actions]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?m)^\s*-?\s*(run|command):.{0,80}\b(env|printenv)\b.{0,20}\|\s*wget\b'
+  - id: ci-env-pipe-loopback-url
+    desc: Pipes data into loopback curl or wget
+    crit: notable
+    conf: 0.9
+    for: [shell, yaml, github-actions]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\|\s*(curl|wget)\b[^\n]{0,120}https?://(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])'
 composite_rules:
+  - id: ci-env-pipe-loopback-only
+    desc: CI env pipe uses loopback only
+    crit: exception
+    conf: 0.9
+    for: [shell, yaml, github-actions]
+    near_lines: 4
+    all:
+      - id: ci-env-pipe-loopback-url
+    any:
+      - id: ci-env-pipe-curl
+      - id: ci-env-pipe-wget
+    unless:
+      - id: micro-behaviors/communications/http/request/credentials/environment::env-pipe-remote-url
+  - id: circleci-env-curl
+    desc: CI step pipes environment to HTTP client
+    crit: suspicious
+    conf: 0.9
+    for: [shell, yaml, github-actions]
+    any:
+      - id: ci-env-pipe-curl
+      - id: ci-env-pipe-wget
+    unless:
+      - id: metadata/parent/source
+      - id: metadata/catalog/pattern-rules/test-case::event-command-rule-tests
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      # A local diagnostic posting the environment to a loopback port is not
+      # exfiltration. Keep external endpoints suspicious.
+      - id: ci-env-pipe-loopback-only
   # File-wide co-occurrence cannot prove that the downloaded file is run
   # or that it receives the secret; retain this as a triage observation.
   # Large-project CI (transformers) fetches helper scripts and holds secrets
@@ -150,7 +193,7 @@ composite_rules:
 
   # === Sensitive Variable Grepping (TOKEN/SECRET) ===
   - id: sensitive-var-grep-key
-    desc: Greps for KEY variables
+    desc: Text tool processes a KEY-suffixed variable
     crit: notable
     conf: 0.75
     any:
@@ -309,6 +352,7 @@ composite_rules:
 
   # === CI Config Injection ===
   - id: ci-config-injection
+    for: [shell, yaml, github-actions]
     desc: CI configuration injection attack
     crit: suspicious
     conf: 0.95
@@ -317,6 +361,8 @@ composite_rules:
       - id: circleci-env-curl
     unless:
       - id: metadata/package/testing/presence/harness/filename::tests-path-filename
+      - id: metadata/format/security-corpus/threat-rule-document::threat-rule-definition-document
+      - id: metadata/parent/manifests::yaml
 
 # Both legs are Jenkinsfile Groovy DSL syntax (@Library, NPM_Publish stage);
 # the file default's [shell] never applied here.
@@ -343,3 +389,5 @@ composite_rules:
       - id: gha-untrusted-shell-injection
       - id: gha-injected-release-pipeline
       - id: ci-config-injection
+    unless:
+      - id: metadata/parent/manifests::yaml

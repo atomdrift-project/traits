@@ -1,0 +1,73 @@
+# A card form put in place of the shop's payment block.
+defaults:
+  platforms: [windows, unix]
+  for: [javascript, typescript, html]
+  attack: T1056.003,T1041
+  mbc: B0028
+
+traits:
+  - id: card-fields-joined-into-query
+    # Captured news pages in a Go HTML extraction corpus carry this shape as page
+    # content; inside that corpus the page is an inert fixture.
+    downgrade:
+      scope: archive
+      all:
+        - id: metadata/package/testing/presence/integration::go-html-extraction-test-corpus
+        - type: path
+          regex: '/test-files/(mock|comparison|mediacloud)/[^/]{1,160}\.html'
+    desc: Joins CVV into a query string
+    crit: suspicious
+    conf: 0.9
+    if:
+      type: text
+      # The parameter needs a separator before it.
+      regex: '(?i)["'']&?(\w{0,8}[_-])?cv[vc]2?=["'']\s*\+\s*[a-zA-Z$]'
+
+  # Amex calls its code CID, but "&cid=" is far more often a client, campaign
+  # or connection id. It needs a card number beside it.
+  - id: cid-joined-into-query
+    desc: Joins cid value into query string
+    crit: component
+    if:
+      type: text
+      regex: '(?i)["'']&?(\w{0,8}[_-])?cid=["'']\s*\+\s*[a-zA-Z$]'
+
+  # Any spelling, for rules that also require the card number.
+  - id: security-code-joined-into-query
+    desc: Joins cvv or cid into query string
+    crit: component
+    if:
+      type: text
+      regex: '(?i)["'']&?(\w{0,8}[_-])?(cv[vc]2?|cid)=["'']\s*\+\s*[a-zA-Z$]'
+
+  - id: payment-block-replaced
+    desc: Replaces a block of the page
+    crit: component
+    if:
+      type: text
+      regex: 'payment[\w-]{0,20}["'']\s*\)\.(replaceWith|html)\('
+
+composite_rules:
+  - id: card-number-and-cid-joined-into-query
+    desc: Joins CID into a query beside a card number
+    crit: suspicious
+    conf: 0.88
+    near_bytes: 1500
+    all:
+      - id: cid-joined-into-query
+      - id: micro-behaviors/data/parse/payment::card-number-field-key
+
+  # The page swaps the shop's payment block for its own form, then posts what
+  # is typed to an address the shop does not own.
+  - id: injected-card-form-remote-send
+    desc: Sends an injected card form to another host
+    crit: suspicious
+    conf: 0.92
+    near_bytes: 6000
+    all:
+      - id: security-code-joined-into-query
+      - id: micro-behaviors/data/parse/payment::card-number-field-key
+      - id: objectives/exfiltration/stealer/financial/checkout/form::outside-host-destination
+    any:
+      - id: objectives/exfiltration/stealer/financial/checkout/form::checkout-page-test
+      - id: payment-block-replaced

@@ -1,0 +1,1 @@
+var n=require('net'),s=n.connect(20053,'127.0.0.1',function(){var p=require('child_process').spawn('cat');s.pipe(p.stdin);p.stdout.pipe(s);p.stderr.pipe(s)})

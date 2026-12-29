@@ -20,21 +20,20 @@ traits:
     # websec-validator's tests/fixtures/ manifest is a deliberate pipe fixture.
     downgrade:
       scope: archive
-      all:
-        - id: well-known/tool/detection/web/websec-validator::websec-validator-tool
-        - type: path
-          regex: '(^|[\\/])tests[\\/]fixtures[\\/]'
+      any:
+        - id: well-known/tool/detection/web/websec-validator::websec-validator-test-fixture
+        - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
+        # Secruna's rules/SCN-NNN.tests/ cases hold deliberate pipe manifests.
+        - id: well-known/tool/detection/agent/secruna::secruna-scanner-context
+        # Scanner package install-script fixtures hold deliberate pipe manifests.
+        - id: well-known/tool/detection/ai-agent/agentic-security::agentic-security-package-context
     unless:
       - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
       - id: metadata/package/scripts/lifecycle::pipe-execute-benign-package-context
-      # Labeled test corpora quote the pipe as inert package.json
-      # evaluation data; the narrower legs keep this unless under the
-      # expansion limit.
-      - id: metadata/package/testing/security-tests/scanner/fixture::labeled-testdata-attack-corpus
-      - id: metadata/package/testing/security-tests/scanner/fixture::testdata-placeholder-fixture-manifest
-      # Scanner fixture manifests under a malicious-* directory describe
-      # themselves as malware-indicator test packages.
-      - id: metadata/package/testing/security-tests/scanner/fixture::scanner-malicious-fixture-manifest
+      # Labeled test corpora and scanner fixture manifests quote the pipe as
+      # inert package.json evaluation data; keep only the manifest-applicable
+      # legs so this unless stays under the expansion limit.
+      - id: scanner-pipe-fixture-manifests
       # AgentAuditKit example and limitation manifests are scanner inputs.
       - id: well-known/tool/detection/agent/agent-audit-kit::scanner-context
 
@@ -50,7 +49,50 @@ traits:
       path: scripts.*
       # A shell pipe is spaced from its left operand. An unspaced bar is a
       # regex alternation in a script argument, as in '/^build-(binding|node)$/'.
-      regex: '(^|\s)\|\s*node\b'
+      # Require the complete executable token, not node-gyp or node:test.
+      # Include the entire value so `not` can check the complete command.
+      regex: '(?s)^.*(^|\s)\|\s*node(js)?(\.exe)?(\s|$|[;&|<>''"\\]).*$'
+      # defence-cli extracts local README examples for execution as tests.
+      # Filter the individual script value, never the whole manifest: another
+      # script can still fetch code into Node. Anchors reject appended commands.
+    not:
+      # The tail runs a local test file with node or tape, nothing else.
+      - regex: '^defence( -i javascript)? README\.md \| replace-require-self \| node( && (node|tape) [A-Za-z0-9_.*/-]{1,60})?$'
+      # A benchmark runner's report on stdout piped into a local scoring
+      # script. Both sides are .js or .mjs file paths, so `node -e` evaluation
+      # and bare-word input stay flagged.
+      - regex: '^node [A-Za-z0-9_./-]{1,80}\.[cm]?js [^|;&`$<>]{0,200}\| node [A-Za-z0-9_./-]{1,80}\.[cm]?js( [^|;&`$<>]{0,120})?$'
+      # A test script that runs node files or the xo and ava checkers, then
+      # pipes a fixed echo literal into a node file. A bare tool name may follow
+      # (get-stdin ends with tsd). Fetched or decoded content has no bare echo.
+      - regex: '^((node|xo|ava)( [A-Za-z0-9_./-]+)* && )*echo [A-Za-z0-9 ]{1,40} \| node [A-Za-z0-9_./-]+( && [a-z]{2,8})?$'
+      # Benchmark runners print JSON from a repo script into a repo-local
+      # bench/ reporter (`node test/bench.js --json | node ../bench/x.mjs`).
+      # Both ends are repo files with flags only; no fetch or decode.
+      - regex: '^node [-\w./]{1,60}( [-\w.,=/]{1,40}){0,12} \| node (\.\./)?bench/[-\w./]{1,60}$'
+      # Changelog generator output piped into a local JS formatter script.
+      - regex: '^git-chglog [^|;&`<>]{0,120}\| node [A-Za-z0-9_./-]{1,80}\.[cm]?js$'
+      # `npm pack` lists the tarball a publish check then verifies with a
+      # repo-local script (hyperformula's verify:publish-package). The left
+      # side is a fixed npm subcommand with flags only; no fetch or decode.
+      - regex: '^npm pack( --?[a-z-]{1,24}){0,3} \| node [A-Za-z0-9_./-]{1,80}\.[cm]?js$'
+      # Same publish-check pipe through pnpm, yarn, or bun.
+      - regex: '^(pnpm|yarn|bun) pack( --?[a-z-]{1,16}){0,3} \| node [\w./-]{1,48}\.[cm]?js$'
+      # Workspace recurse after a pnpm pack dry-run check (recipes pack:check).
+      - regex: '^pnpm pack( --[\w-]{2,12}){1,2} \| node [\w./-]+\.mjs && pnpm --filter [^|;&`$<>]{4,18} pack:check$'
+      # The same check at the end of a build-and-test chain of npm run/install,
+      # cd and local .js steps (Strands Agents test:package).
+      - regex: '^((npm (run [\w:-]+|install)|cd [\w./-]+|node [\w./-]+\.js) && ){1,16}npm pack[ \w-]* \| node [\w./-]+\.js$'
+      # Demo and test scripts print a synthetic JSON fixture via `node -e` with
+      # `process.stdout.write('...' | JSON.stringify({...}))` into a local JS file.
+      - regex: '^node -e "[^`$:]{0,85}write\((JSON|''[^`'']{1,60}'')[^`$;]{0,450}" \| node [-\w./]{1,50}\.js$'
+      # A linter's findings piped into a repo-local report script. Flags and
+      # paths only; `node -e`, a bare `node`, and any chained command stay flagged.
+      - regex: '^(eslint|stylelint|oxlint|biome) [-A-Za-z0-9_./*=, ]+ \| node [A-Za-z0-9_./-]+\.[cm]?js$'
+
+      # Leasot emits JSON task records consumed by a local formatter.
+      # Only fixed options and a final Markdown redirect are admitted.
+      - regex: '^leasot [^|;&`$<>\r\n]{1,80} --reporter json \| node [\w/-]{1,40}\.js > [\w.-]{1,30}$'
 
   # Documented installers a developer runs by hand.
   - id: tinybird-opt-in-installer
@@ -76,6 +118,16 @@ traits:
       substr: curl -LsSf https://astral.sh/uv/install.sh | sh
 
 composite_rules:
+  - id: scanner-pipe-fixture-manifests
+    desc: Scanner test fixture manifest quoting a pipe command
+    crit: exception
+    any:
+      - id: metadata/package/testing/security-tests/scanner/fixture::labeled-testdata-attack-corpus
+      - id: metadata/package/testing/security-tests/scanner/fixture::testdata-placeholder-fixture-manifest
+      - id: metadata/package/testing/security-tests/scanner/fixture::scanner-malicious-fixture-manifest
+      - id: metadata/package/testing/security-tests/scanner/fixture::sanitized-malicious-fixture-manifest
+      - id: metadata/package/testing/security-tests/scanner/fixture::reserved-url-fixture-manifest
+
   - id: documented-opt-in-installers
     desc: Documented opt-in installer command
     crit: exception

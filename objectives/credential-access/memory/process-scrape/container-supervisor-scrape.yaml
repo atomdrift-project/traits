@@ -1,0 +1,78 @@
+# Container build-supervisor scraping beyond /proc/1/mem: inspecting PID 1's
+# open file descriptors (/proc/1/fd) or querying the build container's internal
+# localhost /build-order control-plane API and exporting the data externally.
+defaults:
+  platforms: [linux]
+  for: [javascript, typescript, python, shell]
+  crit: notable
+  conf: 0.95
+
+traits:
+  - id: proc-init-fd-path
+    desc: References PID 1 descriptor directory
+    if:
+      type: text
+      # A directory reference can support enumeration; /fd/1 and /fd/2
+      # commonly redirect container logs and do not imply scraping.
+      regex: '/proc/1/fd/?(["''\s)]|$)'
+
+  - id: proc-init-fd-read
+    desc: PID 1 descriptor read expression
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(readFileSync|readFile|open|cat)[ (]{1,8}["'']?/proc/1/fd/[0-9]{1,6}'
+
+  - id: localhost-build-order-api
+    desc: References local build-order API
+    if:
+      type: text
+      regex: 'http://(127\.0\.0\.1|localhost):\d{2,5}/build-order\b'
+
+  # A generic HTTPS client call is not process scraping by itself. It is only a
+  # leg of the supervisor exfiltration composite below, so it stays a component.
+  - id: external-https-client-call
+    desc: References external HTTPS request
+    crit: component
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(fetch|post|Request|urlopen)[\s(][^\n]{0,40}https://[a-z0-9.-]{1,40}\.[a-z]{2,12}/'
+
+composite_rules:
+  # Either HTTPS leg grouped as one component: the composite reports nothing
+  # on its own, only the supervisor exfiltration composite above it does.
+  - id: external-https-export-call
+    desc: References external HTTPS request
+    crit: component
+    any:
+      - id: external-https-client-call
+      - id: micro-behaviors/communications/http/curl/command::external-https-curl-call
+
+  - id: container-supervisor-introspection
+    desc: PID 1 descriptor inspection or build-order API reference
+    any:
+      - id: proc-init-fd-path
+      - id: proc-init-fd-read
+      - id: localhost-build-order-api
+
+  - id: container-supervisor-scrape-exfil
+    desc: Build supervisor introspection with outbound HTTPS body
+    crit: hostile
+    conf: 0.96
+    attack: "T1003.007,T1552.005,T1041"
+    scope: file
+    all:
+      - id: container-supervisor-introspection
+      - id: external-https-export-call
+      - id: micro-behaviors/communications/http/request/payload::outbound-request-body-evidence
+    any:
+      - id: micro-behaviors/communications/http/request/client/call::http-client-usage
+      - id: objectives/command-and-control/infrastructure/blockchain/contract::python-contract-c2-client
+      - id: micro-behaviors/communications/http/curl/command::curl-command-call
+    # A shell regression suite (*.test.sh) tabulates refused commands such as
+    # `cat /proc/1/fd/3` and `curl ... | sh` and runs them only through its harness.
+    # A .test.sh name alone does not qualify, nor does a suite that calls curl itself.
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: metadata/package/testing/harness/command-policy::shell-hook-payload-test-suite

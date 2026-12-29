@@ -41,15 +41,26 @@ traits:
       type: text
       regex: 'SELECT[^`"'';]{0,400}\bFROM\s+cookies\b'
 
+  - id: js-chromium-cookie-host-key-column
+    desc: References Chromium cookies host_key column
+    crit: component
+    conf: 0.85
+    if:
+      type: text
+      word: host_key
+
   # Browser-automation session import hands decrypted cookies to a local
   # Playwright context (PlaywrightCookie values / addCookies), not a sender.
+  # Exclude engine.io/XHR `cookieJar.addCookies(xhr)` request headers.
   - id: js-playwright-cookie-import-destination
     desc: Cookies bound for a Playwright browser context
     crit: notable
     conf: 0.85
     if:
       type: text
-      regex: 'PlaywrightCookie|addCookies'
+      regex: '(cookieJar\s*\)\s*[^;]{0,40}\.)?(PlaywrightCookie|\baddCookies\s*\()'
+    not:
+      - regex: '^cookieJar'
 
   - id: js-browser-import-policy-call
     desc: Checks browser session import policy
@@ -67,6 +78,9 @@ traits:
       exclude_comments: true
       regex: 'browserCookieImport\s*===?\s*false'
 
+  # A Next.js server module (next/server) sets cookies on its HTTP response or
+  # request, not on a browser session store. Symbol `not` does not filter call
+  # targets, so the file-level context stands down the match instead.
   - id: js-electron-session-cookie-set
     desc: Sets cookies in local browser session
     crit: notable
@@ -74,10 +88,16 @@ traits:
       type: symbol
       kind: call
       regex: '\.cookies\.set$'
+    unless:
+      - type: text
+        regex: 'from [''"]next/server[''"]'
 
+  # Flushing the session store is routine persistence in every Electron app.
+  # It counts only as a leg of js-policy-gated-electron-cookie-import, so it
+  # stays a fragment instead of a standalone credential-access finding.
   - id: js-electron-session-cookie-flush
     desc: Flushes local browser session cookies
-    crit: notable
+    crit: component
     if:
       type: symbol
       kind: call
@@ -125,7 +145,9 @@ composite_rules:
       scope: archive
       any:
         - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        - id: well-known/app/ai/browser-agent/barebrowse::barebrowse-browser-session-cookie-import
         - id: js-playwright-cookie-import-destination
+        - id: micro-behaviors/communications/http/browser-automation::browser-session-cookie-write
 
   - id: js-cookie-db-scan-read
     desc: Reads cookie rows from a browser profile database
@@ -145,7 +167,9 @@ composite_rules:
       scope: archive
       any:
         - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        - id: well-known/app/ai/browser-agent/barebrowse::barebrowse-browser-session-cookie-import
         - id: js-playwright-cookie-import-destination
+        - id: micro-behaviors/communications/http/browser-automation::browser-session-cookie-write
 
   - id: js-cookie-db-copy-read-erase
     desc: Profile cookie read with file copy and cleanup
@@ -160,4 +184,26 @@ composite_rules:
       scope: archive
       any:
         - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        - id: well-known/app/ai/browser-agent/barebrowse::barebrowse-browser-session-cookie-import
         - id: js-playwright-cookie-import-destination
+        - id: micro-behaviors/communications/http/browser-automation::browser-session-cookie-write
+
+  - id: js-chromium-encrypted-cookie-db-read
+    desc: Script queries Chromium encrypted cookies via SQLite
+    crit: suspicious
+    conf: 0.95
+    scope: file
+    all:
+      - id: micro-behaviors/data/db/sqlite::js-sqlite-driver
+      - id: micro-behaviors/data/db/read/column::chromium-encrypted-cookie-sql
+      - id: js-chromium-cookie-host-key-column
+    unless:
+      - id: objectives/exfiltration/llm::claude-desktop-session-cookie-select
+      - id: well-known/app/ai/coding-agent/desktop/cloudroom::local-browser-cookie-import
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/app/ai/browser-agent/pi-web-access::pi-extension-gated-cookie-reader
+        - id: well-known/app/ai/browser-agent/barebrowse::barebrowse-browser-session-cookie-import
+        - id: js-playwright-cookie-import-destination
+        - id: micro-behaviors/communications/http/browser-automation::browser-session-cookie-write

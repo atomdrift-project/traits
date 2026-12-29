@@ -32,18 +32,24 @@ traits:
       regex: '\btrap\s+[''"]?\s*rm\s[^\n]{0,40}\$\{?0\}?[^\n]{0,20}\s(0|EXIT)\b'
 
   - id: shell-rm-staged-binary-or-script
-    desc: Removes file under temp or bin directory
-    crit: notable
+    desc: Removes file under temp or binary directory
+    # Routine temp cleanup (for example, deleting a downloaded archive after
+    # extraction) is not evasion alone. The detached-launch composite below
+    # supplies the notable claim.
+    crit: component
     conf: 0.9
     if:
       type: text
       exclude_comments: true
       regex: '(?m)(^|[;&|]\s*)rm\s+(-[rf]+\s+)?/(bin|sbin|usr|tmp|var/tmp|dev/shm)/\S{1,60}'
     not:
-      - regex: '\.(pid|lock|log|sock|tmp)\b'
+      # Status and marker files (a script writes `$? > x.exit` or `x.done` and
+      # clears it before a run) are bookkeeping, not a staged payload.
+      - regex: '\.(pid|lock|log|sock|tmp|exit|done|status|rc)\b'
       - regex: '(?i)\.(asc|gpg|info|key)$'
       - regex: '(?i)\.(deb|rpm|crt|pem)$'
       - regex: '(?i)\.(list|json|conf|ini)$'
+
 
 composite_rules:
   # Role: a path-resolved or $0 removal of the running script. Named so the
@@ -114,10 +120,18 @@ composite_rules:
       - id: micro-behaviors/fs/delete/file/command::shell-helper-before-c-source-removal
 
   - id: shell-launch-and-delete
-    desc: Launches detached background process then deletes staged file
-    crit: suspicious
+    desc: Detached launch followed by temporary or binary-path file removal
+    # Order alone does not bind the removed path to the launched process.
+    # A second service may be clearing a FIFO before its own launch.
+    crit: notable
+    attack: none
     conf: 0.94
     near_lines: 6
     all:
       - id: micro-behaviors/process/daemonize/detach/command-line::detached-background-command
       - id: shell-rm-staged-binary-or-script
+      - id: micro-behaviors/process/daemonize/detach/command-line::shell-detached-launch-before-rm
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/detection/spoor::spoor-scanner-context

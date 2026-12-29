@@ -1,0 +1,57 @@
+# Rival-bot and cryptominer eviction watchdog: sweeps /proc, /var/tmp, /dev/shm,
+# Docker container directories, and Linux persistence surfaces (systemd units,
+# cron directories, shell profiles, authorized_keys, ld.so.preload) to kill
+# competing malware and rewrite or remove their autostart entries while sparing
+# its own agent binaries.
+defaults:
+  platforms: [linux]
+  for: [elf, c, cpp, go, rust, python, shell]
+  attack: T1489,T1070.004
+  mbc: B0025
+
+traits:
+  - id: killer-cycle-autostarts-summary
+    desc: Killer logs processes, files, and autostarts
+    crit: suspicious
+    conf: 0.97
+    if:
+      type: text
+      regex: 'procs_killed=%[du]\s+files_removed=%[du]\s+autostarts_cleaned=%[du]'
+
+  - id: self-protect-sibling-implant-prefix
+    desc: Spares own C2 agent and killer prefixes
+    crit: suspicious
+    conf: 0.97
+    if:
+      type: text
+      regex: 'myc2-(agent|killer|shell)'
+
+  - id: docker-container-dir-eviction
+    desc: Evicts rival Docker container directories
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      regex: 'cannot remove container dir %s|/var/lib/docker/containers'
+
+composite_rules:
+  - id: rival-autostart-and-container-eviction-killer
+    desc: Rival-malware killer cleans Linux autostarts, containers, and rival processes
+    crit: hostile
+    conf: 0.98
+    all:
+      - id: rival-malware-table-or-sibling-prefix
+    any:
+      - id: micro-behaviors/fs/file/rewrite::line-removal-reason-log
+      - id: micro-behaviors/process/terminate/signal::native-pid-kill-reason-log
+      - id: killer-cycle-autostarts-summary
+      - id: docker-container-dir-eviction
+    needs: 2
+
+  - id: rival-malware-table-or-sibling-prefix
+    desc: Rival malware name table or sibling C2 implant protection prefix
+    crit: suspicious
+    conf: 0.93
+    any:
+      - id: objectives/impact/degrade/rival-bot/scan-terminate::rival-malware-name-table
+      - id: self-protect-sibling-implant-prefix

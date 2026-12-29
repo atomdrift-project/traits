@@ -20,6 +20,7 @@ traits:
       exists: true
     unless:
       - id: archive-traversal-benign-context
+      - id: metadata/path/base/name-form::archive-reviewed-benign-path
     # Preserve the same narrowly reviewed downgrade contexts as the core rule.
     downgrade:
       scope: file-or-parent
@@ -44,22 +45,23 @@ traits:
       path: archive.members[*].path
       exact: /
 
-  # A link out of the extraction root. Interpreter shims, shared-library
-  # development links, masked services and system-to-system links are how
-  # OS trees are built; a link that climbs with `..` is reported regardless.
+  # A link to an absolute path leaves the extraction root. A relative link
+  # that stays inside the archive (skills/pdf -> pdf-official) does not; a link
+  # that climbs with `..` is archive-symlink-climbs-out. Interpreter shims,
+  # shared-library development links, masked services and system-to-system
+  # links are how OS trees are built, so the exclusions below still apply.
   - id: archive-symlink-escape
-    desc: Archive symlink points outside the archive
+    desc: Archive symlink targets an absolute path
     crit: notable
     if:
       type: value
       path: archive_guard.symlink_escapes
-      regex: '(?s:.*)[^/ ]+( -> \S+)?$'
+      regex: '^.{1,400} -> /.{0,400}$'
       not:
         - regex: '(^|/)python3? -> /usr/bin/python3?$'
         - regex: '(^|/)python3(\.\d+)? -> /opt/homebrew/(opt/python@[0-9.]+/)?bin/python3(\.\d+)?$'
         - regex: '(^|/)python3(\.\d+)? -> /usr/local/(opt/python@[0-9.]+/)?bin/python3(\.\d+)?$'
         - regex: '(^|/)python3(\.\d+)? -> \S*Python\.framework/Versions/[^/]+/bin/python3(\.\d+)?$'
-        - regex: '^(\./)?[A-Za-z0-9][A-Za-z0-9._-]*/bin/python3(\.\d+)?$'
         - regex: '^(\./)*(usr/)?lib(32|64|x32)?/\S* -> /lib(32|64|x32)?/\S*$'
         - regex: '^(\./)*(usr/)?bin/pidof -> /sbin/killall5$'
         - regex: '^(\./)*dev/(core -> /proc/kcore|fd -> /proc/self/fd)$'
@@ -67,6 +69,8 @@ traits:
         - regex: '^(\./)*etc/sgml/catalog -> /var/lib/sgml-base/supercatalog$'
         - regex: '^(\./)*usr/share/locale/locale\.alias -> /etc/locale\.alias$'
         - regex: '^(\./)*lib/systemd/system/\S+\.service -> /dev/null$'
+        # Debian JDK packages link their conf tree to the package's own /etc dir.
+        - regex: '^(\./)*usr/lib/jvm/\S* -> /etc/java-[0-9]+-openjdk/\S*$'
         - regex: '^(\./)*(etc|lib(32|64|x32)?|bin|usr)/\S* -> /(usr/(share|s?bin|local/s?bin)|bin|opt)/'
         - regex: '^(\./)*(etc|lib(32|64|x32)?|bin|usr)/\S* -> /(lib/systemd|etc/(alternatives|ssl|dpkg))/'
         - regex: '^(\./)*(sbin\S*|var/lock|var/run\S*) -> /(usr/(share|s?bin|local/s?bin)|bin|opt)/'
@@ -160,17 +164,36 @@ composite_rules:
       - id: metadata/package/testing/presence/fixture/archive-parser::archive-fixture-location
     unless:
       - id: archive-traversal-benign-context
+      - id: metadata/path/base/name-form::archive-reviewed-benign-path
+      # An enclosing archive must not join one member's unsafe path with
+      # another member's fixture location.
+      - id: metadata/archive/member/path::no-path-traversal-members
     downgrade:
       scope: outer
-      all:
+      any:
         - id: metadata/package/testing/presence/fixture/archive-parser::archive-parser-rejection-test
+        - id: metadata/package/testing/presence/fixture/archive-parser::javascript-archive-traversal-rejection-test
 
   - id: archive-path-traversal
     desc: Archive member has an unsafe path
     crit: suspicious
+    # An enclosing archive must not re-convict a member whose own guarded
+    # path was already classified as a parser fixture. The metric is local.
+    scope: file
     unless:
       - id: archive-traversal-benign-context
       - id: metadata/package/testing/presence/fixture/archive-parser::archive-fixture-location
+      - id: metadata/path/base/name-form::archive-reviewed-benign-path-container
+      # The traversal metric is local to this archive; do not re-convict an
+      # enclosing container for a member archive's own guarded path.
+      - id: metadata/archive/member/path::no-path-traversal-members
+      # A zip, tar or tar.gz under a source tree's test-data directory
+      # (`spec/data/`, `tests/data/`) is the test input for a rejection test
+      # (Chef's archive_file specs name `../` and absolute members). The
+      # enclosing repository inherits the member's finding, so suppress it here.
+      # The source-tree composite still reports that member one step lower,
+      # and a standalone or non-test archive keeps the suspicious finding.
+      - id: metadata/package/testing/presence/integration::test-data-tree-container
     # A container image layer names members from the image root (`/cnb/...`,
     # `/workspace`); the runtime unpacks it into the container's rootfs, so
     # an absolute name lands inside the image, not on the host.
@@ -179,14 +202,19 @@ composite_rules:
     # identifies the source tree, so the escape names test data.
     # Parser and installer test suites ship traversal archives named for the
     # escape under `test/fixtures/`; the name and directory identify them.
+    # A decoded ZIP can use its immediate source test as rejection context.
+    # The existing context composite still resolves its archive-scoped legs.
     downgrade:
-      scope: archive
+      scope: file-or-parent
       any:
         - id: archive-traversal-downgrade-context
+        - id: metadata/package/testing/presence/fixture/archive-parser::javascript-archive-escape-rejection-test
         # Go fuzz seed zips hold raw traversal inputs by design.
         - id: metadata/package/testing/scripted::go-fuzz-seed-archive-name
-    all:
-      - id: metadata/archive/member/path::path-traversal-members
+        # Fuzz corpus inputs hold raw traversal by design.
+        - id: fuzz-corpus-traversal-input
+    if:
+      id: metadata/archive/member/path::path-traversal-members
   - id: archive-traversal-downgrade-context
     desc: Archive traversal in a known fixture or container image
     crit: exception
@@ -202,6 +230,19 @@ composite_rules:
       # members climb out by design (test_tarfile, test_zipfile).
       - id: metadata/build/archive::cpython-stdlib-test-archive-context
 
+  # One exception for the fuzz-corpus role. A sha1-named libFuzzer corpus input
+  # and a Go corpus member each carry a traversal because a parser test feeds
+  # it in. Archive scope lets a member's corpus path count for its enclosing
+  # archive. The Go seed-name fact is only a component, so it stays a direct
+  # downgrade leg instead of joining this notable-only exception.
+  - id: fuzz-corpus-traversal-input
+    desc: Archive is a fuzz corpus input for a parser
+    crit: exception
+    scope: archive
+    any:
+      - id: metadata/package/testing/scripted::sha1-named-fuzz-corpus-archive
+      - id: metadata/package/testing/scripted::go-fuzz-corpus-archive-member
+
   # Keep the known benign traversal contexts behind one suppression reference.
   # Each leg remains a named, narrowly scoped fixture or container identity.
   - id: archive-traversal-benign-context
@@ -209,6 +250,7 @@ composite_rules:
     crit: exception
     any:
       - id: pax-global-header-only-traversal
+      - id: metadata/build/archive::goframe-virtual-resource-archive
       - id: metadata/package/testing/presence/integration::dummy-escape-txt-traversal-fixture
       - id: metadata/package/testing/presence/integration::zlib-evil-zip-traversal-fixture
       - id: metadata/package/testing/presence/integration::zip-slip-test-resource-fixture
@@ -221,6 +263,7 @@ composite_rules:
       - id: metadata/package/testing/presence/integration::trufflehog-handler-sm-zip-traversal-fixture
       - id: metadata/package/testing/presence/integration::cabextract-dirwalk-vulns-fixture
       - id: zip-root-directory-only-traversal
+      - id: opa-data-only-bundle
       - id: metadata/package/testing/presence/integration::lz4-pg-control-testdata-fixture
       - id: metadata/package/testing/scripted::sha1-fuzz-corpus-archive-entry
   - id: zip-root-directory-only-traversal
@@ -237,4 +280,14 @@ composite_rules:
     all:
       - id: metadata/format/structured::first-pax-global-header
       - id: metadata/format/structured::first-pax-global-absolute-name
+      - id: single-guarded-traversal
+  # OPA discovery bundles ship one root-absolute data.json, which the guard
+  # counts as the single traversal. A second guarded member (a climb) breaks
+  # the one-traversal leg, so the exemption never covers it.
+  - id: opa-data-only-bundle
+    desc: OPA discovery bundle whose only guarded traversal is its root data.json
+    crit: notable
+    for: [tar, tar.gz]
+    all:
+      - id: metadata/build/archive::opa-bundle-data-member
       - id: single-guarded-traversal

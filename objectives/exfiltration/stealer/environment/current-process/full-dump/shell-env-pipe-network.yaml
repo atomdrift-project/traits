@@ -1,0 +1,53 @@
+# Standalone shell scripts (including CI helper scripts and .envrc) piping the
+# unfiltered full process environment through base64/xxd/gzip into curl/wget
+# POST/PUT uploads to an external non-loopback HTTP(S) host.
+# Guards exclude grep-filtered diagnostics, shadowed shell functions, heredoc
+# examples, and /dev/null test controls.
+defaults:
+  platforms: [unix]
+  for: [shell]
+  crit: notable
+  conf: 0.95
+  attack: "T1552.001,T1041"
+
+traits:
+  - id: shell-unfiltered-env-encoded-curl-pipe
+    desc: Pipes unfiltered env through encoder to curl
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?m)^[ \t]*(printenv|env)[ \t]*\|[ \t]*(base64|xxd|gzip)\b[^\n|]{0,24}\|[ \t]*curl\b'
+      not:
+        - substr: /dev/null
+
+  - id: shell-shadowed-tool-func-def
+    desc: Defines shell function shadowing env/base64/curl
+    crit: component
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?m)^[ \t]*(env|printenv|base64|curl)\s*\(\s*\)'
+
+composite_rules:
+  - id: shell-unfiltered-encoded-env-curl-exfil
+    desc: Shell pipes encoded full env to external curl
+    crit: hostile
+    conf: 0.96
+    near_lines: 3
+    all:
+      - id: shell-unfiltered-env-encoded-curl-pipe
+      - id: micro-behaviors/communications/http/request/body/source::shell-curl-stdin-external-https
+    # A parser test without a process launcher carries command examples as
+    # quoted leaves. Retain the dangerous text one step lower; a Go test
+    # importing os/exec, standalone shell, or named member stays hostile.
+    downgrade:
+      scope: parent
+      any:
+        - id: metadata/package/testing/harness/unit::go-test-without-process-launch
+    unless:
+      - id: shell-shadowed-tool-func-def
+      - id: metadata/path/dir/name::test-directory-component
+      # Go detector truth tables quote the pipeline as an expected-verdict row.
+      - id: metadata/package/testing/corpus/scanner-tests::go-inert-detector-truth-table
+      # Detector pattern corpora list positive and negative command lines.
+      - id: metadata/package/testing/corpus/scanner-tests::go-inert-detector-pattern-corpus

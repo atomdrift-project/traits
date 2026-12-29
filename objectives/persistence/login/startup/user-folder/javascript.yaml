@@ -5,14 +5,10 @@ defaults:
   platforms: [windows]
   for: [javascript, typescript]
 
-# A tool that names a login-start command and documents both its on and off
-# invocations exposes a user-invoked toggle: the user asks for the launcher
-# and can take it back. A persistence implant arms itself and never ships the
-# off switch, so the hidden-window launcher stays suspicious for these tools.
-# An uninstall path that tears down the tool's other login services counts as
-# the same off switch. So does a LaunchAgent half in the same file: a
-# RunAtLoad plist plus launchctl unload/bootout is the macOS service the
-# Windows Startup VBS is standing in for, not a second implant.
+# Documented toggles and removal paths corroborate ordinary login service
+# management. They lower the capability finding to notable. Their absence
+# alone does not establish attack intent: hidden login launchers are also
+# normal for background services. Hostile callers must add attack evidence.
 traits:
   - id: cli-autostart-on-invocation
     desc: Documented autostart on invocation
@@ -28,7 +24,15 @@ traits:
     conf: 0.95
     if:
       type: text
-      regex: '(?i)\b(auto.?start|auto.?launch)[\s"'']{1,4}(off|disable)\b'
+      regex: '(?i)\b(auto.?start|auto.?launch)[\s"'']{1,4}(on\|)?(off|disable)\b'
+
+  - id: js-vbs-run-encoded-powershell
+    desc: VBS Run launches encoded PowerShell
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?i)\.Run\s+["'']{1,3}(powershell|pwsh)(\.exe)?[^;\r\n]{1,48}-(ec|enc\w{0,11})\b'
 
 composite_rules:
   - id: user-invoked-autostart-toggle
@@ -60,9 +64,13 @@ composite_rules:
     any:
       - id: micro-behaviors/fs/write/file/full/call::node-write-file-sync-join-path
       - id: micro-behaviors/fs/write/file/full/call::write-file-sync-text-call
+      - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
 
   - id: js-startup-vbs-launcher-written-synchronously
     desc: JavaScript writes a hidden VBS launcher into the Startup folder
+    # Silent login launchers also implement ordinary background user services.
+    # This proves persistence capability; a hostile caller must add attack evidence.
+    crit: suspicious
     conf: 0.99
     attack: T1547.001,T1059.005
     # A bundle can name the Startup folder in one module, to clean up old
@@ -77,13 +85,23 @@ composite_rules:
       any:
         - id: user-invoked-autostart-toggle
         - id: micro-behaviors/os/service/uninstall::node-dual-service-manager-removal
+        - id: micro-behaviors/os/service/uninstall::node-launchagent-and-xdg-removal
         - id: launchagent-unload-with-runatload-plist
     all:
       - id: micro-behaviors/fs/path/autostart::javascript-startup-path-component-list
       - id: js-startup-launcher-sync-write
-      - id: micro-behaviors/fs/path/extension::batch-command-extension-literal
       - id: micro-behaviors/data/control-flow/dispatch/run::js-vbs-hidden-window-run
       - id: micro-behaviors/process/config/window::wsh-run-hidden-flags
+
+  - id: js-startup-vbs-encoded-interpreter
+    desc: Hidden Startup VBS launches encoded PowerShell code
+    crit: hostile
+    conf: 0.95
+    attack: T1547.001,T1059.001,T1027
+    near_bytes: 512
+    all:
+      - id: js-startup-vbs-launcher-written-synchronously
+      - id: js-vbs-run-encoded-powershell
 
   - id: js-win-startup-persistence
     desc: Windows Startup folder persistence via JavaScript

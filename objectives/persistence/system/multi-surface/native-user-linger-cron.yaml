@@ -34,10 +34,10 @@ traits:
       regex: '(\.service\.d/|systemd/(system|user)-generators/)'
 
   # A bare shell startup path is only a filename reference (Bun prints one in
-  # its completion-install message). Require an actual redirect/tee/copy write
-  # into a concrete startup file.
+  # its completion-install message). Require an explicit redirect/tee/copy
+  # command targeting a startup file; embedded help may quote the command.
   - id: shell-rc-user-write
-    desc: Native writes user shell RC file
+    desc: Embeds user shell RC write command
     crit: notable
     conf: 0.9
     if:
@@ -106,6 +106,8 @@ composite_rules:
       - id: profile-d-copy-write
 
   - id: native-user-systemd-linger-template
+    unless:
+      - id: well-known/tool/development/docs/linux-command-library::native-documentation-browser
     desc: Native ELF embeds lingering auto-restarting user systemd service installer
     crit: suspicious
     conf: 0.94
@@ -123,6 +125,11 @@ composite_rules:
         # Rootless container runtimes print compose-to-systemd unit text and
         # the linger hint that rootless podman documents.
         - id: well-known/tool/sysadmin/container::container-runtime-binary
+        # Cua SDK's opt-in CI service (`cua ci connect`) installs a user unit
+        # that serves jobs; the operator starts it on purpose. The runtime
+        # identity also captures its opt-in host share and linger hint.
+        - id: well-known/dual-use/remote-admin/cua::cua-sdk-runtime-identity
+        - id: well-known/app/ai/agent-runtime/cua-sdk::cua-sdk-native-identity
 
   - id: native-systemd-user-wants-template
     desc: Native ELF embeds user systemd unit and default.target.wants symlink path
@@ -134,33 +141,46 @@ composite_rules:
       - id: micro-behaviors/os/service/unit-field::native-unit-template
       - id: micro-behaviors/os/service/restart/policy::restart-boot-persistent
 
+  - id: native-systemd-user-enable-template
+    desc: Native ELF writes and enables a restarting user systemd unit
+    crit: notable
+    conf: 0.94
+    all:
+      - id: micro-behaviors/os/service/config::systemd-user-service-directory-path
+      - id: micro-behaviors/os/service/config::systemctl-user-enable
+      - id: micro-behaviors/os/service/unit-field::native-unit-template
+      - id: micro-behaviors/os/service/restart/policy::restart-always-text
+
   - id: native-user-systemd-unit-installer
-    desc: Native ELF installs user systemd unit via linger or wants symlink
+    desc: Native ELF installs user systemd unit via linger, enable, or wants symlink
     crit: component
     conf: 0.94
     any:
       - id: native-user-systemd-linger-template
       - id: native-systemd-user-wants-template
+      - id: native-systemd-user-enable-template
 
   - id: native-cron-install-surface
-    desc: Native ELF embeds crontab stdin, tempfile, or cron.d install surface
+    desc: Native ELF embeds crontab stdin, tempfile, spool, or cron.d install surface
     crit: component
     conf: 0.92
     any:
       - id: micro-behaviors/os/autorun/cron/modify::binary-crontab-stdin-command
       - id: micro-behaviors/os/service/config::native-cron-directory-path
+      - id: micro-behaviors/fs/path/config/scheduled::root-crontab-spool-path
       - id: objectives/impact/cryptojacking/miner/pool::binary-crontab-tempfile-install
 
   - id: native-hidden-tmp-staging
-    desc: Native ELF references hidden /tmp or /var/tmp dotfile staging path
+    desc: Native ELF references hidden /tmp, /var/tmp, or /run dotfile staging path
     crit: component
     conf: 0.9
     any:
       - id: micro-behaviors/fs/path/hidden::var-tmp-hidden
       - id: micro-behaviors/fs/path/hidden::tmp-hidden-file
+      - id: micro-behaviors/fs/path/system/state::hidden-run-file-path
 
   - id: native-user-linger-cron-multi-persistence
-    desc: Native ELF combines systemd linger, crontab, and hidden persistence
+    desc: Native ELF combines user systemd unit, crontab, and hidden persistence
     crit: hostile
     conf: 0.97
     attack: T1543.002,T1053.003
@@ -210,4 +230,15 @@ composite_rules:
     # Image construction embeds target-system policy paths and unit templates.
     # These references do not establish persistence on the builder's host.
     unless:
+      - id: well-known/tool/development/docs/linux-command-library::native-documentation-browser
       - id: well-known/tool/packaging/ubuntu-image::ubuntu-image-go-executable
+      # snapd installs systemd units and snap hooks as its job.
+      - id: well-known/tool/packaging/snapd::snapd-go-module-path
+    # The Cua SDK ships sandbox provisioning templates (guest profile.d,
+    # authorized_keys, systemd units) and keeps its session dirs under /tmp.
+    # Its runtime identity also captures the opt-in host share. Both identities
+    # recognize product-owned guest setup, so each demotes one step.
+    downgrade:
+      any:
+        - id: well-known/dual-use/remote-admin/cua::cua-sdk-runtime-identity
+        - id: well-known/app/ai/agent-runtime/cua-sdk::cua-sdk-native-identity

@@ -6,10 +6,10 @@ defaults:
 composite_rules:
   - id: maverickpreviews-profiled-router-loader
     desc: Sends browser fingerprints and loads a remote URL or script-bearing page
-    crit: hostile
+    crit: notable
     conf: 0.98
-    attack: T1189,T1497.001
-    for: [html, javascript]
+    attack: none
+    for: [html, javascript, php]
     scope: file
     near_bytes: 4800
     all:
@@ -18,48 +18,49 @@ composite_rules:
       - id: micro-behaviors/ui/window/navigation/location::browser-location-replace
       - id: maverickpreviews-source-host-ioc
 
-  # The same ParkLogic lander on disposable wildcard domains: random
-  # subdomains of a throwaway TLD apex, flagged as a redirector by AV vendors.
+  # A parking-domain identity adds context, not evidence of hostile delivery.
   - id: parklogic-wildcard-domain-router-loader
-    desc: ParkLogic router lander on throwaway wildcard domain
-    crit: hostile
+    desc: ParkLogic router lander references a wildcard parking domain
+    crit: notable
     conf: 0.97
-    attack: T1189,T1497.001
-    for: [html, javascript]
+    attack: none
+    for: [html, javascript, php]
     scope: file
     all:
       - id: parklogic-profiled-router-loader
       - id: parklogic-wildcard-apex-ioc
 
+  # Parking routers profile visitors and render server-selected advertising.
+  # A malicious response requires separate evidence.
   - id: parklogic-profiled-router-loader
-    desc: Sends browser fingerprints to ParkLogic and loads its chosen URL or page
+    desc: Sends browser fingerprints to ParkLogic and renders its response
     crit: notable
     conf: 0.98
-    attack: T1189,T1497.001
-    for: [html, javascript]
+    attack: none
+    for: [html, javascript, php]
     scope: file
     near_bytes: 4800
     all:
       - id: micro-behaviors/ui/window/dom-access::profiled-post-dom-script-sink
       - id: micro-behaviors/communications/url/host/domain-http/campaign::parklogic-router-url
+    any:
       - id: micro-behaviors/ui/window/navigation/location::browser-location-replace
+      - id: micro-behaviors/ui/window/dom/render::body-innerhtml-variable-assign
 
-  # Browser router responses are not merely analytics: this page reports
-  # browser state to a remote endpoint and uses returned content both as a
-  # navigation target and as replacement script-bearing HTML. Its ad-block
-  # and automation checks select the visitor cohort before the response.
+  # Parking pages also profile visitors and render server-selected content.
+  # These operations describe routing, without proving hostile delivery.
   - id: profiled-browser-router-response-delivery
-    desc: Browser profiling gates server-directed navigation and page delivery
-    crit: hostile
+    desc: Browser profiling with remote navigation and page replacement
+    crit: notable
     conf: 0.98
-    attack: T1189,T1497.001
-    for: [html, javascript]
+    attack: none
+    for: [html, javascript, php]
     scope: file
     near_bytes: 4800
     all:
       - id: micro-behaviors/ui/window/dom-access::profiled-post-dom-script-sink
-      - id: micro-behaviors/os/sysinfo/platform/browser::html-adblock-plus-dom-marker-read
-      - id: micro-behaviors/os/sysinfo/platform/browser::html-webdriver-member-read
+      - id: micro-behaviors/os/sysinfo/platform/browser/environment::html-adblock-plus-dom-marker-read
+      - id: micro-behaviors/os/sysinfo/platform/browser/automation::html-webdriver-member-read
       - id: micro-behaviors/ui/window/navigation/location::browser-location-replace
 
   - id: extension-response-tab-navigation
@@ -72,6 +73,21 @@ composite_rules:
       - id: micro-behaviors/communications/http/client/response-body::fetch-response-text-to-link-variable
       - id: micro-behaviors/browser-extension/tabs::chrome-tabs-create-link-url-variable
       - id: micro-behaviors/communications/http/request/verb::post-method-text
+
+  # On install or update the server's list decides which pages open, without a
+  # click. Ad-funded extensions do this to sell visits; the operator can swap
+  # the destinations without shipping a release, so it stays a review finding.
+  - id: extension-server-list-background-tabs
+    for: [javascript, typescript]
+    desc: Extension with install hook opens server-listed URLs in background tabs
+    crit: suspicious
+    conf: 0.94
+    attack: T1176
+    scope: file
+    all:
+      - id: micro-behaviors/browser-extension/lifecycle::chrome-runtime-on-installed
+      - id: micro-behaviors/browser-extension/tabs::background-tab-open
+      - id: micro-behaviors/browser-extension/tabs::fetched-list-tab-open
 
   # Injected redirector: POSTs the page to a remote host and forces the top
   # window to the URL it returns, rate-limited by a timestamp it keeps in
@@ -92,13 +108,53 @@ composite_rules:
       - id: micro-behaviors/ui/window/navigation/location::top-window-location-assignment
       - id: micro-behaviors/ui/window/navigation/location::top-location-assignment
 
+  # Cookie writes coexist with response navigation. Their presence does not
+  # establish a cookie read, throttling, or even an active template branch.
+  - id: cookie-flag-throttled-profiled-router-redirect
+    desc: ParkLogic response navigation with short-lived flag cookie
+    crit: notable
+    conf: 0.95
+    attack: none
+    for: [javascript, html, php]
+    scope: file
+    near_bytes: 4000
+    all:
+      - id: metadata/lang/source/naming/interface/presentation::browser-router-profile-field-cluster
+      - id: micro-behaviors/communications/http/post/call::xhr-post-open-send
+      - id: micro-behaviors/communications/http/client/response-body::response-text
+      - id: micro-behaviors/communications/http/cookie-store::browser-short-lived-flag-cookie
+      - id: micro-behaviors/communications/url/host/domain-http/campaign::parklogic-router-url
+    any:
+      - id: micro-behaviors/ui/window/navigation/location::browser-location-replace
+      - id: script-written-anchor-autoclick
+
+  # Same route, with the window cookie holding an encoded target value.
+  - id: cookie-templated-throttled-profiled-router-redirect
+    desc: ParkLogic response navigation with encoded cookie value
+    crit: notable
+    conf: 0.95
+    attack: none
+    for: [javascript, html, php]
+    scope: file
+    near_bytes: 4000
+    all:
+      - id: metadata/lang/source/naming/interface/presentation::browser-router-profile-field-cluster
+      - id: micro-behaviors/communications/http/post/call::xhr-post-open-send
+      - id: micro-behaviors/communications/http/client/response-body::response-text
+      - id: micro-behaviors/communications/http/cookie-store::browser-short-lived-templated-cookie
+      - id: micro-behaviors/communications/url/host/domain-http/campaign::parklogic-router-url
+    any:
+      - id: micro-behaviors/ui/window/navigation/location::browser-location-replace
+      - id: script-written-anchor-autoclick
+
 traits:
-  # Source hosts rotate under the apex (bridgeroad., chat-server., ...).
+  # Source hosts rotate under this parking apex. Identity alone does not
+  # establish that the selected advertisement or destination is hostile.
   - id: maverickpreviews-source-host-ioc
-    desc: Maverickpreviews source host IOC
+    desc: Maverickpreviews parking source host
     crit: notable
     conf: 0.99
-    for: [html, javascript]
+    for: [html, javascript, php]
     if:
       type: encoded
       substr: .maverickpreviews.com
@@ -107,7 +163,7 @@ traits:
     desc: ParkLogic redirector wildcard apex IOC
     crit: notable
     conf: 0.99
-    for: [html, javascript]
+    for: [html, javascript, php]
     if:
       type: encoded
       substr: suijidaohxl.top

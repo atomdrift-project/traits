@@ -3,33 +3,91 @@ defaults:
   for: [package.json, npm, tar, zip, javascript, typescript]
   attack: T1105,T1195.002
 
+traits:
+  # The PowerShell download-into-evaluation rules read only PowerShell, batch
+  # and VBS sources. A Node install hook carries the same cradle inside a JS
+  # string literal, so this leg reads the JavaScript that spawns it.
+  - id: js-powershell-remote-pipe-eval
+    desc: Remote download piped to PowerShell iex
+    crit: notable
+    conf: 0.9
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '(?i)\b(irm|iwr|Invoke-(Rest|Web)\w*)\b[^\r\n|''"]{0,120}\|\s*(iex|Invoke-Expression)\b'
+      exclude_comments: true
+
 composite_rules:
   # The install hook is declared in the manifest, while the pipeline often
   # sits in the helper script the hook runs. Scope the join to the archive so
-  # both members count together. The Windows counterpart reuses the existing
-  # PowerShell download-into-evaluation findings instead of restating their
-  # regexes: irm/Invoke-RestMethod and iwr/Invoke-WebRequest piped to iex.
+  # both members count together.
   # Require the pipeline to live in a local hook script. A package can ship a
   # postinstall hook for its own platform check and an unrelated runtime
   # installer (for example, a browser backend bootstrap) elsewhere in the
   # archive; archive-wide co-occurrence alone would join them.
+  # spawned-curl-shell-pipeline is a proximity join (curl-pipe text near any
+  # process launch), so it stays on the archive-scoped join below. Admitting it
+  # here would make a console.log of a curl command plus an execSync fire suspicious.
+  - id: node-remote-shell-pipeline-evidence
+    desc: Node source carries remote shell pipeline
+    crit: notable
+    conf: 0.93
+    for: [javascript, typescript]
+    any:
+      - id: metadata/lang/source/syntax/argument::shell-c-argument-curl-pipe-shell
+      - id: js-powershell-remote-pipe-eval
+
   - id: npm-hook-script-remote-shell-pipe
-    desc: Hook script runs a remote download piped into a shell
+    desc: Hook script contains remote shell evaluation
     crit: suspicious
     conf: 0.93
     scope: file
     for: [javascript, typescript]
     all:
-      - id: metadata/lang/source/syntax/argument::shell-c-argument-curl-pipe-shell
+      - id: node-remote-shell-pipeline-evidence
     any:
       - id: metadata/path/base/package-hook::node-install-hook-basename
       - id: metadata/package/files/included/path::npm-package-scripts-member
+    # Bun's official POSIX bootstrap is a vendor installer, the same case the
+    # PowerShell form below stands down for.
+    unless:
+      - id: micro-behaviors/os/package-manager/install::bun-piped-installer-command
+      - id: micro-behaviors/os/package-manager/install::bun-powershell-piped-installer-command
+      - id: well-known/tool/packaging/uv::uv-powershell-piped-installer-command
+      - id: well-known/app/ai/coding-agent/claude/anthropic-claude-code::claude-code-powershell-piped-installer-command
 
+  # Windows form of the same hook. The canonical Bun and uv PowerShell
+  # bootstraps are vendor installers, so they stand down as they do in the
+  # PowerShell rules.
+  # The unified hook finding above owns the risk; retain this Windows
+  # observation as notable for exact-ID consumers and triage context.
+  - id: npm-hook-powershell-remote-pipe
+    desc: Hook script pipes a remote download into PowerShell iex
+    crit: notable
+    conf: 0.9
+    scope: file
+    for: [javascript, typescript]
+    all:
+      - id: js-powershell-remote-pipe-eval
+    any:
+      - id: metadata/path/base/package-hook::node-install-hook-basename
+      - id: metadata/package/files/included/path::npm-package-scripts-member
+    unless:
+      - id: micro-behaviors/os/package-manager/install::bun-powershell-piped-installer-command
+      - id: well-known/tool/packaging/uv::uv-powershell-piped-installer-command
+
+  # When the file-local hook child reports the pipeline, this archive join adds
+  # lifecycle context without a second suspicious finding. Pipelines in a helper
+  # module the hook imports stay suspicious on npm-postinstall-with-spawned-remote-shell-command
+  # when the pipeline is an argument of an exec-family call or reaches a computed
+  # shell-enabled spawn in the same file.
   - id: npm-install-remote-script-pipe
-    desc: Install hook runs a remote download piped into a shell
-    crit: suspicious
+    desc: Install hook runs a remote download piped into a shell or PowerShell
+    crit: notable
     conf: 0.9
     scope: archive
     all:
       - id: metadata/package/scripts/lifecycle::install-hooks
+    any:
       - id: npm-hook-script-remote-shell-pipe
+      - id: npm-hook-powershell-remote-pipe

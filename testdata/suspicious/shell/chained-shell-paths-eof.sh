@@ -1,0 +1,1 @@
+printf 'printf true' | /bin/dash -s | /bin/sh

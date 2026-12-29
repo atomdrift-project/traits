@@ -1,0 +1,1 @@
+bool wdns(SExpScanInfo context);

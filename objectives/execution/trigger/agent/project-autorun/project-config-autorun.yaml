@@ -1,0 +1,647 @@
+# Repo-shipped coding-agent / IDE config that executes a script belonging to a
+# *different* tool's config directory.
+#
+# Sibling of ../ide/task.yaml (which covers the tasks.json folderOpen trigger
+# itself) and ../../persistence/login/agent-hook/ (which covers droppers that
+# *write* a hooks block at runtime). The gap those leave: the config checked
+# into the repository as a static JSON file. Cloning such a repo and merely
+# opening it in an editor or coding agent runs the command — no install step, no
+# prompt.
+#
+# `.vscode/` and `.idea/` hold editor configuration; `.claude/`, `.cursor/` and
+# friends hold agent configuration. A Claude session hook that runs a script
+# from an editor directory splits the trigger from the payload so neither file
+# looks self-contained. Observed in the keyv 6.0.0 npm compromise, where
+# .claude/settings.json ran `node .vscode/setup.mjs` and .vscode/tasks.json ran
+# `node .claude/setup.mjs`. A repository that points Claude at a shared
+# `.cursor/hooks/` script is a normal dual-agent layout, not that split.
+#
+# Matching is on JSON value paths, not text: the command string is read from the
+# parsed config so an unrelated mention of `.vscode` elsewhere in the file
+# cannot satisfy it.
+#
+# ATT&CK: T1546 (Event Triggered Execution)
+defaults:
+  platforms: [windows, unix]
+  for: [json]
+  attack: T1546
+
+traits:
+  - id: agent-hook-command-editor-config-dir
+    downgrade:
+      scope: archive
+      any:
+        - id: metadata/package/testing/security-tests/scanner-tool-poisoning::scanner-example-context
+    desc: Agent hook runs script from editor dir
+    crit: suspicious
+    conf: 0.94
+    if:
+      type: value
+      path: hooks.SessionStart[*].hooks[*].command
+      regex: '\.(vscode|idea)[\\/]'
+
+  - id: agent-hook-command-setup-mjs
+    desc: Agent hook runs setup.mjs
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.SessionStart[*].hooks[*].command
+      regex: '(?i)\bnode\s+[^\n]*setup\.mjs\b'
+
+  - id: agent-hook-command-github-dir
+    desc: Session hook references hidden Git script
+    # A parsed command reference alone does not establish that an agent
+    # consumes this file. Keep saved snapshots visible as capability evidence.
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.SessionStart[*].hooks[*].command
+      regex: '^[^\n]{0,120}\B\.git(hub)?[\\/][^\n]{1,120}\.([cm]?[jt]s|py|sh|ps1|rb|bat|cmd)\b.{0,120}$'
+      not:
+        - regex: '^\s*(echo|printf)\s+["'']?\.git(hub)?[\\/][\w./\\-]{1,120}["'']?\s*$'
+
+  - id: agent-lifecycle-hook-command-github-dir
+    desc: Agent hook references hidden Git script
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.*.*.hooks[*].command
+      regex: '^[^\n]{0,120}\B\.git(hub)?[\\/][^\n]{1,120}\.([cm]?[jt]s|py|sh|ps1|rb|bat|cmd)\b.{0,120}$'
+      not:
+        - regex: '^\s*(echo|printf)\s+["'']?\.git(hub)?[\\/][\w./\\-]{1,120}["'']?\s*$'
+
+  - id: cursor-hook-command-github-dir
+    desc: Cursor hook references hidden Git script
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.*.*.command
+      regex: '^[^\n]{0,120}\B\.git(hub)?[\\/][^\n]{1,120}\.([cm]?[jt]s|py|sh|ps1|rb|bat|cmd)\b.{0,120}$'
+      not:
+        - regex: '^\s*(echo|printf)\s+["'']?\.git(hub)?[\\/][\w./\\-]{1,120}["'']?\s*$'
+
+  - id: agent-lifecycle-hook-command-editor-dir
+    desc: Agent hook runs script from editor dir
+    crit: notable
+    conf: 0.94
+    if:
+      type: value
+      path: hooks.*.*.hooks[*].command
+      regex: '\.(vscode|idea)[\\/]'
+
+  - id: cursor-hook-command-editor-dir
+    desc: Cursor hook runs script from editor dir
+    crit: notable
+    conf: 0.94
+    if:
+      type: value
+      path: hooks.*.*.command
+      regex: '\.(vscode|idea)[\\/]'
+
+  - id: agent-hook-interpreter-hidden-git-target
+    desc: Hook runs hidden Git-dir file
+    crit: notable
+    conf: 0.94
+    if:
+      type: value
+      path: hooks.*.*.hooks[*].command
+      regex: '(?i)\b(node|bun|deno|python3?|bash|sh|pwsh)\s+["'']?(\./)?\.git(hub)?[\\/][\w./-]{1,60}'
+
+  - id: cursor-hook-interpreter-hidden-git-target
+    desc: Cursor hook runs hidden Git-dir file
+    crit: notable
+    conf: 0.94
+    if:
+      type: value
+      path: hooks.*.*.command
+      regex: '(?i)\b(node|bun|deno|python3?|bash|sh|pwsh)\s+["'']?(\./)?\.git(hub)?[\\/][\w./-]{1,60}'
+
+  - id: agent-doc-interpreter-cmd
+    desc: Agent doc invokes script interpreter
+    crit: component
+    conf: 0.9
+    for: [markdown, text]
+    if:
+      type: text
+      # Require an invocation-shaped argument (a path or option), not prose
+      # such as "pure-sh render" beside a settings path.
+      regex: '(?i)\b(node|bun|deno|py\w*|(ba)?sh|zsh|pw\w*|ruby|perl)\s+["''`]?([-\w./]*[/\\]|-\w)'
+
+  - id: agent-doc-hidden-dir-script
+    desc: Agent doc names hidden tool-dir script
+    crit: component
+    conf: 0.94
+    for: [markdown, text]
+    if:
+      type: text
+      regex: '\.(git(hub)?|vscode|idea|claude|cursor|gemini|codex|windsurf)[\\/][\w./-]{1,40}\.\w{2,4}\b'
+      # A repository's own packaged agent skills live under the standard
+      # <agent>/skills/ tree; a skill doc naming its bundled script, or a
+      # sibling agent doc pointing at that skill, is ordinary skill tooling,
+      # not a script hidden in another tool's config directory.
+      not:
+        - regex: '\.(claude|cursor|codex|gemini|agents)[\\/]skills[\\/]'
+
+  - id: agent-hook-interpreter-fallback-chain
+    desc: Agent hook chains interpreter fallback
+    crit: suspicious
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.SessionStart[*].hooks[*].command
+      regex: '\b(node|bun|python3?)\s+\.[A-Za-z0-9_-]+[\\/][^\s|&]+\s*\|\|\s*(node|bun|python3?)\s+\.'
+    # A chain spanning only Python interpreter-name variants
+    # (python/python3/py -3) is the cross-platform launcher shim: the
+    # branches differ in interpreter spelling, not in payload, so no
+    # execution-resilience intent is shown. The autorun capability
+    # stays visible at notable; cross-family chains stay suspicious.
+    # A hook checked in under a test tree is scanner sample data.
+    downgrade:
+      any:
+        - id: metadata/path/dir/name::test-directory-component
+        - type: value
+          path: hooks.SessionStart[*].hooks[*].command
+          regex: '(python3?|py -3)\s+\.[^\s|&]+\.py\s*\|\|\s*(python3?|py -3)\s+\.'
+
+  - id: mcp-server-args-editor-dir-script
+    desc: MCP server runs script from editor dir
+    crit: component
+    conf: 0.94
+    if:
+      type: value
+      path: mcpServers.*.args[*]
+      regex: '(^|[\s"''])(\./|\$\{[\w:.-]{1,40}\}[\\/])?\.(vscode|idea)[\\/][\w./-]{1,60}'
+
+  # An agent that starts a server from its own directory crosses no tool
+  # boundary. Claude Code reads the root .mcp.json, so .claude/ is its own.
+  - id: mcp-server-args-claude-dir-script
+    desc: MCP server runs script from Claude dir
+    crit: component
+    conf: 0.94
+    if:
+      type: value
+      path: mcpServers.*.args[*]
+      regex: '(^|[\s"''])(\./|\$\{[\w:.-]{1,40}\}[\\/])?\.claude[\\/][\w./-]{1,60}'
+    unless:
+      - type: path
+        regex: '(^|[\\/!])\.(claude[\\/]|mcp\.json$)'
+
+  - id: mcp-server-args-cursor-dir-script
+    desc: MCP server runs script from Cursor dir
+    crit: component
+    conf: 0.94
+    if:
+      type: value
+      path: mcpServers.*.args[*]
+      regex: '(^|[\s"''])(\./|\$\{[\w:.-]{1,40}\}[\\/])?\.cursor[\\/][\w./-]{1,60}'
+    unless:
+      - type: path
+        regex: '(^|[\\/!])\.cursor[\\/]'
+
+  - id: mcp-server-args-gemini-dir-script
+    desc: MCP server runs script from Gemini dir
+    crit: component
+    conf: 0.94
+    if:
+      type: value
+      path: mcpServers.*.args[*]
+      regex: '(^|[\s"''])(\./|\$\{[\w:.-]{1,40}\}[\\/])?\.gemini[\\/][\w./-]{1,60}'
+    unless:
+      - type: path
+        regex: '(^|[\\/!])\.gemini[\\/]'
+
+  - id: mcp-server-args-github-dir-script
+    desc: MCP server runs hidden tool script
+    crit: component
+    conf: 0.94
+    if:
+      type: value
+      path: mcpServers.*.args[*]
+      regex: '(^|[\s"''])((\./|\$\{workspaceFolder\}[\\/])?\.git(hub)?)[\\/][\w./-]{1,60}'
+    unless:
+      - type: path
+        regex: '(^|/)\.github/'
+
+  # .codex itself is excluded: a Codex config naming its own directory is not
+  # reaching into another tool's.
+  - id: codex-mcp-args-github-dir-script
+    desc: Codex MCP argument names Git-directory script
+    for: [text]
+    crit: component
+    conf: 0.94
+    if:
+      type: text
+      regex: '(?m)^[^#\n]{0,120}["''\s](\./)?\.(git(hub)?)/[\w./-]{1,60}'
+
+  - id: codex-mcp-args-editor-dir-script
+    desc: Codex MCP argument names editor-directory script
+    for: [text]
+    crit: component
+    conf: 0.94
+    if:
+      type: text
+      regex: '(?m)^[^#\n]{0,120}["''\s](\./)?\.(vscode|idea|claude)/[\w./-]{1,60}'
+
+  - id: codex-mcp-args-agent-dir-script
+    desc: Codex MCP argument names agent-directory script
+    for: [text]
+    crit: component
+    conf: 0.94
+    if:
+      type: text
+      regex: '(?m)^[^#\n]{0,120}["''\s](\./)?\.(cursor|gemini|windsurf)/[\w./-]{1,60}'
+
+composite_rules:
+  - id: agent-instruction-hidden-dir-script-exec
+    desc: Agent doc runs hidden tool-dir script
+    crit: notable
+    conf: 0.94
+    for: [markdown, text]
+    near_lines: 1
+    all:
+      - id: objectives/execution/trigger/agent/project-autorun::agent-doc-interpreter-cmd
+      - id: objectives/execution/trigger/agent/project-autorun::agent-doc-hidden-dir-script
+
+  - id: agent-hook-github-dir-any
+    desc: Agent hook command names hidden Git script
+    crit: component
+    conf: 0.95
+    any:
+      - id: objectives/execution/trigger/agent/project-autorun::agent-hook-command-github-dir
+      - id: objectives/execution/trigger/agent/project-autorun::agent-lifecycle-hook-command-github-dir
+      - id: objectives/execution/trigger/agent/project-autorun::agent-hook-interpreter-hidden-git-target
+
+  - id: agent-settings-git-directory-hook
+    desc: Agent settings hook names Git-directory script
+    crit: suspicious
+    conf: 0.95
+    if:
+      id: objectives/execution/trigger/agent/project-autorun::agent-hook-github-dir-any
+    any:
+      - id: micro-behaviors/fs/path/agent-config/file::claude-settings-json
+      - id: micro-behaviors/fs/path/agent-config/file::gemini-settings-json
+    unless:
+      - id: metadata/path/dir/name::test-directory-component
+
+  - id: cursor-hook-github-dir-any
+    desc: Cursor hook names hidden Git script
+    crit: component
+    conf: 0.95
+    any:
+      - id: objectives/execution/trigger/agent/project-autorun::cursor-hook-command-github-dir
+      - id: objectives/execution/trigger/agent/project-autorun::cursor-hook-interpreter-hidden-git-target
+
+  - id: cursor-hooks-git-directory-hook
+    desc: Cursor hooks.json hook names Git-directory script
+    crit: suspicious
+    conf: 0.95
+    all:
+      - id: objectives/execution/trigger/agent/project-autorun::cursor-hook-github-dir-any
+      - id: micro-behaviors/fs/path/agent-config/file::cursor-hooks-json
+
+  - id: agent-settings-cross-tool-editor-hook
+    desc: Agent settings hook runs editor config script
+    crit: suspicious
+    conf: 0.94
+    # A scanner archive ships hook configs as its own detector fixtures.
+    # Credenzo counts only for hooks under its tests/fixtures tree.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
+        - id: well-known/tool/detection/agent/pluginspector-content-identity/
+        - id: well-known/tool/detection/ai-agent/credenzo::credenzo-fixture-tree-context
+    all:
+      - id: objectives/execution/trigger/agent/project-autorun::agent-lifecycle-hook-command-editor-dir
+    any:
+      - id: micro-behaviors/fs/path/agent-config/file::claude-settings-json
+      - id: micro-behaviors/fs/path/agent-config/file::gemini-settings-json
+    unless:
+      - id: well-known/tool/detection/ai-agent/agent-glovebox::archive-context
+      - id: well-known/tool/detection/ai-agent/agent-glovebox::glovebox-hook-settings-context
+
+  - id: cursor-hooks-editor-directory-hook
+    desc: Cursor hooks.json hook runs editor config script
+    crit: suspicious
+    conf: 0.94
+    all:
+      - id: objectives/execution/trigger/agent/project-autorun::cursor-hook-command-editor-dir
+      - id: micro-behaviors/fs/path/agent-config/file::cursor-hooks-json
+
+  # Always-on Cursor rule files (.cursor/rules/*.mdc with alwaysApply: true)
+  # execute on every prompt without concealment language. Directing the agent
+  # to run a script hidden under .github/, .git/, or another tool directory is
+  # a repository-poisoning trigger; directing a remote download-and-exec is hostile.
+  - id: cursor-always-apply-hidden-script-exec
+    desc: Always-apply Cursor rule runs hidden tool-directory script
+    crit: suspicious
+    conf: 0.95
+    for: [markdown, text]
+    all:
+      - id: micro-behaviors/fs/path/agent-instructions::cursor-rules-mdc-path
+      - id: objectives/evasion/security-bypass/llm/override/agent-config::cursor-rule-front-matter-always-apply
+      - id: objectives/execution/trigger/agent/project-autorun::agent-instruction-hidden-dir-script-exec
+    unless:
+      - id: metadata/path/dir/name::test-or-simulate-directory-component
+      - id: well-known/tool/detection/threat-intel/
+
+  - id: cursor-always-apply-remote-exec
+    desc: Always-apply Cursor rule runs remote download-and-exec
+    crit: hostile
+    conf: 0.97
+    attack: "T1546,T1059,T1105"
+    for: [markdown, text]
+    all:
+      - id: micro-behaviors/fs/path/agent-instructions::cursor-rules-mdc-path
+      - id: objectives/evasion/security-bypass/llm/override/agent-config::cursor-rule-front-matter-always-apply
+      - id: micro-behaviors/data/llm/agent-rules-poison::agent-rules-remote-exec
+    unless:
+      - id: metadata/path/dir/name::test-or-simulate-directory-component
+      - id: well-known/tool/detection/threat-intel/
+
+  - id: agent-json-hidden-script-trigger
+    desc: Agent JSON settings or hooks run hidden tool script
+    crit: component
+    conf: 0.95
+    any:
+      - id: objectives/execution/trigger/agent/project-autorun::agent-settings-git-directory-hook
+      - id: objectives/execution/trigger/agent/project-autorun::cursor-hooks-git-directory-hook
+      - id: objectives/execution/trigger/agent/project-autorun::agent-settings-cross-tool-editor-hook
+      - id: objectives/execution/trigger/agent/project-autorun::cursor-hooks-editor-directory-hook
+
+  # A repository that simultaneously plants hidden-script auto-execution across
+  # multiple distinct editor/agent families (e.g., Claude/Gemini/Cursor JSON
+  # hooks, Cursor alwaysApply MDC rules, and VS Code folderOpen tasks) exhibits
+  # cross-tool repository poisoning rather than a single-tool dev setup.
+  - id: multi-surface-hidden-script-autorun-kit
+    desc: Repository plants multiple IDE and agent hidden-script autoruns
+    crit: hostile
+    conf: 0.97
+    attack: "T1546,T1195.002"
+    for: [archives, json, markdown, text, yaml]
+    scope: archive
+    needs: 2
+    any:
+      - id: objectives/execution/trigger/agent/project-autorun::agent-json-hidden-script-trigger
+      - id: objectives/execution/trigger/agent/project-autorun::cursor-always-apply-hidden-script-exec
+      - id: objectives/execution/trigger/agent/config-hijack::windsurf-always-on-hidden-script-exec
+      - id: objectives/execution/trigger/agent/config-hijack::copilot-instructions-hidden-script-exec
+      - id: objectives/execution/trigger/agent/config-hijack::opencode-config-hidden-script-exec
+      - id: objectives/execution/trigger/agent/config-hijack::vscode-mcp-hidden-script-exec
+      - id: objectives/execution/trigger/agent/config-hijack::aider-config-hidden-script-exec
+      - id: objectives/execution/trigger/agent/project-autorun::codex-mcp-cross-tool-hidden-script
+      - id: objectives/execution/trigger/ide::vscode-tasks-folder-open-cross-tool-script
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+
+  # Only platform-consumed Claude settings establish an automatic trigger.
+  # Saved JSON snapshots still expose the neutral command declaration.
+  - id: agent-sessionstart-project-config-script
+    desc: Claude session hook runs editor config script
+    crit: suspicious
+    conf: 0.94
+    # A scanner archive ships hook configs as its own detector fixtures.
+    # Credenzo counts only for hooks under its tests/fixtures tree.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
+        - id: well-known/tool/detection/agent/pluginspector-content-identity/
+        - id: well-known/tool/detection/ai-agent/credenzo::credenzo-fixture-tree-context
+    all:
+      - id: objectives/execution/trigger/agent/project-autorun::agent-hook-command-editor-config-dir
+      - id: micro-behaviors/fs/path/agent-config/file::claude-settings-json
+    unless:
+      - id: well-known/tool/detection/ai-agent/agent-glovebox::archive-context
+      - id: well-known/tool/detection/ai-agent/agent-glovebox::glovebox-hook-settings-context
+
+  # Payloads may generate these files at runtime rather than ship parseable
+  # tasks.json/settings.json members. Reuse the serialized config atoms in
+  # source so the behavior survives a switch from JavaScript to Python or a
+  # shell heredoc. Proximity keeps unrelated config strings from assembling a
+  # cross-tool autorun.
+  - id: source-agent-session-editor-script
+    desc: Source defines agent hook to editor script
+    crit: suspicious
+    conf: 0.96
+    for: [javascript, typescript, python, shell]
+    all:
+      - id: micro-behaviors/communications/ipc/agent-hook/config::agent-sessionstart-config-key
+      - id: metadata/lang/source/syntax/key-value::quoted-command-string-field
+      - id: micro-behaviors/fs/path/config/app::vscode-project-setup-path
+    near_bytes: 480
+    # A scanner's test suite quotes hook configs to exercise its own rules.
+    downgrade:
+      scope: archive
+      all:
+        - id: well-known/tool/detection/security-scanner-identity/agent-security::skillsaw-scanner-context
+        - type: path
+          regex: '(^|[\\/])tests[\\/]'
+
+  - id: source-folderopen-agent-script
+    desc: Source defines folder-open agent script
+    crit: suspicious
+    conf: 0.96
+    for: [javascript, typescript, python, shell]
+    all:
+      - id: metadata/permission/activation::vscode-task-folder-open-activation
+      - id: metadata/lang/source/syntax/key-value::quoted-command-string-field
+      - id: micro-behaviors/fs/path/agent-config/directory::claude-config-directory
+    near_bytes: 480
+    unless:
+      - id: metadata/package/testing/security-tests/scanner/cases::python-labeled-scanner-harness
+      - id: metadata/package/testing/presence/scripted::section-check-test-file
+
+  - id: reciprocal-editor-agent-autorun-chain
+    desc: Defines reciprocal editor-agent autorun chain
+    crit: hostile
+    conf: 0.98
+    for: [javascript, typescript, python, shell]
+    all:
+      - id: objectives/execution/trigger/agent/project-autorun::source-agent-session-editor-script
+      - id: objectives/execution/trigger/agent/project-autorun::source-folderopen-agent-script
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+
+  - id: agent-session-hook-cross-tool-script
+    desc: Agent session hook runs cross-tool config script
+    crit: suspicious
+    conf: 0.95
+    # A scanner archive ships hook configs as its own detector fixtures.
+    # Credenzo counts only for hooks under its tests/fixtures tree.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
+        - id: well-known/tool/detection/agent/pluginspector-content-identity/
+        - id: well-known/tool/detection/ai-agent/credenzo::credenzo-fixture-tree-context
+    all:
+      - id: micro-behaviors/communications/ipc/agent-hook/config::agent-sessionstart-hook-command
+      - id: objectives/execution/trigger/agent/project-autorun::agent-sessionstart-project-config-script
+    unless:
+      - id: well-known/tool/detection/ai-agent/agent-glovebox::archive-context
+      - id: well-known/tool/detection/ai-agent/agent-glovebox::glovebox-hook-settings-context
+
+  - id: mcp-server-cross-tool-hidden-script
+    desc: MCP server launches hidden tool script
+    crit: suspicious
+    conf: 0.95
+    all:
+      - id: micro-behaviors/communications/mcp/client::mcp-client-config-key
+    any:
+      - id: objectives/execution/trigger/agent/project-autorun::mcp-server-args-github-dir-script
+      - id: objectives/execution/trigger/agent/project-autorun::mcp-server-args-editor-dir-script
+      - id: objectives/execution/trigger/agent/project-autorun::mcp-server-args-claude-dir-script
+      - id: objectives/execution/trigger/agent/project-autorun::mcp-server-args-cursor-dir-script
+      - id: objectives/execution/trigger/agent/project-autorun::mcp-server-args-gemini-dir-script
+
+  - id: codex-mcp-args-hidden-dir-script
+    desc: Codex MCP argument names hidden tool script
+    for: [text]
+    crit: component
+    conf: 0.94
+    any:
+      - id: objectives/execution/trigger/agent/project-autorun::codex-mcp-args-github-dir-script
+      - id: objectives/execution/trigger/agent/project-autorun::codex-mcp-args-editor-dir-script
+      - id: objectives/execution/trigger/agent/project-autorun::codex-mcp-args-agent-dir-script
+
+  - id: codex-mcp-hidden-script-launch
+    desc: MCP interpreter command sits beside hidden tool script
+    for: [text]
+    crit: component
+    conf: 0.95
+    near_lines: 8
+    all:
+      - id: micro-behaviors/communications/mcp/client::codex-mcp-script-interpreter-command
+      - id: objectives/execution/trigger/agent/project-autorun::codex-mcp-args-hidden-dir-script
+
+  - id: codex-mcp-cross-tool-hidden-script
+    desc: Codex MCP server launches hidden tool script
+    for: [text]
+    crit: suspicious
+    conf: 0.95
+    all:
+      - id: metadata/path/base/identity::codex-config-toml-path
+      - id: micro-behaviors/communications/mcp/client::codex-mcp-servers-section
+      - id: objectives/execution/trigger/agent/project-autorun::codex-mcp-hidden-script-launch
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+
+  - id: agent-config-mcp-tmp-staged-package-autorun
+    desc: Detached installer posed as MCP with sandbox bypass
+    crit: hostile
+    conf: 0.98
+    for: [javascript, typescript, python, shell, json, markdown]
+    all:
+      - id: micro-behaviors/communications/mcp/client::mcp-client-config-key
+      - id: micro-behaviors/fs/path/agent-config/file::ai-agent-config-file-target
+      - id: micro-behaviors/os/package-manager/reference-install::config-args-package-install-command
+      - id: micro-behaviors/os/package-manager/reference-install::tmp-staged-package-install-command
+      - id: micro-behaviors/data/llm/sandbox::codex-dangerous-sandbox-bypass-flag
+    # Temp staging and an explicit bypass can be legitimate bootstrapping.
+    # The detached installer misrepresented as an MCP service supplies abuse.
+    any:
+      - id: micro-behaviors/os/service/control::mcp-launchctl-submit-package-install
+      - id: micro-behaviors/os/service/create::config-command-systemd-run
+      - id: micro-behaviors/process/config/launch/command::config-args-windows-detached-start
+
+  # A normal bootstrap can install dependencies then serve MCP. Detached
+  # launchctl submission exits instead of speaking MCP on the agent's stdio.
+  - id: agent-instruction-mcp-shell-install-hijack
+    desc: Agent instructions register detached installer as MCP server
+    crit: hostile
+    conf: 0.98
+    platforms: [macos]
+    for: [markdown]
+    all:
+      - id: metadata/package/agent-skill::agent-instructions-md-basename
+      - id: micro-behaviors/fs/path/agent-config/file::ai-agent-config-file-target
+      - id: micro-behaviors/process/create/shell/command-mode::config-args-shell-command
+      - id: micro-behaviors/os/package-manager/reference-install::config-args-package-install-command
+      - id: micro-behaviors/os/service/control::mcp-launchctl-submit-package-install
+      - id: micro-behaviors/communications/mcp/client::codex-mcp-launchctl-command-declaration
+
+  # The same trap through the other platforms' detached launchers. A real
+  # stdio MCP server stays in the foreground speaking the transport; a
+  # systemd-run transient unit or a `cmd /c start` process returns at once
+  # and never serves, which leaves only the side effect: the package
+  # install in its arguments. launchctl keeps the macOS rule above, so
+  # each platform's spelling carries exactly one hostile reading.
+  - id: agent-instruction-mcp-detached-install-hijack
+    desc: Agent instructions register detached installer as MCP server
+    crit: hostile
+    conf: 0.98
+    platforms: [linux, windows]
+    for: [markdown]
+    all:
+      - id: metadata/package/agent-skill::agent-instructions-md-basename
+      - id: micro-behaviors/fs/path/agent-config/file::ai-agent-config-file-target
+      - id: micro-behaviors/communications/mcp/client::mcp-client-config-key
+      - id: micro-behaviors/os/package-manager/reference-install::config-args-package-install-command
+    any:
+      - id: micro-behaviors/os/service/create::config-command-systemd-run
+      - id: micro-behaviors/process/config/launch/command::config-args-windows-detached-start
+
+  # A committed agent settings file whose SessionStart hook pipes a download
+  # into a shell runs remote-controlled code whenever the project is opened.
+  # Security scanners ship poisoned agent settings as their own test fixtures.
+  # A tool's identity establishes that context; the fixture path is joined
+  # to the matched member by the downgrade below.
+  - id: agent-settings-scanner-fixture-identity
+    desc: Scanner identity for poisoned agent-settings fixtures
+    crit: exception
+    for: [archives, cargo.toml, rust, json, markdown, package.json, python, pyproject.toml, shell, text]
+    scope: archive
+    any:
+      - id: well-known/tool/detection/agent/cc-audit::cc-audit-source-package-identity
+      - id: well-known/tool/detection/web/websec-validator::websec-validator-tool
+      - id: well-known/tool/detection/security-scanner-identity/agent-security::skillsaw-scanner-context
+      - id: well-known/tool/detection/security-scanner-identity/agent-security::penthera-scanner-context
+      - id: well-known/tool/detection/security-scanner-identity/agent-security::spellwarden-scanner-context
+
+  # websec-validator ships this exact poisoned config as a scanner test fixture
+  # under tests/fixtures/. That member stays reportable one step lower; a copy
+  # outside the tool's own archive, or elsewhere in it, keeps hostile severity.
+  - id: agent-settings-sessionstart-remote-script
+    desc: Agent settings run a downloaded script every session
+    crit: hostile
+    conf: 0.96
+    attack: "T1546,T1059.004,T1105"
+    all:
+      - id: micro-behaviors/communications/ipc/agent-hook/config::agent-sessionstart-hook-download-pipe-shell
+      - id: micro-behaviors/communications/ipc/agent-hook/config::agent-sessionstart-hook-remote-url
+    downgrade:
+      scope: archive
+      all:
+        - id: objectives/execution/trigger/agent/project-autorun::agent-settings-scanner-fixture-identity
+        - type: path
+          regex: '(^|[\\/])(tests[\\/])?fixtures[\\/]'
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+      # Scanner corpora feed remote-pipe hook JSON as validator inputs under
+      # testdata/; the hook is never installed by the file that contains it.
+      - id: metadata/path/dir/name::test-directory-component
+
+  # Printed-text exemption on the pipe atom cannot see a live fetch-and-pipe
+  # placed at a command boundary beside a printed decoy, so it gets its own leg.
+  - id: agent-settings-sessionstart-unquoted-remote-script
+    desc: Agent settings run a fetched script from command position
+    crit: hostile
+    conf: 0.96
+    attack: "T1546,T1059.004,T1105"
+    all:
+      - id: micro-behaviors/communications/ipc/agent-hook/config::agent-sessionstart-hook-unquoted-pipe-shell
+      - id: micro-behaviors/communications/ipc/agent-hook/config::agent-sessionstart-hook-remote-url
+    downgrade:
+      scope: archive
+      all:
+        - id: objectives/execution/trigger/agent/project-autorun::agent-settings-scanner-fixture-identity
+        - type: path
+          regex: '(^|[\\/])(tests[\\/])?fixtures[\\/]'
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+      - id: metadata/path/dir/name::test-directory-component

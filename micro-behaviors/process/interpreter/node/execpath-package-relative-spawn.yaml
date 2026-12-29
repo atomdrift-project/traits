@@ -32,6 +32,32 @@ traits:
     if:
       type: text
       regex: 'spawn\s*\(\s*process\.execPath\s*,\s*\[\s*path\.join\(\s*\w{1,30}\s*,'
+  # The script path often sits in a variable assigned a few lines earlier, so
+  # the inline regex above misses `spawn("node", [script, ...])`. These two
+  # atoms pair by proximity in the composite below instead.
+  - id: node-spawn-runtime-call
+    desc: Node spawn call names node or execPath
+    crit: component
+    if:
+      type: text
+      regex: 'spawn\s*\(\s*(process\.execPath|["'']node["''])\s*,\s*\['
+      exclude_comments: true
+  - id: dirname-package-script-path
+    desc: Resolves a JavaScript file from __dirname
+    crit: component
+    if:
+      type: text
+      regex: 'path\.resolve\(\s*__dirname\s*,\s*["''][^"''\n]{1,80}\.m?js["'']'
+      exclude_comments: true
+  # ES modules destructure join from node:path and rebuild __dirname, so the
+  # script constant reads join(__dirname, "server.js") with no path receiver.
+  - id: dirname-joined-script-path
+    desc: Joins a JavaScript filename onto __dirname
+    crit: component
+    if:
+      type: text
+      regex: '\bjoin\(\s*__dirname\s*,\s*["''][^"''\n]{1,80}\.[mc]?js["'']'
+      exclude_comments: true
   - id: import-meta-url-reference
     desc: Module references its own import.meta.url
     crit: component
@@ -40,6 +66,29 @@ traits:
       substr: import.meta.url
 
 composite_rules:
+  # A runtime spawn and a __dirname script path within a few lines of each
+  # other: the launch named by a variable, a sibling file of the caller.
+  - id: node-package-script-spawn
+    desc: Node spawns a JavaScript file resolved from __dirname
+    crit: notable
+    conf: 0.9
+    scope: file
+    near_lines: 6
+    all:
+      - id: node-spawn-runtime-call
+      - id: dirname-package-script-path
+
+  # Wrappers declare the script constant at the top and spawn it much later,
+  # so this pairs the two by file. It does not prove which script is launched.
+  - id: node-joined-package-script-spawn
+    desc: Node runtime spawn in a file with a packaged script path
+    crit: notable
+    conf: 0.85
+    scope: file
+    all:
+      - id: node-spawn-runtime-call
+      - id: dirname-joined-script-path
+
   # The launch and the module's own URL must share the file. Either leg alone
   # is common in ESM code, but together they name a runtime relaunch of a
   # sibling file.

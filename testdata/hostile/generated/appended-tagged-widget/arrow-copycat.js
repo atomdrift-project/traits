@@ -1,0 +1,2 @@
+!function(){function t(t,e){var n=document.body||document.head,i=document.createElement("script");i.src=t,i.async=!0,e&&(i.crossOrigin="anonymous",i.integrity=e),n.appendChild(i)}var a="https://cdn.widget.example/app/",r=a+"base.js";t(r,"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")}();
+!(()=>{const k='00112233445566778899aabbccddeeff';window.tag=k;const s=document.createElement('script');s.src='https://cdn.second.example/w.js';document.head.appendChild(s)})();

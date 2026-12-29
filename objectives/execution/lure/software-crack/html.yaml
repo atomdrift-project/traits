@@ -25,6 +25,45 @@ traits:
       case_insensitive: true
       regex: '<button[^>]{0,80}\bdata-user=["''][0-9]{1,12}["'']'
 
+  # The page names its archive and the password the reader must type, as a
+  # label rather than an instruction: "Package: x.zip (..., Access Code: 2026)".
+  - id: archive-access-code-label
+    desc: Page states the archive password
+    crit: notable
+    conf: 0.88
+    if:
+      type: text
+      case_insensitive: true
+      regex: '\.(zip|rar|7z)\b[^\n]{0,80}\b(access code|password)\W{1,6}\w{3}'
+
+  # Any page linking a zip (repository "Download ZIP", release pages, docs) has
+  # this. Only the passworded gate (encoded-page-passworded-archive-gate) makes
+  # the link evidence.
+  - id: html-archive-download-url
+    desc: Page links an archive download URL
+    crit: component
+    conf: 0.85
+    if:
+      type: text
+      case_insensitive: true
+      regex: 'https?://\S{1,200}\.(zip|rar|7z)\b'
+  - id: adcash-lwsu-script-loader
+    desc: Loads Adcash lwsu anti-adblock popunder script
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      case_insensitive: true
+      regex: '<script[^>]{0,80}(acacdn\.com/script/suv|data-adel=["'']lwsu["''])'
+  - id: tds-jump-redirect-download-link
+    desc: Link funnels through nested TDS jump redirect
+    crit: notable
+    conf: 0.92
+    if:
+      type: text
+      case_insensitive: true
+      regex: 'href=["'']https?://[^"'']{1,80}\?url=https?://[^"'']{1,80}/jump/next\.php'
+
 composite_rules:
   - id: script-beside-affiliate-crack-button
     desc: External script beside affiliate crack button
@@ -43,3 +82,54 @@ composite_rules:
     all:
       - id: metadata/document/html/page::cracked-product-download-title
       - id: script-beside-affiliate-crack-button
+
+  # A page whose body is XOR-encoded and rebuilt by script, that names a
+  # passworded archive and links its download. The decoded body is not
+  # visible to static matching, so the encoded page and the outer offer are
+  # the evidence. Trainer and crack downloads use the same password gate.
+  - id: encoded-page-passworded-archive-gate
+    desc: Encoded page gates a passworded archive download
+    crit: hostile
+    conf: 0.93
+    attack: T1204.002,T1027
+    all:
+      - id: objectives/anti-static/obfuscation/encoding/xor/execute::xor-decoded-page-reinserts-scripts
+      - id: archive-access-code-label
+      - id: html-archive-download-url
+
+  # The page above after decoding, or served without the encoding: it shows
+  # the archive password and starts navigation on a timer. File hosts also
+  # start downloads this way, and the password is what sets this page apart.
+  - id: timed-passworded-archive-download-page
+    desc: Page shows an archive password and navigates on a timer
+    crit: suspicious
+    conf: 0.9
+    attack: T1204.002,T1027.013
+    all:
+      - id: micro-behaviors/ui/window/navigation/location::timer-near-location-href-write
+      - id: micro-behaviors/communications/url/resource-path/file::archive-file-url
+    any:
+      - id: metadata/lang/natural/instruction::archive-extraction-credential-label
+      - id: archive-access-code-label
+
+  # The page states the archive password and stands down for crawlers. Bot
+  # filtering alone is ordinary analytics; here it hides a lure's visit and
+  # click counts from the scanners that would review the page.
+  - id: bot-filtered-passworded-archive-page
+    desc: Passworded archive page filters out bot visitors
+    crit: suspicious
+    conf: 0.9
+    attack: T1204.002,T1027.013
+    all:
+      - id: micro-behaviors/communications/http/request/collect::bot-visitor-early-return
+      - id: archive-access-code-label
+      - id: micro-behaviors/communications/url/resource-path/file::archive-file-url
+  - id: crack-lure-malvertising-tds-redirect
+    desc: Warez lure combines popunder ad script with TDS jump redirect
+    crit: hostile
+    conf: 0.94
+    attack: T1204.001
+    all:
+      - id: adcash-lwsu-script-loader
+      - id: tds-jump-redirect-download-link
+      - id: micro-behaviors/communications/url/query/endpoint::nested-remote-url-value

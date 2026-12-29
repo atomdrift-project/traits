@@ -16,7 +16,7 @@ composite_rules:
       - id: micro-behaviors/fs/proc/info/path::self-exe-readlink-capability
 
   - id: tiny-stripped-iot-http-stage-loader
-    desc: Tiny stripped ELF fetches HTTP stage with loader filename
+    desc: Tiny stripped ELF stages HTTP with executable creation and loader name
     crit: hostile
     conf: 0.98
     all:
@@ -25,6 +25,8 @@ composite_rules:
       - id: metadata/binary/section/header::elf-comment-section-absent
       - id: micro-behaviors/communications/http/get/request-line::binary-get-path
       - id: micro-behaviors/fs/path/basename::mirai-loader-filename-reference
+      - id: micro-behaviors/fs/file/create::native-open-create-mode-0777
+      - id: micro-behaviors/communications/socket/endpoint::outbound-network-transport
 
   # Mirai-family "dlr" stage stubs: a small stripped static ELF whose whole
   # job is socket, connect, write a file, chmod it and execve it. The loader
@@ -39,6 +41,159 @@ composite_rules:
     all:
       - id: metadata/binary/layout/size::small-elf-binary
       - id: metadata/binary/linking/symbol-table::full-symbol-table-absent-or-empty
-      - id: micro-behaviors/communications/socket/syscall/connect::linux-connect-syscall-sequence
       - id: micro-behaviors/fs/chmod/modify/call::chmod-direct-syscall
       - id: micro-behaviors/process/replace::syscall-execve-elf
+    any:
+      # The recovered call survives register and instruction reordering that
+      # breaks the byte sequence.
+      - id: micro-behaviors/communications/socket/connect/attempt::socket-connect
+      - id: micro-behaviors/communications/socket/syscall/connect::linux-connect-syscall-sequence
+      # i386 dials through socketcall(2) rather than a connect number.
+      - id: micro-behaviors/communications/socket/connect/attempt::x86-socketcall-connect
+
+  - id: small-elf-hardcoded-ip-http-request
+    desc: Small ELF sends HTTP GET to a hardcoded external IP
+    crit: notable
+    conf: 0.9
+    all:
+      - id: metadata/binary/layout/size::small-elf-binary
+      - id: micro-behaviors/communications/ip/literal::static-stripped-elf-external-ip-literal
+    any:
+      - id: micro-behaviors/communications/http/get/request-line::elf-get-path-fragment
+      - id: micro-behaviors/communications/http/get/request-line::binary-get-path
+
+  # The same stub with its server and request compiled in. Hidden scratch
+  # paths separate it from small static network test programs.
+  - id: small-elf-hardcoded-http-stage-exec
+    desc: Small ELF fetches from a hardcoded IP and runs a hidden file
+    crit: hostile
+    conf: 0.97
+    attack: T1105,T1071.001
+    all:
+      - id: small-stripped-elf-socket-stage-exec
+      - id: small-elf-hardcoded-ip-http-request
+      - id: micro-behaviors/fs/path/hidden::elf-hidden-temp-path
+
+  - id: tiny-arm-oabi-http-file-dropper
+    desc: Tiny static ARM OABI ELF downloads payload over HTTP
+    crit: hostile
+    conf: 0.97
+    arch: [arm]
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      - id: metadata/binary/linking/records::elf-dynamic-linker-metadata-and-needed-libs-absent
+      - id: micro-behaviors/communications/socket/syscall/combined::arm-oabi-direct-network-syscalls
+      - id: micro-behaviors/communications/http/message::http-versions
+
+  # EABI twin built by a modern compiler: the request is assembled on the
+  # stack, so no request line or CPU-named URL survives. The header strip and
+  # the executable create mode show the reply body is saved to be run. Running
+  # it is left to the exploit shell that dropped the stub.
+  - id: tiny-arm-http-executable-dropper
+    desc: Tiny ARM ELF strips an HTTP reply and saves it as an executable
+    crit: hostile
+    conf: 0.96
+    attack: T1105,T1071.001
+    arch: [arm]
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      - id: metadata/binary/linking/records::elf-dynamic-linker-metadata-and-needed-libs-absent
+      - id: micro-behaviors/communications/socket/syscall/combined::arm-direct-network-syscalls
+      - id: micro-behaviors/communications/http/message::http-versions
+      - id: micro-behaviors/communications/http/download/stream::native-http-header-end-compare
+      - id: micro-behaviors/fs/file/create::syscall-create-executable-mode
+
+  # MIPS builds pass the server address as four immediates, which leaves no
+  # IP string or word for small-elf-hardcoded-ip-http-request to read.
+  - id: tiny-mips-hardcoded-ip-http-dropper
+    desc: Tiny MIPS ELF saves HTTP payload from hardcoded IP as 0777
+    crit: hostile
+    conf: 0.96
+    attack: T1105,T1071.001
+    arch: [mips]
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      # A cut-off section table yields no symbol-table fact; linkage survives.
+      - id: metadata/binary/linking/records::elf-dynamic-linker-metadata-and-needed-libs-absent
+      - id: micro-behaviors/communications/socket/connect/endpoint::mips-hardcoded-ipv4-octets
+      - id: micro-behaviors/communications/socket/syscall/combined::mips-direct-network-syscalls
+      - id: micro-behaviors/communications/http/get/request-line::binary-get-path
+      - id: micro-behaviors/fs/file/create::native-open-create-mode-0777
+
+  # x86 and SuperH freestanding builds likewise pack the server IP from four
+  # immediate octets and write the HTTP response body to a mode-0777 file.
+  - id: tiny-x86-hardcoded-ip-http-dropper
+    desc: Tiny x86 ELF saves HTTP payload from hardcoded IP as 0777
+    crit: hostile
+    conf: 0.96
+    attack: T1105,T1071.001
+    arch: [x86]
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      - id: metadata/binary/linking/records::elf-dynamic-linker-metadata-and-needed-libs-absent
+      - id: micro-behaviors/communications/socket/connect/endpoint::x86-hardcoded-ipv4-octets
+      - id: micro-behaviors/communications/socket/syscall/create::x86-socketcall-socket-wrapper
+      - id: micro-behaviors/communications/socket/syscall/connect::x86-socketcall-connect-wrapper
+      - id: micro-behaviors/os/syscall/raw/direct::x86-int80-wrapper
+      - id: micro-behaviors/communications/http/get/request-line::binary-get-path
+      - id: micro-behaviors/fs/file/open/flags::native-open-create-mode-0777-x86
+      - id: micro-behaviors/communications/http/download/stream::x86-http-header-and-body-transfer-loop
+
+  - id: tiny-x86-sectionless-hardcoded-ip-http-dropper
+    desc: Sectionless tiny x86 ELF saves HTTP payload as 0777
+    crit: hostile
+    conf: 0.96
+    attack: T1105,T1071.001
+    arch: [x86]
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      - id: metadata/binary/linking/records::elf-dynamic-linker-metadata-and-needed-libs-absent
+      - id: micro-behaviors/communications/socket/connect/endpoint::x86-hardcoded-ipv4-octets-sectionless
+      - id: micro-behaviors/communications/socket/syscall/create::x86-socketcall-socket-wrapper-sectionless
+      - id: micro-behaviors/communications/socket/syscall/connect::x86-socketcall-connect-wrapper-sectionless
+      - id: micro-behaviors/os/syscall/raw/direct::x86-int80-wrapper-sectionless
+      - id: micro-behaviors/communications/http/get/request-line::binary-get-path
+      - id: micro-behaviors/fs/file/open/flags::native-open-create-mode-0777-x86-sectionless
+      - id: micro-behaviors/communications/http/download/stream::x86-http-header-and-body-transfer-loop-sectionless
+
+  - id: tiny-sh4-hardcoded-ip-http-dropper
+    desc: Tiny SuperH ELF saves HTTP payload from hardcoded IP as 0777
+    crit: hostile
+    conf: 0.96
+    attack: T1105,T1071.001
+    arch: [superh]
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      - id: metadata/binary/linking/records::elf-dynamic-linker-metadata-and-needed-libs-absent
+      - id: micro-behaviors/communications/socket/connect/endpoint::sh4-hardcoded-ipv4-octets
+      - id: micro-behaviors/communications/socket/syscall/create::sh4-socketcall-socket-wrapper
+      - id: micro-behaviors/communications/socket/syscall/connect::sh4-socketcall-connect-wrapper
+      - id: micro-behaviors/os/syscall/raw/direct::sh-trapa-syscall
+      - id: micro-behaviors/communications/http/get/request-line::binary-get-path
+      - id: micro-behaviors/fs/file/open/flags::native-open-create-mode-0777-sh4
+      - id: micro-behaviors/communications/http/download/stream::sh4-http-header-and-body-transfer-loop
+
+  # Renamed DLR forks change the banners, output filename and request path
+  # and build with frame pointers, so the per-arch byte fingerprints and
+  # banner rules miss them (softbot.x86/.sh4). What stays is the stub's
+  # job: a tiny static ELF requests a file named for a CPU architecture,
+  # strips the HTTP headers, and copies the body into a mode-0777 file.
+  # Header-strip alone is not enough: stubs without the transfer loop or
+  # the executable-mode create stay below hostile (dlr-code-review controls).
+  - id: tiny-elf-arch-payload-http-header-strip
+    desc: Tiny static ELF fetches a CPU-named payload and strips HTTP headers
+    crit: hostile
+    conf: 0.97
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      - id: metadata/binary/linking/records::elf-dynamic-linker-metadata-and-needed-libs-absent
+      - id: micro-behaviors/communications/http/get/request-line::get
+      - id: micro-behaviors/communications/http/download/stream::native-http-header-end-compare
+      - id: micro-behaviors/communications/http/download/stream::native-http-header-and-body-transfer-loop
+      - id: micro-behaviors/fs/file/create::native-open-create-mode-0777
+    any:
+      - id: micro-behaviors/fs/path/basename::payload-name-arm
+      - id: micro-behaviors/fs/path/basename::payload-name-mips
+      - id: micro-behaviors/fs/path/basename::payload-name-x86
+      - id: micro-behaviors/fs/path/basename::payload-name-ppc
+      - id: micro-behaviors/fs/path/basename::payload-name-sh4

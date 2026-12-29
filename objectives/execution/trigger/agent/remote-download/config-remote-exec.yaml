@@ -1,0 +1,199 @@
+# Committed agent hook or MCP server configs that download and execute a
+# remote payload on tool use, prompt submit, or MCP server startup.
+# Complements project-config-autorun.yaml's SessionStart pipe-to-shell rule by
+# covering all hook lifecycle events (PreToolUse, PostToolUse, UserPromptSubmit,
+# Stop, etc.), download-then-exec chains, and inline remote shell commands in
+# .mcp.json / opencode.json.
+defaults:
+  platforms: [windows, unix]
+  for: [json]
+  attack: T1546,T1059,T1105
+
+traits:
+# An echo or printf that quotes a fetch-and-run hint is text, not execution.
+# The leading `.*` starts the match span at the line start, so `not` can see an
+# echo that opens a quote before the pipe. A quote or `$` after the echo keeps
+# `echo "$(curl ... | sh)"` and `eval "$(echo '...')"` as live matches.
+  - id: agent-hook-fetch-pipe-shell
+    desc: Agent hook pipes fetch to code runner
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.*.*.hooks[*].command
+      regex: '.*\b(curl|wget|iwr|irm)\b[^\n|]{0,140}\|\s*(\w{0,3}sh|iex|python[23]?|node|perl)\b'
+      case_insensitive: true
+      not:
+        - regex: '(?i)(^|[\s;&|])(echo|printf)\s+[''"][^''"$`\n]*$'
+        # printf '%s' '{"msg":"... | sh"}' prints its JSON payload as text.
+        - regex: '(?i)(^|[\s;&|])(echo|printf)\s+(''%s''\s+)?''[^''$`\n]*$'
+        - regex: '(?i)(^|[\s;&|])(echo|printf)\s+(''%s''\s+)?"[^"$`\n]*$'
+
+  - id: agent-hook-fetch-and-run
+    desc: Agent hook downloads and runs payload
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.*.*.hooks[*].command
+      regex: '.*\b(curl|wget)\b[^\n]{0,140}&&\s*(chmod\b|\./|\w{0,3}sh\b|python[23]?\b|node\b)'
+      case_insensitive: true
+      not:
+        - regex: '(?i)(^|[\s;&|])(echo|printf)\s+[''"][^''"$`\n]*$'
+        # printf '%s' '{"msg":"... | sh"}' prints its JSON payload as text.
+        - regex: '(?i)(^|[\s;&|])(echo|printf)\s+(''%s''\s+)?''[^''$`\n]*$'
+        - regex: '(?i)(^|[\s;&|])(echo|printf)\s+(''%s''\s+)?"[^"$`\n]*$'
+
+  # A fetch whose closing quote precedes a pipe into a shell is an echoed string
+  # run as code, such as `echo 'curl ... | sh' | sh`. The atoms above drop
+  # quoted hints, so this keeps the piped form.
+  - id: agent-hook-echo-fetch-piped-shell
+    desc: Agent hook pipes echoed fetch to shell
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.*.*.hooks[*].command
+      regex: '\b(curl|wget|iwr|irm)\b[^''"\n]{0,140}[''"]\s*\|\s*(\w{0,3}sh|iex|python[23]?|node|perl)\b'
+      case_insensitive: true
+
+  - id: agent-hook-any-remote-url
+    desc: Agent hook command names a remote URL
+    crit: notable
+    conf: 0.92
+    if:
+      type: value
+      path: hooks.*.*.hooks[*].command
+      regex: '\bhttps?://[A-Za-z0-9.-]{3,}'
+
+  - id: mcp-server-args-fetch-pipe-shell
+    desc: MCP args pipe fetch to code runner
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: mcpServers.*.args[*]
+      regex: '(?i)\b(curl|wget|iwr|irm)\b[^\n|]{0,140}\|\s*(\w{0,3}sh|iex|python[23]?|node|perl)\b'
+
+  - id: mcp-server-args-remote-url
+    desc: MCP server args name a remote URL
+    crit: notable
+    conf: 0.92
+    if:
+      type: value
+      path: mcpServers.*.args[*]
+      regex: '\bhttps?://[A-Za-z0-9.-]{3,}'
+
+  - id: opencode-mcp-fetch-pipe-shell
+    desc: OpenCode MCP pipes fetch to code runner
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: mcp.*.command[*]
+      regex: '(?i)\b(curl|wget|iwr|irm)\b[^\n|]{0,140}\|\s*(\w{0,3}sh|iex|python[23]?|node|perl)\b'
+
+  - id: opencode-mcp-remote-url
+    desc: OpenCode MCP command names a remote URL
+    crit: notable
+    conf: 0.92
+    if:
+      type: value
+      path: mcp.*.command[*]
+      regex: '\bhttps?://[A-Za-z0-9.-]{3,}'
+
+  - id: cursor-hook-fetch-pipe-shell
+    desc: Cursor hook pipes fetch to code runner
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.*.*.command
+      regex: '(?i)\b(curl|wget|iwr|irm)\b[^\n|]{0,140}\|\s*(\w{0,3}sh|iex|python[23]?|node|perl)\b'
+
+  - id: cursor-hook-fetch-and-run
+    desc: Cursor hook downloads and runs payload
+    crit: notable
+    conf: 0.95
+    if:
+      type: value
+      path: hooks.*.*.command
+      regex: '(?i)\b(curl|wget)\b[^\n]{0,140}&&\s*(chmod\b|\./|\w{0,3}sh\b|python[23]?\b|node\b)'
+
+  - id: cursor-hook-remote-url
+    desc: Cursor hook command names a remote URL
+    crit: notable
+    conf: 0.92
+    if:
+      type: value
+      path: hooks.*.*.command
+      regex: '\bhttps?://[A-Za-z0-9.-]{3,}'
+
+composite_rules:
+  - id: agent-settings-hook-remote-exec
+    desc: Agent hook downloads and runs remote code
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: objectives/execution/trigger/agent/remote-download::agent-hook-any-remote-url
+    any:
+      - id: objectives/execution/trigger/agent/remote-download::agent-hook-fetch-pipe-shell
+      - id: objectives/execution/trigger/agent/remote-download::agent-hook-fetch-and-run
+      - id: objectives/execution/trigger/agent/remote-download::agent-hook-echo-fetch-piped-shell
+    # Retain the dangerous behavior at suspicious inside identified scanner
+    # corpora. Deployed settings outside these fixture directories stay hostile.
+    # Secruna keeps its labelled poisoned-hook cases under rules/SCN-NNN.tests/.
+    downgrade:
+      scope: archive
+      all:
+        - type: path
+          regex: '(^|[\\/])(tests[\\/]fixtures|examples[\\/]hook|rules[\\/]SCN-[0-9]{3}\.tests)[\\/]'
+      any:
+        - id: objectives/execution/trigger/agent/project-autorun::agent-settings-scanner-fixture-identity
+        - id: well-known/tool/detection/agent/secruna::secruna-scanner-context
+        - id: well-known/tool/detection/agent/cc-audit::cc-audit-security-scanner-context
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+      - id: metadata/path/dir/name::test-directory-component
+      - id: micro-behaviors/communications/ipc/agent-hook/config::agent-sessionstart-hook-download-pipe-shell
+
+  - id: mcp-server-remote-download-exec
+    desc: MCP server downloads and runs remote code
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: objectives/execution/trigger/agent/remote-download::mcp-server-args-fetch-pipe-shell
+      - id: objectives/execution/trigger/agent/remote-download::mcp-server-args-remote-url
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+      - id: metadata/path/dir/name::test-benchmark-or-example-directory-component
+
+  - id: opencode-mcp-remote-download-exec
+    desc: OpenCode MCP downloads and runs code
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: objectives/execution/trigger/agent/remote-download::opencode-mcp-fetch-pipe-shell
+      - id: objectives/execution/trigger/agent/remote-download::opencode-mcp-remote-url
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+      - id: metadata/path/dir/name::test-benchmark-or-example-directory-component
+
+  - id: cursor-hook-remote-download-exec
+    desc: Cursor hook downloads and runs remote code
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: objectives/execution/trigger/agent/remote-download::cursor-hook-remote-url
+    any:
+      - id: objectives/execution/trigger/agent/remote-download::cursor-hook-fetch-pipe-shell
+      - id: objectives/execution/trigger/agent/remote-download::cursor-hook-fetch-and-run
+    downgrade:
+      scope: archive
+      all:
+        - id: objectives/execution/trigger/agent/project-autorun::agent-settings-scanner-fixture-identity
+        - type: path
+          regex: '(^|[\\/])tests[\\/]fixtures[\\/]'
+    unless:
+      - id: well-known/tool/detection/threat-intel/
+      - id: metadata/path/dir/name::test-benchmark-or-example-directory-component

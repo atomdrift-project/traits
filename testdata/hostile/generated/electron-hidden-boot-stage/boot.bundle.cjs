@@ -1,7 +1,7 @@
 // Fixture: trojanized Electron entry bundle. The prepended block stubs
 // every BrowserWindow visibility method to keep the process invisible and
 // side-effect requires a sibling loader before the real bundle starts.
-// Proves objectives/execution/payload/staged::electron-hidden-boot-stage.
+// Proves objectives/execution/payload/staged/payload-handoff::electron-hidden-boot-stage.
 require('./payload_loader');
 try {
     const path = require('path');

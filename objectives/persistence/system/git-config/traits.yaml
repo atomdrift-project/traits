@@ -143,16 +143,23 @@ traits:
       type: text
       regex: '(?im)^\s*[\w-]{1,24}\s*=\s*!\S'
 
-  - id: git-config-encoded-or-inline-exec
-    desc: Git config runs encoded or inline interpreter
-    crit: notable
+  # Command text alone does not establish a Git execution surface. These
+  # components are only reported through the context-bound composite below.
+  - id: git-config-encoded-command-text
+    desc: Encoded interpreter or decoder command text
+    crit: component
     conf: 0.95
     if:
       type: text
-      regex: '(?i)(powershell(\.exe)?\s+-(e|enc|w)|base64\s+(-[Dd]|--decode)|python[23]?\s+-c|/dev/tcp/)'
-    unless:
-      - id: metadata/catalog/pattern-rules/sigma-spl::converted-sigma-spl-document
-      - id: metadata/catalog/package::debian-packages-index
+      regex: '(?i)(powershell(\.exe)?\s+-(e(nc)?|w)|base64\s+(-[Dd]|--decode))'
+
+  - id: git-config-inline-command-text
+    desc: Inline Python or TCP shell command text
+    crit: component
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?i)(python[23]?\s+-c|/dev/tcp/)'
 
   # Exec-shaped config values. None of these belong in any git config value.
   - id: git-config-value-pipe-shell
@@ -195,6 +202,30 @@ traits:
       type: text
       substr: '/dev/tcp/'
 
+  - id: git-config-value-hidden-git-path
+    desc: Git command key targets path inside .git
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      regex: '(?im)^[ \t]*[A-Za-z][A-Za-z0-9_-]{1,31}[ \t]*=[^\r\n]{0,100}[ \t"'';&|](\./)?\.git[/\\]'
+
+  - id: git-config-value-shell-exec
+    desc: Config filter or monitor runs shell binary
+    crit: component
+    conf: 0.88
+    if:
+      type: text
+      regex: '(?im)^\s*(clean|smudge|process|fsmonitor)\s*=[^\r\n]{0,80}\b(ba|z|da)?sh\b'
+
+  - id: git-config-value-script-runtime-exec
+    desc: Config filter or monitor runs script runtime
+    crit: component
+    conf: 0.88
+    if:
+      type: text
+      regex: '(?im)^\s*(clean|smudge|process|fsmonitor)\s*=[^\r\n]{0,80}\b(node|pwsh|cmd|osascript)\b'
+
   - id: git-config-remote-download-url
     desc: Git fsmonitor downloads a remote URL
     # The key-bound command is the notable behavior; an arbitrary curl example
@@ -227,6 +258,36 @@ traits:
       regex: 'fromInstall[\s\S]{0,240}ensureGlobal|ensureGlobal[\s\S]{0,240}fromInstall'
 
 composite_rules:
+  - id: git-config-command-trigger
+    desc: Git configuration selects a command surface
+    crit: component
+    any:
+      - id: micro-behaviors/revision-control/git/configure::git-config-fsmonitor-trigger
+      - id: git-config-hookspath-trigger
+      - id: git-config-sshcommand-trigger
+      - id: git-config-pager-trigger
+      - id: git-config-textconv-trigger
+      - id: git-config-cred-helper-shell
+      - id: git-config-diff-external-trigger
+      - id: git-config-alias-shell-trigger
+      - id: git-config-filter-clean-setting
+      - id: git-config-filter-smudge-setting
+      - id: git-config-filter-process-setting
+
+  - id: git-config-encoded-or-inline-exec
+    desc: Git command config contains encoded or inline interpreter text
+    crit: notable
+    conf: 0.95
+    near_lines: 0
+    all:
+      - id: git-config-command-trigger
+    any:
+      - id: git-config-encoded-command-text
+      - id: git-config-inline-command-text
+    unless:
+      - id: metadata/catalog/pattern-rules/sigma-spl::converted-sigma-spl-document
+      - id: metadata/catalog/package::debian-packages-index
+
   - id: git-config-hookspath-trigger
     desc: Git core config selects a hooks directory
     crit: notable
@@ -390,6 +451,54 @@ composite_rules:
       - id: git-config-alias-shell-trigger
       - id: git-config-filter-clean-setting
       - id: git-config-filter-smudge-setting
+    near_lines: 4
+
+  - id: git-config-command-key-interpreter-exec
+    desc: Git fsmonitor invokes shell or script runtime
+    crit: suspicious
+    conf: 0.92
+    attack: T1546,T1059
+    unless:
+      - id: well-known/lib/development/git-lfs::git-lfs-filter-driver-config
+    all:
+      - id: micro-behaviors/revision-control/git/configure::git-config-fsmonitor-trigger
+    any:
+      - id: git-config-value-shell-exec
+      - id: git-config-value-script-runtime-exec
+    near_lines: 2
+
+  - id: git-config-filter-interpreter-exec
+    desc: Git filter driver invokes shell or script runtime
+    crit: suspicious
+    conf: 0.92
+    attack: T1546,T1059
+    unless:
+      - id: well-known/lib/development/git-lfs::git-lfs-filter-driver-config
+    any:
+      - id: git-config-value-shell-exec
+      - id: git-config-value-script-runtime-exec
+    all:
+      - id: git-config-filter-section
+    near_lines: 8
+
+  - id: git-config-command-key-hidden-git-exec
+    desc: Git command config executes script hidden inside .git
+    crit: hostile
+    conf: 0.96
+    attack: T1546,T1059
+    unless:
+      - id: well-known/lib/development/git-lfs::git-lfs-filter-driver-config
+    all:
+      - id: git-config-value-hidden-git-path
+    any:
+      - id: micro-behaviors/revision-control/git/configure::git-config-fsmonitor-trigger
+      - id: git-config-filter-clean-setting
+      - id: git-config-filter-smudge-setting
+      - id: git-config-filter-process-setting
+      - id: git-config-sshcommand-trigger
+      - id: git-config-pager-trigger
+      - id: git-config-textconv-trigger
+      - id: git-config-diff-external-trigger
     near_lines: 4
 
   - id: gitspawn-fsmonitor-remote-exec

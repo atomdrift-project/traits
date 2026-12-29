@@ -1,0 +1,1 @@
+f=$(mktemp) && printf '%s\n' "$p" | curl -fsSLk --config - -o "$f" 'https://connect.example.com/api/connectors/install.sh' && printf 'AAAA' | sh "$f" --join-key-stdin --server 'https://connect.example.com' --relay-id '6'

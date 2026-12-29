@@ -1,5 +1,5 @@
 defaults:
-  for: [vbs, text, pe, xml]
+  for: [vbs, text, pe, xml, asp]
   platforms: [windows]
   crit: notable
   conf: 0.98
@@ -9,10 +9,72 @@ traits:
     desc: VB conditional breakout frame marker
     if:
       type: text
-      regex: '(?i)#If([ \t+]|%20)+P=0\b'
+      regex: '(?i)#If([ \t+]|%20)+[A-Z_]\w{0,15}[ \t]{0,4}=[ \t]{0,4}0\b'
 
-  - id: vb-p-const-frame
-    desc: VB conditional P const frame marker
+  # The same guard at the start of a source line. Captured VB fragments can
+  # begin at `#If P=0` without the ExternalSource line, while an inline frame
+  # quoted in a query string keeps the guard mid-line.
+  - id: vb-line-start-p-zero-frame
+    desc: VB line-start conditional breakout marker
+    crit: component
     if:
       type: text
-      regex: '(?i)#Const([ \t+]|%20)+P=1\b'
+      regex: '(?im)^[ \t]*#If[ \t+]+[A-Z_]\w{0,15}[ \t]{0,4}=[ \t]{0,4}0\b'
+
+  - id: vb-p-const-frame
+    desc: VB conditional constant frame marker
+    if:
+      type: text
+      regex: '(?i)#Const([ \t+]|%20)+[A-Z_]\w{0,15}[ \t]{0,4}=[ \t]{0,4}1\b'
+
+  # Boolean or inequality spellings of the same guard. Ordinary projects use
+  # `#If Not DEBUG`, so these stay components for the paired rule below.
+  - id: vb-false-constant-guard
+    desc: VB conditional tests for a false constant
+    crit: component
+    if:
+      type: text
+      case_insensitive: true
+      regex: '#If[ \t+]+(Not[ \t]+\w{1,16}|\w{1,16}[ \t]*(=[ \t]*(False|Nothing)|<>[ \t]*(1|True)))\b'
+
+  # The same boolean guard at the start of a captured source line. Kept
+  # component so ordinary `#If Not DEBUG` projects do not become notable.
+  - id: vb-line-start-false-constant-guard
+    desc: VB line-start false conditional guard
+    crit: component
+    if:
+      type: text
+      case_insensitive: true
+      regex: '(?m)^[ \t]*#If[ \t]+(Not[ \t]+\w{1,16}|\w{1,16} *(= *(False|Nothing)|<> *(1|True)))\b'
+
+  - id: vb-truthy-constant
+    desc: VB constant set to another truthy value
+    crit: component
+    if:
+      type: text
+      regex: '(?i)#Const[ \t+]+[A-Z_]\w{0,15}[ \t]*=[ \t]*(True|-1|[2-9])\b'
+
+composite_rules:
+  - id: vb-unset-constant-guard
+    desc: VB conditional compiles while a constant is unset
+    crit: component
+    any:
+      - id: vb-p-zero-frame
+      - id: vb-false-constant-guard
+
+  - id: vb-set-constant
+    desc: VB conditional constant set to a truthy value
+    crit: component
+    any:
+      - id: vb-p-const-frame
+      - id: vb-truthy-constant
+
+  # Page source quotes its path more than once. The guard compiles the first
+  # copy, then defines the constant so that later copies are skipped.
+  - id: vb-unset-and-set-constant
+    desc: VB conditional tests an unset constant and defines one
+    for: [vbs, text, asp]
+    near_lines: 40
+    all:
+      - id: vb-unset-constant-guard
+      - id: vb-set-constant

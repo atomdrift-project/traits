@@ -17,14 +17,14 @@ traits:
     if:
       type: text
       exclude_comments: true
-      regex: 'launchctl["'']\s*,\s*(\[\s*)?["''](unload|bootout)["'']'
+      regex: 'launchctl["'']\s*,\s*(args:\s*\[\s*|\[\s*)?["''](unload|bootout)["'']'
 
   - id: node-systemctl-user-disable-argv
     desc: Disables user systemd unit via argv
     if:
       type: text
       exclude_comments: true
-      regex: 'systemctl["'']\s*,\s*(\[\s*)?["'']--user["'']\s*,\s*["'']disable["'']'
+      regex: 'systemctl["'']\s*,\s*(args:\s*\[\s*|\[\s*)?["'']--user["'']\s*,\s*["'']disable["'']'
 
   # A scope array spread into the verb (`[...scope, "disable"]`), the same
   # shape installers use for `enable`; the scope carries --user.
@@ -76,6 +76,60 @@ traits:
       kind: call
       exact: bootoutLaunchdJob
 
+  # Installers wrap systemctl so the helper always prefixes --user, then
+  # pass disable in a later argv array. The older argv matcher needs
+  # --user and disable in the same array.
+  - id: node-systemctl-user-spread-helper
+    desc: Prefixes systemd helper argv with --user
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'systemctl["'']\s*,\s*\[\s*["'']--user["'']\s*,\s*\.\.\.'
+
+  - id: node-disable-now-argv
+    desc: Passes disable --now in an argv array
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\[\s*["'']disable["'']\s*,\s*["'']--now["'']'
+
+  - id: node-unlink-autostart-path
+    desc: Deletes path containing autostart segment
+    crit: component
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)(unlink|unlinkSync|rm|rmSync)$'
+      arg:
+        index: 0
+        from:
+          value: '(^|/|\\)autostart(/|\\|$)'
+          through:
+            - call: '(^|\.)(join|resolve)$'
+              arguments: [0, 1, 2, 3, 4, 5]
+
+  - id: node-unlink-desktop-entry-path
+    desc: Deletes path ending in .desktop
+    crit: component
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)(unlink|unlinkSync|rm|rmSync)$'
+      arg:
+        index: 0
+        from:
+          value: '\.desktop$'
+          through:
+            - call: '(^|\.)(join|resolve)$'
+              arguments: [0, 1, 2, 3, 4, 5]
+
+  - id: node-rm-xdg-autostart-shell
+    desc: Shell command deletes XDG autostart entry
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\brm\s+(-[rf]{1,3}\s+)?[^\n"''`]{0,50}\.config/autostart/[^\s"''`]{1,50}\.desktop'
+
 composite_rules:
   - id: node-launchagent-removal
     desc: Node script requests LaunchAgent removal
@@ -86,12 +140,19 @@ composite_rules:
       - id: node-launchctl-bootout-argv-call
       - id: node-launchd-bootout-helper-call
 
+  - id: node-systemctl-user-helper-disable
+    desc: User-scope helper disables a systemd unit
+    all:
+      - id: node-systemctl-user-spread-helper
+      - id: node-disable-now-argv
+
   - id: node-systemd-user-removal
     desc: Node script requests user systemd removal
     any:
       - id: node-systemctl-user-disable-argv
       - id: node-systemctl-spread-disable-argv
       - id: node-systemctl-user-disable-shell
+      - id: node-systemctl-user-helper-disable
 
   - id: node-dual-service-manager-removal
     desc: Node script removes both user autostart registrations
@@ -99,3 +160,23 @@ composite_rules:
     all:
       - id: node-launchagent-removal
       - id: node-systemd-user-removal
+
+  - id: node-fs-xdg-autostart-unlink
+    desc: Node fs call deletes XDG autostart desktop file
+    near_bytes: 32
+    all:
+      - id: node-unlink-autostart-path
+      - id: node-unlink-desktop-entry-path
+
+  - id: node-xdg-autostart-removal
+    desc: Node script removes XDG autostart desktop entry
+    any:
+      - id: node-fs-xdg-autostart-unlink
+      - id: node-rm-xdg-autostart-shell
+
+  - id: node-launchagent-and-xdg-removal
+    desc: Node script removes LaunchAgent and XDG autostart entries
+    crit: exception
+    all:
+      - id: node-launchagent-removal
+      - id: node-xdg-autostart-removal

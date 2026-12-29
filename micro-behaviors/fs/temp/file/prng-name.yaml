@@ -1,0 +1,111 @@
+# Temp names in a shared directory built from a printf template instead of
+# mkstemp/mktemp. Seeding the generator from a clock makes them predictable,
+# so another local user can create the file first.
+defaults:
+  platforms: [linux, macos]
+  crit: notable
+  conf: 0.75
+
+traits:
+  - id: tmp-format-name-template
+    desc: Printf template for a /tmp file name
+    crit: component
+    for: [elf, macho, c, cpp]
+    # perf(1) reads JIT symbols from /tmp/perf-PID.map and jitdump files from
+    # jit-PID.dump. CPython, PHP and other runtimes embed those fixed names.
+    if:
+      type: text
+      regex: '(/var)?/tmp/[A-Za-z0-9._-]{1,40}%[-0-9.*]{0,6}l{0,2}[dxXus]\b(\.[a-z]{1,8}\b)?'
+      not:
+        - exact: /tmp/perf-%d.map
+        - exact: /tmp/jit-%d.dump
+
+  - id: shm-format-name-template
+    desc: Printf template for /dev/shm file name
+    crit: component
+    for: [elf, macho, c, cpp]
+    if:
+      type: text
+      regex: '/dev/shm/[A-Za-z0-9._-]{1,40}%[-0-9.*]{0,6}l{0,2}[dxXus]\b'
+      # musl sem_open() formats /dev/shm/tmp-%d internally; exclude that
+      # standard runtime template so libc and static musl builds do not match.
+      not:
+        - exact: /dev/shm/tmp-%d
+
+  - id: c-tmp-name-from-prng-call
+    desc: Formats PRNG output into /tmp name
+    for: [c, cpp]
+    conf: 0.9
+    if:
+      type: symbol
+      kind: call
+      regex: '^sn?printf$'
+      args:
+        - regex: '^(/var)?/tmp/[^%]{1,40}%'
+        - from:
+            call: '^s?rand(om)?$'
+
+  - id: python-tmp-prefix-name-concat
+    desc: Python joins /tmp prefix with name
+    crit: component
+    for: [python]
+    if:
+      type: text
+      regex: '["''](/var)?/tmp/[A-Za-z0-9._-]{1,40}["'']\s*\+\s*[A-Za-z_]\w*'
+
+  - id: python-tmp-fstring-name
+    desc: Python f-string names a file under /tmp
+    crit: component
+    for: [python]
+    if:
+      type: text
+      regex: '\bf["''](/var)?/tmp/[A-Za-z0-9._-]{1,40}\{[A-Za-z_]\w*\}'
+
+  - id: python-tmp-printf-name
+    desc: Python % formatting names a /tmp file
+    crit: component
+    for: [python]
+    if:
+      type: text
+      regex: '["''](/var)?/tmp/[A-Za-z0-9._-]{1,40}%[sdxX]["'']\s*%'
+
+  - id: python-tmp-dot-format-name
+    desc: Python .format() names a /tmp file
+    crit: component
+    for: [python]
+    if:
+      type: text
+      regex: '["''](/var)?/tmp/[A-Za-z0-9._-]{1,40}\{\}["'']\.format\('
+
+composite_rules:
+  - id: temp-format-name-template
+    desc: Printf template for a shared temp path
+    crit: component
+    for: [elf, macho, c, cpp]
+    any:
+      - id: tmp-format-name-template
+      - id: shm-format-name-template
+
+  - id: srandom-seeded-tmp-name
+    desc: Formats /tmp file names beside srandom seeding
+    for: [elf, macho, c, cpp]
+    all:
+      - id: tmp-format-name-template
+      - id: micro-behaviors/os/random/prng/seed::srandom-symbol
+
+  - id: python-tmp-name-template
+    desc: Python builds a /tmp file path from a string template
+    crit: component
+    for: [python]
+    any:
+      - id: python-tmp-prefix-name-concat
+      - id: python-tmp-fstring-name
+      - id: python-tmp-printf-name
+      - id: python-tmp-dot-format-name
+
+  - id: prng-seeded-tmp-name
+    desc: Formats shared temp path beside PRNG seeding
+    for: [elf, macho, c, cpp]
+    all:
+      - id: temp-format-name-template
+      - id: micro-behaviors/os/random/prng/seed::native-prng-seed-symbol

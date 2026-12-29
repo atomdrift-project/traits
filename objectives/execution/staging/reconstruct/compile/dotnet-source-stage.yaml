@@ -1,0 +1,72 @@
+# Scripts or staged command lines that fetch remote source or stage text,
+# compile a Windows executable locally with the built-in .NET Framework CLI
+# compilers (csc.exe, vbc.exe, jsc.exe), and execute it. Compiling the stage on
+# the endpoint avoids transferring a PE binary over the wire.
+defaults:
+  platforms: [windows]
+  for: [powershell, batch, vbs, javascript, typescript, html]
+  attack: T1027.004,T1105
+
+composite_rules:
+  - id: dotnet-cli-compile-executable
+    desc: Compiles a Windows executable with .NET Framework CLI compiler
+    crit: notable
+    conf: 0.94
+    near_bytes: 1024
+    all:
+      - id: metadata/lang/source/syntax/command/options::csc-target-exe-flag
+    any:
+      - id: micro-behaviors/metaprogramming/generation/build::dotnet-framework-compiler-exe
+      - id: micro-behaviors/metaprogramming/generation/build::dotnet-cli-compiler-output-exe
+
+  - id: powershell-fetch-compile-dotnet-exe
+    desc: PowerShell fetches remote source and compiles a .NET executable
+    crit: suspicious
+    conf: 0.95
+    for: [powershell]
+    near_bytes: 4096
+    all:
+      - id: dotnet-cli-compile-executable
+      - id: micro-behaviors/communications/http/client/library::powershell-http-observations
+    any:
+      - id: micro-behaviors/fs/write/file/reference::script-file-write-call
+      - id: micro-behaviors/communications/http/download/cli/web-cmdlet::iwr-outfile-call
+
+  - id: powershell-fetch-compile-hidden-exec
+    desc: PowerShell fetches remote source, compiles a .NET EXE, and runs hidden
+    crit: hostile
+    conf: 0.97
+    for: [powershell]
+    attack: T1027.004,T1105,T1564.003
+    all:
+      - id: powershell-fetch-compile-dotnet-exe
+      - id: micro-behaviors/process/create/hidden/window-control::start-process-windowstyle-hidden
+
+  - id: cmd-echo-source-compile-exec
+    desc: Shell command compiles a .NET EXE and runs it from TEMP
+    crit: hostile
+    conf: 0.97
+    for: [batch, powershell, javascript, typescript]
+    attack: T1027.004,T1059.003,T1105
+    near_bytes: 1024
+    all:
+      - id: dotnet-cli-compile-executable
+      - id: micro-behaviors/process/create/shell/command-mode::windows-command-shell-invocation
+      - id: micro-behaviors/process/deploy/file-exec/command/download-run::chained-temp-exe-exec
+    any:
+      - id: micro-behaviors/communications/http/client/managed::webclient-download-operation-text
+      - id: micro-behaviors/communications/url/scheme::http-url-literal
+
+  # Batch scripts that echo C# and PowerShell stages to hidden files, then
+  # launch hidden execution-policy-bypassed PowerShell to compile the `.cs`
+  # file at runtime via `Add-Type -Path`.
+  - id: batch-echo-csharp-hidden-addtype-stage
+    desc: Batch writes C# source and compiles it via hidden bypassed PowerShell Add-Type
+    crit: suspicious
+    conf: 0.96
+    for: [batch]
+    attack: T1027.004,T1059.001,T1564.003
+    all:
+      - id: micro-behaviors/fs/write/content::batch-echo-redirect-var
+      - id: micro-behaviors/metaprogramming/generation/emit::powershell-add-type-path-compile
+      - id: objectives/evasion/security-bypass/policy/execution::batch-concealed-policy-override-call

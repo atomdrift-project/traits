@@ -8,9 +8,11 @@ defaults:
   mbc: B0030
 
 traits:
+  # A bare "status": "pending" literal is common in tracking and workflow code.
+  # It supports the approval-gate stager only with the HTTP poll and staging legs.
   - id: pending-status-gate-check
-    desc: Checks JSON pending status for execution gate
-    crit: notable
+    desc: JSON status field literal set to pending
+    crit: component
     conf: 0.9
     if:
       type: text
@@ -28,7 +30,7 @@ composite_rules:
       - id: micro-behaviors/communications/http/message::raw-http-safe-request-line-source
       - id: micro-behaviors/communications/http/request/client/call::http-get-or-post-operation
       - id: micro-behaviors/communications/http/post/call::rust-reqwest-post-call
-      - id: micro-behaviors/communications/http/post/call::rust-reqwest-client-new
+      - id: micro-behaviors/communications/http/client/initialize::rust-reqwest-client-new
       - id: micro-behaviors/communications/http/lib/reqwest::rust-reqwest-get-fn
       - id: micro-behaviors/communications/http/lib/reqwest::rust-reqwest-client-builder
       - id: micro-behaviors/communications/http/post/call::rust-ureq-post-call
@@ -37,17 +39,17 @@ composite_rules:
     unless:
       - id: well-known/app/ai/coding-agent/100xprompt::100xprompt-binary-identity
 
-  - id: stager-host-socket-or-memory
-    desc: References hostname, Winsock, TLS, or executable memory APIs
+  # The stager must map executable memory for the fetched stage. Hostname,
+  # Winsock, and TLS references are common in ordinary clients and do not by
+  # themselves establish a stage that runs.
+  - id: stager-exec-memory
+    desc: Allocates or runs executable memory for a staged payload
     crit: component
     conf: 0.9
     any:
-      - id: micro-behaviors/os/sysinfo/hostname/query::host-hostname-lookup-any
-      - id: micro-behaviors/os/sysinfo/hostname/query::windows-userdnsdomain-env-name
       - id: objectives/execution/payload/callback::rust-rwx-memory-alloc-or-protect
       - id: micro-behaviors/mem/alloc/virtual::x64-mov-r9d-pagerwx-virtualalloc-call
       - id: objectives/execution/payload/reflective::rust-remote-alloc-write-thread
-      - id: micro-behaviors/communications/socket/init::wsa-startup
       - id: micro-behaviors/communications/tls/initialize::mbedtls-ssl-api-text
 
   - id: pending-approval-c2-stager
@@ -58,7 +60,7 @@ composite_rules:
     all:
       - id: pending-status-gate-check
       - id: http-request-line-any
-      - id: stager-host-socket-or-memory
+      - id: stager-exec-memory
     any:
       - id: micro-behaviors/time/sleep/interval::rust-thread-sleep
       - id: micro-behaviors/time/sleep/interval::sleep-dup
@@ -67,13 +69,55 @@ composite_rules:
       - id: micro-behaviors/data/control-flow/loop/unconditional::block-unbounded-loop-header
       - id: micro-behaviors/data/control-flow/loop/unconditional::infinite-loop-header
 
+  - id: scripted-runtime-pe-exception
+    desc: Scripted runtime PE with networking and JIT memory
+    crit: exception
+    for: [pe, dll]
+    platforms: [windows]
+    any:
+      - id: well-known/lib/runtime/scripted/electron::chromium-engine-capability-context
+      - id: well-known/lib/runtime/scripted/bun-runtime::bun-compiled-pe-exception
+      - id: well-known/lib/runtime/scripted/nodejs-runtime::nodejs-embedded-pe-runtime
+
+  # Stock Chromium-based engines shipped as PE libraries: Qt WebEngine, NW.js
+  # and CEF. Each carries the same networking and V8 JIT memory APIs as an
+  # unsigned stager, and each is identified by its own product, publisher or
+  # export set.
+  - id: embedded-chromium-engine-pe-context
+    desc: Stock Chromium engine library with its own networking and JIT memory
+    crit: exception
+    for: [pe, dll]
+    platforms: [windows]
+    any:
+      - id: well-known/lib/ui/qt::qt-webengine-runtime-context
+      # NW.js ships the Chromium engine in nw.dll: unsigned, with its own
+      # Winsock client and V8 JIT pages. Its product, publisher and PDB identify it.
+      - id: well-known/lib/runtime/scripted/nwjs::windows-library-runtime-context
+      # CEF exposes the same networking and V8 memory APIs as Electron.
+      - id: well-known/lib/ui/cef::cef-browser-engine
+
+  - id: frida-network-hook-runtime-context
+    desc: Frida runtime with networking and executable hooks
+    crit: exception
+    for: [pe, dll]
+    platforms: [windows]
+    any:
+      - id: well-known/tool/reverse-engineering/frida::frida-agent-raw-pdb-windows
+      - id: well-known/tool/reverse-engineering/frida::frida-python-build-tree-pdb-windows
+      - id: well-known/tool/reverse-engineering/frida::frida-gadget-windows-pe
+
   - id: winsock-raw-http-rwx-stager
-    desc: Unsigned PE sends raw HTTP over Winsock and allocates RWX memory
-    crit: hostile
+    # This API profile also occurs in hook engines and game tools. It does not
+    # connect received bytes to execution or establish a remote staging role.
+    # Keep the existing ID for consumers; report only the supported profile.
+    desc: Unsigned PE combines raw HTTP with RWX allocation
+    crit: suspicious
     conf: 0.96
     for: [pe, dll]
     platforms: [windows]
-    attack: T1071.001,T1105,T1620
+    attack: T1071.001
+    # The unsigned leg never fires on an image with a certificate table, so a
+    # verified signer needs no suppressor of its own.
     all:
       - id: metadata/signature/absent::unsigned-missing-signature-record
       - id: micro-behaviors/communications/socket/init::wsa-startup
@@ -85,9 +129,19 @@ composite_rules:
       - id: micro-behaviors/communications/http/message::raw-http-body-request-line
       - id: micro-behaviors/communications/http/message::raw-http-safe-request-line
     unless:
-      - id: well-known/lib/runtime/scripted/electron::chromium-engine-capability-context
-      - id: metadata/signature/verified/
+      - id: well-known/lib/data/oracle-instant-client::oracle-native-client-library
+      - id: embedded-chromium-engine-pe-context
       - id: metadata/installer/product/
-      # A Bun single-file compile carries the Bun runtime's own Winsock and
-      # executable-memory code. Those legs come from the runtime, not a stager.
-      - id: well-known/lib/runtime/scripted/bun-runtime::bun-compiled-pe-exception
+      - id: scripted-runtime-pe-exception
+      - id: frida-network-hook-runtime-context
+      # Stock qBittorrent is unsigned and its libtorrent Winsock HTTP (UPnP,
+      # LSD and tracker requests) plus an RWX allocation match this profile.
+      - id: well-known/app/storage/qbittorrent::qbittorrent-official-version-identity
+    # The MoeMap game bot updates itself, runs a helper service and loads its
+    # own library into the game, which gives it this API profile.
+    downgrade:
+      any:
+        - id: well-known/cheats/game-bot::moe-map-bot-context
+        # An injected FiveM executor serves its menu over a socket and allocates
+        # RWX hook trampolines. It is reported under its own hostile finding.
+        - id: well-known/cheats/control::fivem-lua-injection-executor

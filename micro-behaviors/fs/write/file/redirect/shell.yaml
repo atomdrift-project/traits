@@ -83,6 +83,14 @@ traits:
     if:
       type: text
       regex: '(?i)\b(printf|echo)\s+[''"]#!/((usr/bin/env\s+)|(bin/))(ba)?sh\\n(exit 0|true)\\n[''"]\s*>'
+  # The same no-op body written one line at a time: `echo '#!/bin/sh' > "$t"`
+  # and then `echo 'exit 0' >> "$t"`.
+  - id: noop-exit-split-script-write
+    desc: Writes no-op script line by line
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?m)echo\s+[''"]#!/bin/(ba)?sh[''"]\s*>[^\n]{1,80}\n\s*echo\s+[''"]?(exit 0|true)\b'
   - id: shell-echo-file-write
     desc: Shell echo redirects output to file
     conf: 0.86
@@ -104,10 +112,11 @@ traits:
     for: [shell, binaries]
     if:
       type: text
-      # Unix command names are case sensitive; uppercase packed noise is not dd.
-      # Require an operand assignment or input redirection before a later
-      # sink. Arbitrary positional words matched shuffled resource padding.
-      regex: '(?m)(^|[;&])\s*dd\b\s*((\w+=|<\s*)\S+[^\n|;&]{0,160})?(\bof=|1?>[^&])'
+      # Require an operand assignment/input redirect, or an immediate sink.
+      # The byte before a stdout redirect cannot be a numeric stderr FD.
+      # An immediate redirect (`dd > out`) requires whitespace and a non-`>` sink
+      # so random binary bytes like `dd>>d` are not treated as shell commands.
+      regex: '(?m)(^|[;&])\s*dd\b(\s+\w*[=<]\s*\S+[^\n|;&]{0,130}[^\d]|\s+)(\bof=|1?>>?\s*[^\s>&])'
     unless:
       - id: metadata/installer/builder/install4j::install4j-unix-sfx
       - id: metadata/encoding/shape/character::non-ascii-script-text
@@ -193,7 +202,15 @@ traits:
       # Physical source rows only; decoded native bytes are not list/shell syntax.
       type: raw
       offset_range: [0, null]
-      regex: '\./[\w.-]{1,40}\s*>\s*\.?/?[\w.-]{1,40}'
+      # Redirect operands share the line: \s would join a path at the end of one
+      # example line to a prompt's ">" at the start of the next.
+      regex: '\./[\w.-]{1,40}[ \t]*>[ \t]*\.?/?[\w.-]{1,40}'
+      # Autoconf's scratch probe binaries discarding output (`./conftest
+      # >/dev/null 2>&1`) are toolchain probing, not a file write. A probe
+      # redirected to a real file stays a match. See
+      # metadata/build/autotools::autoconf-probe-helper-execution.
+      not:
+        - regex: '\./(conftest|dummy|_configtest)[ \t]*>[ \t]*/dev$'
   # The persisted line itself fetches remote content. A remote-fetch hint
   # elsewhere in the file (a reinstall pointer, a usage string) plus a PATH
   # prepend must not read as a bootstrap, so the cue and the redirect share

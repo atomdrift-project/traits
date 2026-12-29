@@ -1,0 +1,71 @@
+# Install-time host surveys that leave the machine: a lifecycle script
+# collects process, network, identity and environment output, stages it in
+# a file, and uploads that file over HTTP. The destination is often a bare
+# address rather than a named service, so the carrier leg accepts any
+# HTTP file upload shape.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  attack: T1195.002,T1041,T1082,T1057
+  mbc: E1041
+
+composite_rules:
+  # File-local form: the install-hook script itself carries the survey and
+  # the upload, so the finding survives when only the script is recovered.
+  - id: node-install-survey-file-upload
+    desc: Install script surveys the host and uploads the report
+    crit: hostile
+    conf: 0.98
+    scope: file
+    all:
+      - id: metadata/package/files/lifecycle::install-js-basename
+      - id: objectives/discovery/system/survey::node-shell-host-survey
+    any:
+      - id: micro-behaviors/communications/http/form::node-manual-multipart-body
+      - id: objectives/exfiltration/stealer/file-content::node-reads-local-file-and-posts-content
+
+  # The survey and the upload must be one file's behavior. Joining them across
+  # the archive let an unrelated test file's local-file POST stand in for a
+  # survey in some other member. Each form is its own file-local composite,
+  # and the archive form joins the hook only with a complete file-local pair.
+  # The pair is capped at 64 KiB: a lifecycle script is small, while a bundled
+  # SDK or CLI that happens to ship a survey helper and a form builder is not.
+  - id: node-survey-multipart-same-file
+    desc: One small script surveys the host and sends a multipart upload
+    crit: notable
+    scope: file
+    size_max: 65536
+    all:
+      - id: objectives/discovery/system/survey::node-shell-host-survey
+      - id: micro-behaviors/communications/http/form::node-manual-multipart-body
+
+  - id: node-survey-file-post-same-file
+    desc: One small script surveys the host and posts a local file
+    crit: notable
+    scope: file
+    size_max: 65536
+    all:
+      - id: objectives/discovery/system/survey::node-shell-host-survey
+      - id: objectives/exfiltration/stealer/file-content::node-reads-local-file-and-posts-content
+
+  # Archive form: the manifest declares the install hook that runs the
+  # surveying script, whatever the script is named.
+  - id: npm-install-survey-file-upload
+    desc: npm install hook runs a script that surveys and uploads
+    crit: hostile
+    conf: 0.98
+    for: [npm, tar, zip, package.json, javascript, typescript]
+    scope: archive
+    all:
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+      - id: node-survey-multipart-same-file
+
+  - id: npm-install-survey-file-post
+    desc: npm install hook runs a script that surveys and posts a file
+    crit: hostile
+    conf: 0.98
+    for: [npm, tar, zip, package.json, javascript, typescript]
+    scope: archive
+    all:
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+      - id: node-survey-file-post-same-file

@@ -21,7 +21,82 @@ defaults:
   attack: T1102
   mbc: B0030
 
+traits:
+  - id: pe-dir-list-task-verb
+    desc: Directory listing task verb
+    crit: notable
+    conf: 0.9
+    platforms: [windows]
+    for: [pe, dll]
+    if:
+      type: text
+      word: dir_list
+  - id: pe-drives-list-task-verb
+    desc: Drive listing task verb
+    crit: notable
+    conf: 0.9
+    platforms: [windows]
+    for: [pe, dll]
+    if:
+      type: text
+      word: drives_list
+  - id: pe-download-folder-task-verb
+    desc: Folder download task verb
+    crit: notable
+    conf: 0.9
+    platforms: [windows]
+    for: [pe, dll]
+    if:
+      type: text
+      word: download_folder
+
 composite_rules:
+  - id: pe-file-manager-tasking
+    desc: Remote file-manager listing and download tasks
+    crit: notable
+    conf: 0.94
+    platforms: [windows]
+    for: [pe, dll]
+    attack: T1083,T1105
+    all:
+      - id: pe-dir-list-task-verb
+      - id: pe-drives-list-task-verb
+      - id: pe-download-folder-task-verb
+  - id: pe-websocket-client-channel
+    desc: PE WebSocket client channel
+    crit: notable
+    conf: 0.92
+    platforms: [windows]
+    for: [pe, dll]
+    any:
+      - id: micro-behaviors/communications/http/websocket::tokio-tungstenite-crate
+      - id: micro-behaviors/communications/http/websocket::websocket-http-upgrade-headers
+  - id: pe-remote-command-or-file-tasking
+    desc: Remote shell or file-manager tasking
+    crit: notable
+    conf: 0.93
+    platforms: [windows]
+    for: [pe, dll]
+    any:
+      - id: pe-file-manager-tasking
+      - id: micro-behaviors/process/create/shell/command-mode::cmd-exe-c-command
+
+  # A wallet can query a contract. A PE that reads eth_call over a WebSocket
+  # client and then accepts remote file or shell tasks is an implant.
+  - id: pe-contract-websocket-remote-task-agent
+    desc: PE resolves C2 from a contract and accepts remote tasks
+    crit: hostile
+    conf: 0.96
+    platforms: [windows]
+    for: [pe]
+    attack: T1102,T1071.001,T1059.003
+    all:
+      - id: micro-behaviors/communications/blockchain/ethereum::eth-call-binary-method-literal
+      - id: pe-websocket-client-channel
+      - id: pe-remote-command-or-file-tasking
+    unless:
+      - id: metadata/signature/verified/
+
   - id: native-pty-implant-with-contract-c2-pool
     desc: PTY implant resolves C2 through Ethereum RPC pool
     crit: hostile
@@ -55,7 +130,7 @@ composite_rules:
 
   - id: native-contract-c2-command-surface
     desc: Compiled binary executes shell or commands
-    crit: notable
+    crit: component
     conf: 0.94
     platforms: [linux, macos, windows]
     for: [elf, macho, pe]
@@ -69,7 +144,7 @@ composite_rules:
 
   - id: native-contract-c2-shell-command-spelling
     desc: Compiled binary carries cmd /c or sh -c syntax
-    crit: notable
+    crit: component
     conf: 0.9
     platforms: [linux, macos, windows]
     for: [elf, macho, pe]
@@ -79,7 +154,7 @@ composite_rules:
 
   - id: native-contract-c2-analysis-evasion
     desc: Binary checks VM or analysis environment
-    crit: notable
+    crit: component
     conf: 0.94
     platforms: [linux, macos, windows]
     for: [elf, macho, pe]
@@ -114,7 +189,7 @@ composite_rules:
   # reason to know a single security product's process name.
   - id: native-contract-c2-security-product-awareness
     desc: Binary names multiple security products or sandboxes
-    crit: notable
+    crit: component
     conf: 0.94
     platforms: [linux, macos, windows]
     for: [elf, macho, pe]
@@ -146,3 +221,21 @@ composite_rules:
       - id: micro-behaviors/communications/http/services/blockchain/rpc/
       - id: micro-behaviors/communications/http/services/blockchain/bnb-chain/
       - id: micro-behaviors/communications/blockchain/ethereum::ethereum-contract-hex-address-rdata
+
+  # Self-installing variant: no VM checks and no security-product list, but the
+  # binary carries both a systemd unit and an @reboot cron line for itself. A
+  # node or keeper daemon is registered once, by its package; a command agent
+  # that reads a contract and brings two boot fallbacks is an implant.
+  - id: native-self-installing-implant-contract-c2
+    desc: Self-installing command agent reads config from Ethereum contract
+    crit: hostile
+    conf: 0.95
+    platforms: [linux]
+    for: [elf]
+    attack: T1102,T1059.004,T1543.002,T1053.003
+    ref: sha256:e3721f9a955490779c7da5793b9dede293e53114405849e56b44b13d64601e95
+    all:
+      - id: micro-behaviors/communications/blockchain/ethereum::ethereum-public-rpc-provider-set
+      - id: micro-behaviors/communications/blockchain/ethereum::ethereum-contract-call-method
+      - id: native-contract-c2-command-surface
+      - id: objectives/persistence/system/multi-surface::native-systemd-reboot-cron-templates

@@ -1,0 +1,177 @@
+# An install hook that runs a local Node script and issues an HTTP request to a
+# fixed remote host makes a callback at install time, on every machine that
+# installs the package. The hook runs in the package's manifest, but the
+# request and its URL must sit in one helper file named like an install helper
+# (setup, preinstall, postinstall, install, or beacon). A package-root sidecar
+# with an unrelated name can carry metadata HTTP endpoints and is not the
+# hook's target, so the generic root-JavaScript membership is not evidence.
+# index.js is also an install helper when postinstall explicitly invokes it;
+# join that manifest fact with request evidence from the index member only.
+# An unrelated bundle elsewhere in the archive that happens to request a
+# plain-HTTP host is not the hook's behavior, so the archive-wide join is not
+# evidence. The file-local join is notable; the package-scoped hostile join
+# keeps the hook's own evidence.
+#
+# The cleartext URL must also be used by the request code, not just appear in
+# the same file: registry metadata can carry a plain-HTTP tarball URL while an
+# unrelated request uses HTTPS. Requiring a request target or endpoint binding
+# keeps that metadata from becoming hostile install-callback evidence.
+#
+# Plain-HTTP targets are hostile: legitimate install hooks almost never fetch
+# over cleartext. The non-GitHub composite is a separate, scheme-agnostic fact
+# at notable: binary downloaders and telemetry webhooks are common, and the
+# reviewed controls for them stay notable. It also fires on plain-HTTP hosts,
+# which is why a single hostile finding does not block on its own: the model
+# needs both facts to reach a hostile file verdict.
+defaults:
+  platforms: [unix, windows]
+  for: [npm, tar, zip, package.json, javascript]
+  attack: T1195.002,T1071.001
+
+composite_rules:
+  - id: npm-install-helper-cleartext-request-target
+    desc: Root or install script binds a cleartext request target
+    crit: component
+    conf: 0.85
+    for: [javascript]
+    scope: file
+    any:
+      - id: micro-behaviors/communications/http/request/target::cleartext-http-request-target
+      - id: micro-behaviors/communications/http/credential::fixed-http-endpoint-constant
+      - id: micro-behaviors/communications/http/request/client/target::fetch-cleartext-remote-url
+
+  - id: npm-install-helper-cleartext-get-file
+    desc: Install-named helper requests plain HTTP
+    crit: notable
+    conf: 0.85
+    for: [javascript]
+    scope: file
+    all:
+      - id: micro-behaviors/communications/http/request
+      - id: micro-behaviors/communications/url/host/domain-http/literal::js-insecure-remote-http-url
+      - id: npm-install-helper-cleartext-request-target
+    any:
+      - id: metadata/package/files/included/path::install-or-beacon-js-basename
+      - id: metadata/package/files/lifecycle::setup-js-basename
+
+  - id: npm-install-hook-cleartext-remote-get
+    desc: Install hook fetches a remote host over plain HTTP
+    crit: hostile
+    conf: 0.96
+    scope: package
+    all:
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+    any:
+      - id: npm-install-helper-cleartext-get-file
+      - id: npm-install-index-cleartext-get
+
+  - id: npm-install-hook-remote-https-get
+    desc: Package pairs a local install hook with non-GitHub HTTP requests
+    crit: notable
+    conf: 0.85
+    scope: archive
+    all:
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+      - id: micro-behaviors/communications/http/request
+      - id: micro-behaviors/communications/url/host/domain-http/literal::js-non-github-remote-url
+
+  # A raw IP literal over cleartext is the same callback without a domain name.
+  # The domain-http leg above cannot see it, so it gets its own composite.
+  # Alone it stays suspicious: the reviewed raw-IP controls (a preinstall curl
+  # health check, an unpinned native bootstrap) expect that, and a raw IP is
+  # not by itself the second fact a hostile verdict needs. A package that ships
+  # SHA-256 digests for its binaries and rejects mismatches is notable, as in
+  # npm-native-download-review.yaml, so the digest downgrade matches that rule.
+  # The request and the IP URL must share the helper file, as the domain form
+  # above does. An archive-wide join let an unrelated dist bundle's raw-IP
+  # literal stand in for the install hook's own fetch.
+  - id: npm-install-helper-cleartext-ip-get-file
+    desc: Install-named helper requests raw IP over HTTP
+    crit: notable
+    conf: 0.9
+    for: [javascript]
+    scope: file
+    all:
+      - id: micro-behaviors/communications/http/request
+      - id: micro-behaviors/communications/ip/literal::javascript-external-http-ip-url
+    any:
+      - id: metadata/package/files/included/path::install-or-beacon-js-basename
+      - id: metadata/package/files/lifecycle::setup-js-basename
+
+  - id: npm-install-hook-cleartext-ip-get
+    desc: Install hook fetches a raw IP address over plain HTTP
+    crit: suspicious
+    conf: 0.96
+    scope: archive
+    all:
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+    any:
+      - id: npm-install-helper-cleartext-ip-get-file
+      - id: npm-install-index-cleartext-ip-get
+    downgrade:
+      scope: package
+      all:
+        - id: metadata/package/integrity::serialized-artifact-digest-field
+        - id: micro-behaviors/crypto/hash/digest/sha2::node-createhash-sha256-call
+        - id: micro-behaviors/crypto/hash/digest/unnamed-algorithm::digest-mismatch-diagnostic
+
+  # An install-time request whose query names the package and version reports
+  # the install to whoever runs the host. Its own leg is a reviewed notable;
+  # alone it stays suspicious, since telemetry pings exist. Paired with a
+  # hostile fetch from the same archive it is the second independent fact that
+  # moves the file verdict to hostile.
+  - id: npm-install-hook-identity-callback
+    desc: Install hook sends package identity to a remote host
+    crit: suspicious
+    conf: 0.9
+    scope: archive
+    all:
+      - id: metadata/package/scripts/entrypoint::node-install-hook-local-script
+      - id: micro-behaviors/communications/http/request
+      - id: micro-behaviors/communications/url/query/tracking::package-name-version-query
+
+  # Keep index evidence file-local, then bind it to the explicit hook at the
+  # package boundary. Root membership alone also includes unrelated sidecars.
+  - id: npm-index-cleartext-get-file
+    desc: Package root index requests plain HTTP
+    crit: component
+    conf: 0.85
+    for: [javascript]
+    scope: file
+    all:
+      - id: metadata/package/entrypoint/module::npm-root-javascript-source-member
+      - id: metadata/package/files/included/path::javascript-index-basename
+      - id: micro-behaviors/communications/http/request
+      - id: micro-behaviors/communications/url/host/domain-http/literal::js-insecure-remote-http-url
+      - id: npm-install-helper-cleartext-request-target
+
+  - id: npm-install-index-cleartext-get
+    desc: Explicit index install hook pairs with cleartext request
+    crit: component
+    conf: 0.85
+    scope: package
+    all:
+      - id: micro-behaviors/os/package-manager/hook-install::npm-postinstall-runs-index-entry
+      - id: npm-index-cleartext-get-file
+
+  - id: npm-index-cleartext-ip-get-file
+    desc: Package root index requests raw IP over HTTP
+    crit: component
+    conf: 0.9
+    for: [javascript]
+    scope: file
+    all:
+      - id: metadata/package/entrypoint/module::npm-root-javascript-source-member
+      - id: metadata/package/files/included/path::javascript-index-basename
+      - id: micro-behaviors/communications/http/request
+      - id: micro-behaviors/communications/ip/literal::javascript-external-http-ip-url
+      - id: npm-install-helper-cleartext-request-target
+
+  - id: npm-install-index-cleartext-ip-get
+    desc: Explicit index install hook pairs with raw-IP request
+    crit: component
+    conf: 0.9
+    scope: package
+    all:
+      - id: micro-behaviors/os/package-manager/hook-install::npm-postinstall-runs-index-entry
+      - id: npm-index-cleartext-ip-get-file

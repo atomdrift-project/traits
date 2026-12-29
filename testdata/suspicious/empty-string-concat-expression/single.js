@@ -1,0 +1,1 @@
+let padded = 'prefix'+''+''+''+''+'suffix';

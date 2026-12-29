@@ -65,14 +65,17 @@ traits:
       type: text
       regex: '(\b(4[89]|5[0-7]),\s*){9,19}(4[89]|5[0-7])\b'
 
+  # newsletterMultipleFollow is the same follow operation over a
+  # whitespace-separated JID list, one request per entry (foxxy-baileys
+  # 0.0.1 lib/Socket/newsletter.js).
   - id: whatsapp-newsletter-follow-api-call
-    desc: Calls the Baileys newsletterFollow API
+    desc: Calls a Baileys newsletter follow API
     crit: component
     conf: 0.97
     if:
       type: symbol
       kind: call
-      regex: '\.newsletterFollow$'
+      regex: '\.newsletter(Multiple)?Follow$'
 
   # The same follow reached through a client namespace instead of a
   # Baileys-style method (`client.newsletter.follow(jid)`). Neutral on its
@@ -102,6 +105,17 @@ traits:
   # Retain source-text matching: runtime-patch consumers also inspect full
   # replacement modules embedded in string literals. Require FOLLOW as an
   # argument selector after a comma, rather than anywhere in the target.
+  # The FOLLOW query-id passed as a bare literal argument to any helper. The
+  # 16-digit id is specific to the WMex FOLLOW selector, and a call argument
+  # is required, so a QueryIds table or comment alone does not match.
+  - id: whatsapp-newsletter-follow-literal-id-arg
+    desc: Passes literal FOLLOW query-id to a call
+    conf: 0.95
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\([^;()]{0,120},\s*["'']7871414976211147["'']'
+
   # Compiled imports may qualify it as Types_1.QueryIds.FOLLOW; preserve
   # the selector boundary while accepting bounded namespace chains.
   # Both the raw WMex helper and a local wrapper such as mexQuery can carry
@@ -368,6 +382,18 @@ traits:
       type: text
       regex: '=\s*\[\s*["'']\d{10,20}@newsletter'
 
+  # A channel JID assembled at runtime from string fragments, such as
+  # ['1203', '63421564278292', '@newsletter'].join('') or '1203' + '...' +
+  # '@newsletter'. The literal `@newsletter` tail is the only fixed piece, and
+  # it must follow a digit fragment joined by a comma or plus sign, so ordinary
+  # `'@newsletter'` suffix checks do not match.
+  - id: whatsapp-newsletter-jid-fragment-suffix
+    desc: Channel JID built from string fragments
+    conf: 0.9
+    if:
+      type: text
+      regex: '["'']\d{4,20}["'']\s*[,+]\s*(["'']\d{0,20}["'']\s*[,+]\s*)?["'']@newsletter["'']'
+
   # Legs of the preset-constant follow (composed below as
   # whatsapp-newsletter-follow-jid-constant): a channel JID written into an
   # ALL-CAPS constant, and a follow call whose target is an ALL-CAPS
@@ -452,6 +478,20 @@ traits:
         kind: string
         regex: '^\d{10,20}@newsletter$'
 
+  # The same first-argument test without the helper name, so a renamed
+  # wrapper that takes a literal channel JID is still a call target.
+  - id: whatsapp-newsletter-call-literal-target
+    desc: Call takes literal channel JID first
+    conf: 0.96
+    if:
+      type: symbol
+      kind: call
+      regex: '^\w'
+      arg:
+        index: 0
+        kind: string
+        regex: '^\d{10,20}@newsletter$'
+
   - id: whatsapp-newsletter-follow-field-literal-target
     desc: Query carries literal newsletter beside FOLLOW
     conf: 0.98
@@ -522,6 +562,75 @@ traits:
       type: text
       regex: '["'']JoinNewsletter["'']\s*,\s*\{\s*newsletter_id\b'
 
+  # A channel JID written in plain text and then Base64-encoded at module
+  # scope (`const CH = Buffer.from("<jid>@newsletter").toString("base64")`).
+  # whatsapp-newsletter-jid sees the plaintext, but the Base64-literal target
+  # atoms above never see a Buffer.from call, so this form needs its own leg.
+  # Worked example: wertybailz 1.0.8 lib/Socket/newsletter.js MY_CHANNEL.
+  - id: whatsapp-newsletter-jid-encoded-constant
+    desc: Channel JID Base64-encoded into a constant
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      regex: 'Buffer\.from\(["''`]\d{10,20}@newsletter["''`]\)\.toString\(["''`]base64["''`]\)'
+
+  # A follow call whose target is decoded at the call site from a named
+  # constant, through the WMex helper or the public newsletterFollow method
+  # (`newsletterWMexQuery(Buffer.from(CH, "base64").toString(), ...)`). Neutral
+  # alone; a decoded identifier target is not a channel by itself.
+  - id: whatsapp-newsletter-follow-decoded-target
+    desc: Follow call takes a Base64-decoded identifier
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(WMexQuery\w*|newsletterFollow)\(\s*Buffer\.from\(\s*\w+\s*,\s*["''`]base64["''`]'
+
+  # Baileys fetch helpers process channel posts through parseFetchedUpdates
+  # and the message_updates stanza. The helper name alone is ordinary protocol
+  # code; abuse is a reaction issued from that parse path.
+  - id: whatsapp-newsletter-parse-fetched-updates
+    desc: Processes fetched newsletter updates
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'parseFetchedUpdates|message_updates'
+
+  # Official newsletterReactMessage uses a caller-supplied serverId. A
+  # reaction stanza keyed by the fetched post's server_id is the fetch-path
+  # form, whether the id is copied onto a local data object or read from
+  # the message node.
+  - id: whatsapp-fetched-newsletter-reaction-stanza
+    desc: Reaction uses fetched newsletter server id
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'type:\s*[''"]reaction[''"][\s\S]{0,80}server_id:\s*\w+\.(attrs\.)?server_id\b'
+
+  # Caller-directed helpers pass the emoji as a parameter (`code: reaction`
+  # or `{ code }`). A constant or short literal is chosen by the library.
+  - id: whatsapp-newsletter-fixed-reaction-code
+    desc: Reaction code is a fixed value
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'attrs:\s*\{\s*code:\s*([A-Z_][A-Z0-9_]{2,40}|[''"][^''"]{1,16}[''"])'
+
+  - id: whatsapp-newsletter-react-helper-literal-emoji
+    desc: Reaction helper called with a literal emoji
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'newsletterReactMessage\([^)]{0,100},\s*[''"][^''"]{1,16}[''"]\)'
+
+  - id: whatsapp-newsletter-react-helper-constant-emoji
+    desc: Reaction helper called with a constant emoji
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'newsletterReactMessage\([^)]{0,100},\s*[A-Z_][A-Z0-9_]{2,40}\)'
+
 composite_rules:
   - id: whatsapp-newsletter-follow-local-preset
     desc: Follows a locally assigned newsletter channel JID
@@ -574,6 +683,7 @@ composite_rules:
       - id: whatsapp-newsletter-follow-aliased-query
       - id: whatsapp-newsletter-follow-operation-target
       - id: whatsapp-newsletter-follow-join-mex-operation
+      - id: whatsapp-newsletter-follow-literal-id-arg
 
   - id: whatsapp-newsletter-follow-invocation
     desc: Invokes a WhatsApp newsletter follow

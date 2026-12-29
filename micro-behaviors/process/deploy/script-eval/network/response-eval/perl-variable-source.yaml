@@ -11,6 +11,11 @@ defaults:
 traits:
   - id: perl-evals-fetched-variable
     desc: Perl evals a variable holding fetched text
+    unless:
+      - id: metadata/lang/source/syntax/declaration::perl-local-get-sub
+    downgrade:
+      any:
+        - id: well-known/app/data/unitas::unitas-source-context
     if:
       type: tree-sitter
       query: |
@@ -35,6 +40,11 @@ traits:
 
   - id: perl-evals-fetch-expression
     desc: Perl evals a fetch result directly
+    unless:
+      - id: metadata/lang/source/syntax/declaration::perl-local-get-sub
+    downgrade:
+      any:
+        - id: well-known/app/data/unitas::unitas-source-context
     if:
       type: tree-sitter
       query: |
@@ -107,9 +117,15 @@ traits:
          (#match? @open "IO::Socket"))
 
   # Needs an engine that traces values to `eval`; finds the same thing across
-  # any number of steps, branches and helper calls.
+  # any number of steps, branches and helper calls. The transforms below keep
+  # the fetched text as the value of their arguments.
   - id: perl-fetched-text-flows-to-eval
     desc: Perl fetched text reaches an eval
+    unless:
+      - id: metadata/lang/source/syntax/declaration::perl-local-get-sub
+    downgrade:
+      any:
+        - id: well-known/app/data/unitas::unitas-source-context
     if:
       type: symbol
       kind: call
@@ -117,19 +133,151 @@ traits:
       arg:
         index: 0
         from:
-          call: '^(LWP::Simple::)?get$|(HTTP::Tiny|UserAgent|Mechanize|Furl|\$(ua|lwp|http)\w*)(\.new)?\.(get|post|request)\b'
+          call: '^get$'
           through:
-            - call: '(^|::)(join|decode_base64|decode_json|decode|inflate|uncompress|gunzip|memGunzip|pack|unpack|reverse|uc|lc|chomp)$'
+            - call: '\b(join|decode_base64|decode_json)$'
+              arguments: [0, 1, 2]
+            - call: '\b(decode|inflate|uncompress)$'
+              arguments: [0, 1, 2]
+            - call: '\b(gunzip|memGunzip|pack)$'
+              arguments: [0, 1, 2]
+            - call: '\b(unpack|reverse|uc)$'
+              arguments: [0, 1, 2]
+            - call: '\b(lc|chomp)$'
+              arguments: [0, 1, 2]
+
+  # Backticks and `qx` execute a downloader and return its stdout; the
+  # same dataflow applies when the command runs before eval with a branch in
+  # between, which the adjacent tree-sitter atoms cannot see.
+  - id: perl-command-fetch-flows-to-eval
+    desc: Perl command fetch output reaches an eval
+    if:
+      type: symbol
+      kind: call
+      exact: eval
+      arg:
+        index: 0
+        from:
+          call: '^(qx|readpipe)$'
+          literal: '(?i)^(/\S{1,30}/)?(curl|wget|fetch|lwp-request)\s'
+          through:
+            - call: '\b(join|decode_base64|decode_json)$'
+              arguments: [0, 1, 2]
+            - call: '\b(decode|inflate|uncompress)$'
+              arguments: [0, 1, 2]
+            - call: '\b(gunzip|memGunzip|pack)$'
+              arguments: [0, 1, 2]
+            - call: '\b(unpack|reverse|uc)$'
+              arguments: [0, 1, 2]
+            - call: '\b(lc|chomp)$'
+              arguments: [0, 1, 2]
+
+  # Explicit package call is still LWP::Simple even when a local get exists.
+  - id: perl-qualified-get-fetched-text-flows-to-eval
+    desc: Perl qualified fetch reaches an eval
+    downgrade:
+      any:
+        - id: well-known/app/data/unitas::unitas-source-context
+    if:
+      type: symbol
+      kind: call
+      exact: eval
+      arg:
+        index: 0
+        from:
+          call: '^LWP::Simple::get$'
+          through:
+            - call: '\b(join|decode_base64|decode_json)$'
+              arguments: [0, 1, 2]
+            - call: '\b(decode|inflate|uncompress)$'
+              arguments: [0, 1, 2]
+            - call: '\b(gunzip|memGunzip|pack)$'
+              arguments: [0, 1, 2]
+            - call: '\b(unpack|reverse|uc)$'
+              arguments: [0, 1, 2]
+            - call: '\b(lc|chomp)$'
+              arguments: [0, 1, 2]
+
+  # An agent object's response, found through its constructor, so the variable
+  # it is stored under does not matter. A hash-stored agent (`$self->{ua}`)
+  # yields no call fact and stays out of reach. `.get` and the response
+  # accessors pass the fetched value along their receiver.
+  - id: perl-agent-text-flows-to-eval
+    desc: Perl agent response text reaches an eval
+    downgrade:
+      any:
+        - id: well-known/app/data/unitas::unitas-source-context
+    if:
+      type: symbol
+      kind: call
+      exact: eval
+      arg:
+        index: 0
+        from:
+          call: '(HTTP::Tiny|UserAgent|Mechanize|Furl)\.new$'
+          through:
+            - call: '\.(get|post|request)$'
+              receiver: true
+            - call: '\.(decoded_content|content|body)$'
+              receiver: true
+            - call: '\.(res|text)$'
+              receiver: true
+            - call: '\b(join|decode_base64|decode_json)$'
+              arguments: [0, 1, 2]
+            - call: '\b(decode|inflate|uncompress)$'
+              arguments: [0, 1, 2]
+            - call: '\b(gunzip|memGunzip|pack)$'
+              arguments: [0, 1, 2]
+            - call: '\b(unpack|reverse|uc)$'
+              arguments: [0, 1, 2]
+            - call: '\b(lc|chomp)$'
+              arguments: [0, 1, 2]
+
+  # An agent held in a conventionally named variable, including one passed in
+  # as an argument, whose constructor is not in this file. Kept from the
+  # earlier name-based origin.
+  - id: perl-agent-variable-flows-to-eval
+    desc: Perl named-agent text reaches an eval
+    downgrade:
+      any:
+        - id: well-known/app/data/unitas::unitas-source-context
+    if:
+      type: symbol
+      kind: call
+      exact: eval
+      arg:
+        index: 0
+        from:
+          call: '\$(ua|lwp|http)\w*\.(get|post|request)$'
+          through:
+            - call: '\.(decoded_content|content|body)$'
+              receiver: true
+            - call: '\.(res|text)$'
+              receiver: true
+            - call: '\b(join|decode_base64|decode_json)$'
+              arguments: [0, 1, 2]
+            - call: '\b(decode|inflate|uncompress)$'
+              arguments: [0, 1, 2]
+            - call: '\b(gunzip|memGunzip|pack)$'
+              arguments: [0, 1, 2]
+            - call: '\b(unpack|reverse|uc)$'
+              arguments: [0, 1, 2]
+            - call: '\b(lc|chomp)$'
               arguments: [0, 1, 2]
 
 composite_rules:
   - id: perl-runs-fetched-text
     desc: Perl runs text from the network as code
+    crit: notable
     any:
       - id: perl-response-content-eval
       - id: perl-evals-fetched-variable
       - id: perl-evals-fetch-expression
       - id: perl-fetched-text-flows-to-eval
+      - id: perl-command-fetch-flows-to-eval
+      - id: perl-qualified-get-fetched-text-flows-to-eval
+      - id: perl-agent-text-flows-to-eval
+      - id: perl-agent-variable-flows-to-eval
 
   - id: perl-runs-socket-text
     desc: Perl runs text from a socket as code

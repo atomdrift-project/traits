@@ -6,29 +6,33 @@ defaults:
   for: [scripts]
   attack: T1552.001,T1567
 
-traits:
-  - id: raw-env-pipe-http-client
-    desc: Pipes env output directly to HTTP client
-    crit: notable
-    conf: 0.95
-    if:
-      type: text
-      regex: '\b(env|printenv)\s*\|\s*(curl|wget)\b[^\n"''`]{0,120}'
-      not:
-        - regex: '\.(example\.(com|net|org)|example|invalid|test|localhost)\b'
-        - regex: '://(127\.0\.0\.1|localhost)[:/]'
-
 composite_rules:
   - id: encoded-environment-to-capture-service
-    desc: Sends an encoded environment dump to a request-capture service
+    desc: Sends an encoded environment dump to an OOB, tunnel or raw-IP host
     crit: hostile
+    # Source literals carry the same pipeline (C, Go, Zig running `sh -c`).
+    for: [scripts, source]
     conf: 0.96
     near_bytes: 400
     all:
-      - id: micro-behaviors/os/env/output::env-dump-base-encoded
+      - id: micro-behaviors/os/env/output::env-dump-encoded-pipe
       - id: micro-behaviors/communications/url/host/oob/destination::oob-tunnel-or-direct-ip
+    any:
+      - id: micro-behaviors/communications/http/curl/
+      - id: micro-behaviors/communications/http/upload/cli/
+      - id: micro-behaviors/communications/http/request/client/
+      - id: micro-behaviors/communications/http/post/body::wget-request-body-option
     unless:
+      # A _test.go file that starts no process only holds these strings as data.
+      - id: metadata/package/testing/harness/unit::go-test-without-process-launch
+      - id: micro-behaviors/communications/ip/literal::rfc5737-documentation-ipv4-url
+      # A verified pytest module quotes the attack line as detector input.
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
       - id: metadata/package/testing/security-tests/scanner/cases::js-scanner-rule-id-test-context
+      - id: metadata/catalog/pattern-rules/source-table::python-pipeline-rule-docs
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-or-carved-leaf-context
+      # Rust detector unit tests quote command strings as scanner input.
+      - id: metadata/package/testing/security-tests/scanner/cases::rust-scanner-payload-unit-test
 
   - id: raw-environment-to-capture-service
     desc: Pipes raw environment dump to OOB host
@@ -36,11 +40,15 @@ composite_rules:
     conf: 0.96
     near_bytes: 400
     all:
-      - id: raw-env-pipe-http-client
+      - id: micro-behaviors/communications/http/request/credentials/environment::raw-env-pipe-http-client
       - id: micro-behaviors/communications/url/host/oob/destination::oob-tunnel-or-direct-ip
     unless:
+      # A verified pytest module quotes the attack line as detector input.
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
       - id: metadata/package/testing/corpus/labeled::guard-command-test-row
       - id: metadata/package/testing/security-tests/scanner/cases::js-scanner-rule-id-test-context
+      # Rust detector unit tests quote command strings as scanner input.
+      - id: metadata/package/testing/security-tests/scanner/cases::rust-scanner-payload-unit-test
 
   - id: directory-listing-to-capture-service
     desc: Posts directory listing to capture service

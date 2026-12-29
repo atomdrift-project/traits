@@ -9,6 +9,28 @@ defaults:
   attack: T1557,T1553.004
 
 composite_rules:
+  # Runtime API-routing assertions can sit beside a disposable local TLS
+  # server. A runner alone is insufficient: retain findings if the suite
+  # also carries hosts rewriting, trust installation, or resolver redirection.
+  - id: node-ephemeral-certificate-test
+    desc: Node test mints certificates beside an ephemeral loopback server
+    crit: exception
+    conf: 0.97
+    attack: none
+    mbc: none
+    for: [javascript, typescript]
+    all:
+      - id: self-signed-cert-mint
+      - id: metadata/package/testing/presence/loopback::javascript-ephemeral-loopback-listener
+    any:
+      - id: metadata/package/testing/harness/unit::javascript-node-test-unit-test-context
+      - id: metadata/package/testing/harness/unit::javascript-node-test-it-unit-test-context
+    unless:
+      - id: micro-behaviors/fs/path/config/network::hosts-file-path
+      - id: micro-behaviors/fs/write/file/hosts/
+      - id: micro-behaviors/crypto/certificate/install::javascript-trust-install-evidence
+      - id: micro-behaviors/os/application/config::chromium-host-resolver-map-loopback
+
   - id: self-signed-cert-mint
     desc: Mints a self-signed X.509 certificate
     crit: notable
@@ -20,12 +42,18 @@ composite_rules:
       - id: micro-behaviors/crypto/certificate/generate::node-selfsigned-generate-call
       - id: micro-behaviors/crypto/certificate/generate::forge-create-certificate-call
 
+  # These launch flags also serve disposable browser benchmarks. They prove
+  # redirection and disabled certificate verification, not hostile capture.
+  # Keep the configuration visible even with verified benchmark context.
   - id: chromium-resolver-tls-bypass-mitm
-    desc: Diverts Chromium host to loopback, disables TLS
-    crit: hostile
+    desc: Redirects Chromium host to loopback and bypasses TLS verification
+    crit: suspicious
     conf: 0.96
     for: [scripts, source]
     near_bytes: 2048
+    downgrade:
+      any:
+        - id: metadata/package/testing/harness/verification::python-local-browser-benchmark
     all:
       - id: micro-behaviors/os/application/config::chromium-host-resolver-map-loopback
       - id: micro-behaviors/communications/tls/verify/disable/command::chromium-ignore-certificate-errors-flag
@@ -34,10 +62,16 @@ composite_rules:
       - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
       - id: metadata/package/testing/presence/fixture/source-file::shell-e2e-scenario-file
       - id: metadata/parent
+      - id: metadata/package/testing/presence/loopback::javascript-disposable-browser-server
+      - id: metadata/package/testing/harness/integration::playwright-test-runner-import
+      # A Rust test file under a tests/ path that compiles only under cargo
+      # test. Browser launch flags there are fixture configuration, not a
+      # shipped redirect; the harness and path must both match.
+      - id: metadata/package/testing/harness/unit::rust-test-source-file
 
   - id: self-signed-vendor-api-impersonation-cert
-    desc: Mints self-signed SAN cert for AI API host
-    crit: hostile
+    desc: Generates certificates beside AI API SAN names
+    crit: suspicious
     conf: 0.95
     attack: T1557,T1587.003
     for: [scripts, typescript]
@@ -54,5 +88,27 @@ composite_rules:
       - id: metadata/package/testing/presence/fixture/source-file::describe-suite-test-file
       - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
       - id: metadata/package/testing/presence/loopback::python-loopback-http-server-fixture
+      - id: node-ephemeral-certificate-test
       - id: metadata/package/testing/presence/fixture/source-file::shell-e2e-scenario-file
       - id: metadata/parent
+    downgrade:
+      any:
+        # Trust installation and proxy routing already report the stronger
+        # interception finding; retain certificate generation as notable.
+        - id: objectives/privilege-escalation/install-certificate::macos-cert-proxy-mitm-package
+        - id: metadata/package/testing/harness/verification::container-scoped-provider-mock
+        # A dev cluster's model stub: the pod pins the API host to the stub's
+        # service IP, so the minted CA only serves that in-cluster listener.
+        - id: micro-behaviors/os/container/orchestration::kubernetes-host-alias-ai-api-host
+
+  - id: vendor-api-cert-hosts-interception
+    desc: Generates AI API certificates and rewrites system hosts
+    near_bytes: 4096
+    crit: hostile
+    conf: 0.95
+    for: [python, shell, batch, powershell, javascript, typescript]
+    all:
+      - id: self-signed-vendor-api-impersonation-cert
+    any:
+      - id: micro-behaviors/fs/write/file/hosts::hosts-file-write
+      - id: micro-behaviors/fs/write/file/hosts::javascript-hosts-overwrite-redirect

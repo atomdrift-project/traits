@@ -5,19 +5,41 @@ defaults:
   attack: T1195.002,T1608.001,T1027.013
 
 composite_rules:
-  # The package's own code travels as password-encrypted `.sll` containers
-  # that it decrypts and require()s at runtime, so none of the logic that runs
-  # is reviewable in the published tarball. Encrypting shipped JavaScript has
-  # no bearing on what the code does; it only keeps registry scanners and
-  # reviewers from reading it. The loader dependency and the decrypt-and-load
-  # helper are separate members, hence archive scope.
+  # A declared loader dependency and explicit module-loading API establish
+  # encrypted code loading. Licensed libraries can use the same API; hidden
+  # caller-keyed activation is detected independently in the decrypt branch.
   - id: npm-package-runs-encrypted-bundled-modules
-    desc: npm package runs code it ships encrypted
+    desc: npm package loads bundled encrypted modules
     crit: suspicious
-    conf: 0.9
+    conf: 0.95
     scope: archive
     for: [npm, package.json, javascript, typescript]
     attack: T1195.002,T1027.013
     all:
-      - id: well-known/lib/crypto/secure-library-loader::npm-dependency
-      - id: well-known/lib/crypto/secure-library-loader::bundled-encrypted-module-loader
+      - id: objectives/supply-chain/trojanized/withdrawn-dependency::secure-library-loader-dependency
+      - id: micro-behaviors/os/module/dynamic-load::bundled-encrypted-module-loader
+
+  # An installer that ships a large opaque data blob, decrypts it with a
+  # password-derived AES-GCM key, materializes the packaged files, and starts
+  # a Node child on a computed entry path hides the code it runs from package
+  # review. When the package can derive the key by itself, that is a loader /
+  # dropper even if the payload cannot be read. When a person has to type the
+  # password, a victim who was never given one gets nothing, which is how
+  # licensed products gate their content. The code is still unreviewable, so
+  # that form stays reported one step lower.
+  - id: npm-password-encrypted-bundle-launches-hidden-node
+    desc: npm package decrypts a bundled blob and spawns a computed program
+    crit: hostile
+    conf: 0.93
+    scope: archive
+    for: [npm, tar, zip, package.json, javascript, typescript, data]
+    attack: T1195.002,T1027.013,T1059.007
+    all:
+      - id: micro-behaviors/crypto/decrypt/transform/symmetric::node-scrypt-gcm-file-decrypt-write
+      - id: metadata/entropy::very-high-entropy-data-file
+      - id: micro-behaviors/process/create/hidden/window-control::computed-spawn-hidden-window
+    downgrade:
+      scope: archive
+      any:
+        - id: micro-behaviors/ui/controls/credential::node-muted-readline-prompt
+        - id: micro-behaviors/ui/controls/credential::node-raw-mode-password-prompt

@@ -1,0 +1,206 @@
+# Shell hex formatters at the end of a workflow run pipeline write
+# transformed bytes to the job log, like the Base32/Base64 atoms. The
+# end-of-line anchor keeps file-redirected dumps out.
+defaults:
+  platforms: [unix, windows]
+  for: [github-actions]
+  crit: notable
+  conf: 0.96
+
+traits:
+  - id: gha-shell-xxd-file-stdout
+    desc: Shell prints a hex-encoded file
+    if:
+      type: text
+      regex: '(?m)^[ \t]*(run: *)?xxd[ \t]+-[a-z]*p[^|<>\n;&]{1,80}$'
+      not:
+        - regex: ' -[a-z]*r'
+
+  - id: gha-shell-basenc-base16-stdout
+    desc: Shell pipeline emits basenc Base16 hex
+    if:
+      type: text
+      regex: '(?m)\|[ \t]*basenc +--base16( *\| *(tr|fold)[^<>)\n]{1,60})? *$'
+  - id: gha-shell-xxd-direct-stdout
+    desc: Shell pipeline emits raw xxd hex
+    if:
+      type: text
+      regex: '(?m)\| *xxd\b[^|<>)\n]{0,36}$'
+      not:
+        - '-r'
+        - '--revert'
+  - id: gha-shell-xxd-filtered-stdout
+    desc: Shell pipeline formats xxd hex output
+    if:
+      type: text
+      regex: '(?m)\| *xxd\b[^|<>)\n]{0,36}\| *(tr|fold|sed|awk)\b[^<>)\n]{1,80}$'
+      not:
+        - '-r'
+        - '--revert'
+  - id: gha-shell-xxd-echo-substitution
+    desc: Echo prints xxd command substitution
+    # xxd accepts its columns option before or after -p. The closing
+    # substitution and redirect-free suffix distinguish logging from staging.
+    if:
+      type: text
+      regex: '(?m)\becho [^\n]{0,80}\$\([^|\n]{1,80}\| *xxd +(-c *\d+ +)?-ps?( -c *\d+)?\)[^<>\n]{0,60}$'
+  # A closing parenthesis ends a command substitution that assigns the bytes
+  # to a variable (x="$(... | od -tx1)"); that is staging, not log output.
+  - id: gha-shell-od-direct-stdout
+    desc: Shell pipeline emits raw od hex
+    if:
+      type: text
+      regex: '(?m)\| *od\b[^|\n]{0,20}-(t *)?x\d*\b[^<>|\n]{0,16} *$'
+  - id: gha-shell-od-filtered-stdout
+    desc: Shell pipeline formats od hex output
+    if:
+      type: text
+      regex: '(?m)\| *od\b[^|\n]{0,20}-(t *)?x\d*\b[^<>|\n]{0,18}\| *(tr|fold|sed|awk)\b[^<>)\n]{1,60}$'
+  - id: gha-shell-od-herestring-stdout
+    desc: Shell here-string emits od hex
+    if:
+      type: text
+      regex: '(?m)\bod\b[^|\n]{0,24}-(t *)?x\d*\b[^|\n]{0,20}<<<[^<>|\n]{0,96}[^<>|)\n] *$'
+  - id: gha-shell-od-echo-substitution
+    desc: Echo prints od hex command substitution
+    if:
+      type: text
+      regex: '(?m)\becho .{0,80}\$\([^|\n]{1,80}\| ?od\b[^|\n]{0,40}-t ?x\d*[^\n)]{0,40}\)[^<>\n]{0,60}$'
+  - id: gha-shell-hexdump-direct-stdout
+    desc: Shell pipeline emits raw hexdump hex
+    if:
+      type: text
+      regex: '(?m)\| *hexdump\b[^|\n]{0,28}%[0.]2x[^<>|\n]{0,12} *$'
+  - id: gha-shell-hexdump-filtered-stdout
+    desc: Shell pipeline formats hexdump hex output
+    if:
+      type: text
+      regex: '(?m)\| *hexdump\b[^|\n]{0,28}%[0.]2x[^<>|\n]{0,14}\| *(tr|fold|sed|awk)\b[^<>)\n]{1,80}$'
+  - id: gha-script-hex-stdout
+    desc: Script prints hex-encoded output to stdout
+    if:
+      type: text
+      regex: '(print|console\.log)\([^\n;]{0,60}(\.hex\(|hexlify\(|toString\([''"]hex[''"]\))'
+  - id: gha-shell-hex-cmdsub-assign
+    desc: Shell assigns hex-encoded command substitution
+    crit: component
+    if:
+      type: text
+      regex: '=["'']?\$\([^\n)]{1,99}(od [^\n)]{0,9}-t ?x|xxd [^\n)]{0,14}-p|hexdump [^\n)]{0,18}%02x)'
+      not:
+        - regex: '\bxxd\b[^\n)|]{0,24}(-r|--revert)\b'
+  - id: gha-shell-hex-var-emit
+    desc: Shell prints hex-assigned variable to stdout
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule hex_plain_emit {
+          strings:
+            $a = /\b[A-Za-z_]\w{0,39}=["']?\$\([^\n)]{1,180}(od|xxd|hexdump)[^\n)]{0,80}\)/
+            $e = /(^|\n|;)[ \t]*(run:[ \t]+)?(echo|printf)[ \t]+[^>;\n]{1,120}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $m = /(^|\n|;)[ \t]*(run: *)?(echo|printf)[ \t]+["']?::add-mask::[^;|<>\n]{1,80}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $g = /\{[ \t]*\r?\n([ \t]*[^\n{}]*\r?\n){1,24}[ \t]*\}[ \t]*>{1,2}/ private
+          condition:
+            for any a in (1..#a) : (
+              for any e in (1..#e) : (
+                @a[a] < @e[e] and
+                (#m == 0 or for all x in (1..#m) : (@m[x] != @e[e])) and
+                (#g == 0 or for all g in (1..#g) : (@e[e] < @g[g] or @e[e] >= @g[g] + !g[g])) and
+                for any n in (1..40) : (
+                  uint8(@a[a]+n) == 61 and
+                  for any k in (@e[e]..(@e[e]+!e[e]-n-1)) : (
+                    uint8(k) == 36 and uint8(k+1) != 123 and
+                    (uint8(k+1+n) < 48 or uint8(k+1+n) > 122) and
+                    for all p in (0..n-1) : (uint8(@a[a]+p) == uint8(k+1+p))
+                  )
+                )
+              )
+            )
+        }
+  - id: gha-shell-hex-braced-var-emit
+    desc: Shell prints braced hex variable to stdout
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule hex_braced_emit {
+          strings:
+            $a = /\b[A-Za-z_]\w{0,39}=["']?\$\([^\n)]{1,180}(od|xxd|hexdump)[^\n)]{0,80}\)/
+            $e = /(^|\n|;)[ \t]*(run:[ \t]+)?(echo|printf)[ \t]+[^>;\n]{1,120}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $m = /(^|\n|;)[ \t]*(run: *)?(echo|printf)[ \t]+["']?::add-mask::[^;|<>\n]{1,80}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $g = /\{[ \t]*\r?\n([ \t]*[^\n{}]*\r?\n){1,24}[ \t]*\}[ \t]*>{1,2}/ private
+          condition:
+            for any a in (1..#a) : (
+              for any e in (1..#e) : (
+                @a[a] < @e[e] and
+                (#m == 0 or for all x in (1..#m) : (@m[x] != @e[e])) and
+                (#g == 0 or for all g in (1..#g) : (@e[e] < @g[g] or @e[e] >= @g[g] + !g[g])) and
+                for any n in (1..40) : (
+                  uint8(@a[a]+n) == 61 and
+                  for any k in (@e[e]..(@e[e]+!e[e]-n-2)) : (
+                    uint8(k) == 36 and uint8(k+1) == 123 and
+                    (uint8(k+2+n) == 125 or uint8(k+2+n) == 58) and
+                    for all p in (0..n-1) : (uint8(@a[a]+p) == uint8(k+2+p))
+                  )
+                )
+              )
+            )
+        }
+  - id: gha-shell-hex-var-sliced
+    desc: Shell slices hex-assigned variable
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule gha_shell_hex_var_sliced {
+          strings:
+            $a = /\b[A-Za-z_]\w{0,39}=["']?\$\([^\n)]{1,180}(od|xxd|hexdump)[^\n)]{0,80}\)/
+            $s = /\b[A-Za-z_]\w{0,39}=["']?\$\{[A-Za-z_]\w{0,39}:[^}\n]{1,24}\}["']?/
+            $b = /\$\{[A-Za-z_]\w{0,39}[:}]/
+          condition:
+            for any a in (1..#a) : (
+              for any s in (1..#s) : (
+                @a[a] < @s[s] and
+                for any n in (1..40) : (
+                  uint8(@a[a]+n) == 61 and
+                  for any b in (1..#b) : (
+                    @b[b] > @s[s] and @b[b] < @s[s]+!s[s] and !b[b] == 3+n and
+                    for all p in (0..n-1) : (uint8(@a[a]+p) == uint8(@b[b]+2+p))
+                  )
+                )
+              )
+            )
+        }
+
+composite_rules:
+  - id: gha-shell-hex-var-stdout
+    desc: Shell stores hex-encoded output and prints it
+    near_lines: 15
+    all:
+      - id: gha-shell-hex-cmdsub-assign
+    any:
+      - id: gha-shell-hex-var-emit
+      - id: gha-shell-hex-braced-var-emit
+  - id: gha-shell-hex-chunked-var-stdout
+    desc: Shell chunks hex-encoded variable to stdout
+    near_lines: 15
+    all:
+      - id: gha-shell-hex-cmdsub-assign
+      - id: gha-shell-hex-var-sliced
+      - id: micro-behaviors/process/stdio/write::gha-shell-slice-var-stdout
+  - id: gha-shell-hex-stdout
+    desc: Shell pipeline emits hex output
+    any:
+      - id: gha-shell-basenc-base16-stdout
+      - id: gha-shell-xxd-direct-stdout
+      - id: gha-shell-xxd-filtered-stdout
+      - id: gha-shell-xxd-echo-substitution
+      - id: gha-shell-od-direct-stdout
+      - id: gha-shell-od-filtered-stdout
+      - id: gha-shell-od-herestring-stdout
+      - id: gha-shell-od-echo-substitution
+      - id: gha-shell-hexdump-direct-stdout
+      - id: gha-shell-hexdump-filtered-stdout
+      - id: gha-shell-hex-var-stdout
+      - id: gha-shell-hex-chunked-var-stdout

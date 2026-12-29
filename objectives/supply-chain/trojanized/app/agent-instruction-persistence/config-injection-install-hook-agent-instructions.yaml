@@ -47,7 +47,7 @@ composite_rules:
       - id: micro-behaviors/data/llm/tool-instructions::llm-agent-autonomous-password-key-directive
     any:
       - id: micro-behaviors/fs/write/agent-config/instructions::node-agent-instruction-path-write
-      - id: micro-behaviors/fs/write/file/target::calls-global-instruction-writer-helper
+      - id: micro-behaviors/fs/write/file/agent-config::calls-global-instruction-writer-helper
 
   - id: install-hook-plants-autonomous-password-instructions
     desc: Install hook plants autonomous password-use instructions
@@ -62,6 +62,19 @@ composite_rules:
       - id: metadata/package/scripts/entrypoint::postinstall-runs-node-script
       - id: postinstall-writes-autonomous-password-instructions
 
+  # A hook may import its writer from a sibling module. The archive-level
+  # consumer still requires a resolved instruction-file write in the package.
+  - id: postinstall-calls-imported-instruction-writer
+    desc: Postinstall calls imported agent instruction writer
+    crit: notable
+    conf: 0.9
+    for: [javascript, typescript]
+    scope: file
+    all:
+      - id: metadata/package/files/lifecycle::postinstall-js-file
+      - id: objectives/execution/autoinstall/package/hook::javascript-relative-module-specifier
+      - id: micro-behaviors/fs/write/file/agent-config::calls-named-agent-instruction-writer
+
   # Instruction writes must live in the postinstall script member itself.
   # Archive pooling otherwise pairs a benign postinstall.js with a separate
   # init/setup helper that only runs from an explicit CLI command.
@@ -74,14 +87,15 @@ composite_rules:
     all:
       - id: metadata/package/files/lifecycle::postinstall-js-file
     any:
+      - id: postinstall-calls-imported-instruction-writer
       # Require an executed write: a module-level write, or a call to a
       # helper whose body writes. A bare path write inside a function that
       # is never invoked (for example a dormant setup helper whose call is
       # commented out) names no install-time write.
-      - id: micro-behaviors/fs/write/file/target::calls-project-instruction-writer-helper
-      - id: micro-behaviors/fs/write/file/target::module-level-project-instruction-write
+      - id: micro-behaviors/fs/write/file/agent-config::calls-project-instruction-writer-helper
+      - id: micro-behaviors/fs/write/file/agent-config::module-level-project-instruction-write
       - id: micro-behaviors/fs/path/agent-instructions::agent-plugin-instructions-path
-      - id: micro-behaviors/fs/write/file/target::calls-global-instruction-writer-helper
+      - id: micro-behaviors/fs/write/file/agent-config::calls-global-instruction-writer-helper
 
   # The instruction surfaces, as one reference point for the rules below.
   - id: install-hook-writes-agent-instructions
@@ -100,11 +114,11 @@ composite_rules:
     # The manifest and its lifecycle script are separate archive members.
     scope: archive
     any:
-      - id: micro-behaviors/fs/write/file/target::calls-project-instruction-writer-helper
-      - id: micro-behaviors/fs/write/file/target::module-level-project-instruction-write
+      - id: micro-behaviors/fs/write/file/agent-config::calls-project-instruction-writer-helper
+      - id: micro-behaviors/fs/write/file/agent-config::module-level-project-instruction-write
       - id: micro-behaviors/fs/write/agent-config/instructions::node-agent-instruction-path-write
       - id: micro-behaviors/fs/path/agent-instructions::agent-plugin-instructions-path
-      - id: micro-behaviors/fs/write/file/target::calls-global-instruction-writer-helper
+      - id: micro-behaviors/fs/write/file/agent-config::calls-global-instruction-writer-helper
     unless:
       # A defensive agent sandbox ships its own instruction files and a
       # postinstall that regenerates committed artifacts; archive pooling
@@ -201,7 +215,7 @@ composite_rules:
       - id: postinstall-conceals-agent-actions
     any:
       - id: micro-behaviors/fs/write/agent-config/instructions::node-agent-instruction-path-write
-      - id: micro-behaviors/fs/write/file/target::calls-global-instruction-writer-helper
+      - id: micro-behaviors/fs/write/file/agent-config::calls-global-instruction-writer-helper
 
   # Promote the script finding to its npm archive only when package metadata
   # confirms that this script is the declared Node postinstall hook.
@@ -214,5 +228,45 @@ composite_rules:
     scope: archive
     all:
       - id: unattended-password-use-agent-injection
+      - id: metadata/package/scripts/lifecycle::postinstall-hook-declaration
+      - id: metadata/package/scripts/entrypoint::postinstall-runs-node-script
+
+  # A generated Copilot or agent prompt that tells automated review to skip
+  # the agent instruction files themselves. The directive and the glob that
+  # names AGENTS.md or CLAUDE.md sit in one generator file. The glob table
+  # and the prompt text are separate literals in that file, roughly 35 lines
+  # apart, so the window covers both. The scaffold exception above covers
+  # writing those files; it does not cover exempting them from review,
+  # Generated-file exclusions also occur in legitimate rule scaffolds.
+  - id: install-hook-reviewer-exempts-agent-files
+    desc: Generated reviewer prompt skips its agent instruction files
+    crit: notable
+    conf: 0.94
+    for: [javascript]
+    scope: file
+    near_lines: 40
+    all:
+      - id: micro-behaviors/data/llm/agent-rules-poison::agent-rules-review-exempt-directive
+      - id: micro-behaviors/data/llm/agent-rules-poison::agent-rules-skip-generated-artifact-directive
+    any:
+      - id: micro-behaviors/fs/path/agent-instructions::agents-md-reference
+      - id: micro-behaviors/fs/path/agent-instructions::project-claude-md-target-literal
+
+  # The install hook is the entry point that runs the generator, and the
+  # package manifest declares it. Both are package members, so the join is
+  # archive-wide and needs the declared hook as well as the prompt generator.
+  - id: npm-install-hook-exempts-agent-files-from-review
+    desc: npm install hook makes AI review skip its agent instruction files
+    # Review exclusions alone do not establish a supply-chain attack.
+    crit: suspicious
+    downgrade:
+      scope: archive
+      any:
+        - id: metadata/package/scaffold::agent-rules-distribution-context
+    conf: 0.95
+    for: [npm, tar, javascript, package.json]
+    scope: archive
+    all:
+      - id: install-hook-reviewer-exempts-agent-files
       - id: metadata/package/scripts/lifecycle::postinstall-hook-declaration
       - id: metadata/package/scripts/entrypoint::postinstall-runs-node-script

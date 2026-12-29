@@ -6,6 +6,22 @@ defaults:
   for: [scripts, binaries]
   attack: T1082
 composite_rules:
+  # Routine diagnostics and post-access checks use the same inventory commands.
+  # Preserve that capability without inferring an attack from co-occurrence.
+  - id: shell-gpu-host-survey
+    desc: Shell text queries identity, hostname, and GPU inventory
+    for: [shell]
+    platforms: [unix]
+    crit: notable
+    conf: 0.95
+    near_lines: 8
+    all:
+      - id: micro-behaviors/process/identity/query/reference::identity-command-token
+      - id: micro-behaviors/os/sysinfo/gpu::nvidia-smi-query-gpu
+    any:
+      - id: micro-behaviors/os/sysinfo/hostname/command
+      - id: objectives/discovery/system/fingerprint/shell::shell-chain-hostname-cmd
+
   # A single `uname -a`, `id` or `env` is one ordinary command
   # (MariaDB columnstore's hardwareReport.sh prints `uname -a` for a support
   # bundle); the per-command atoms already report that in micro-behaviors.
@@ -17,7 +33,7 @@ composite_rules:
     crit: suspicious
     conf: 0.9
     unless:
-      - id: well-known/tool/detection/security-scanner-identity::malcontent-cli-build-path
+      - id: well-known/tool/detection/security-scanner-identity/host::malcontent-cli-build-path
       - id: well-known/dual-use/access-control/assessment/pentestkit/
       - id: well-known/lib/ui/ckeditor/distribution/
       # Claude Code embeds host-inspection documentation and OS-query tools
@@ -53,3 +69,61 @@ composite_rules:
       - id: micro-behaviors/network/status::netstat
       - id: micro-behaviors/process/enumerate/shell::ps-aux
       - id: micro-behaviors/process/identity/query/command::whoami-cmd
+
+  # A deployment diagnostic may check one service or list one port range on
+  # its own. Combining socket enumeration, process inspection, and systemd
+  # unit review into one shell script is post-exploitation service discovery.
+  - id: shell-process-inventory
+    desc: Shell enumerates running processes
+    for: [shell]
+    crit: notable
+    conf: 0.9
+    attack: T1057
+    any:
+      - id: micro-behaviors/process/enumerate/shell::ps-list-command
+      - id: micro-behaviors/process/enumerate/shell::ps-aux
+      - id: micro-behaviors/process/enumerate/shell::ps-eo-user-pid-cmd
+      - id: micro-behaviors/process/enumerate/shell::ps-eo-comm
+      - id: micro-behaviors/process/enumerate/shell::pgrep-cmd
+
+  - id: shell-systemd-unit-reference
+    desc: Reads or queries a systemd unit
+    for: [shell]
+    platforms: [linux]
+    crit: notable
+    conf: 0.9
+    attack: T1007
+    any:
+      - id: micro-behaviors/os/service/query::shell-read-systemd-unit
+      - id: micro-behaviors/os/service/query::systemctl-unit-inspect
+
+  - id: shell-systemd-unit-survey
+    desc: Shell inspects and lists systemd service units
+    for: [shell]
+    platforms: [linux]
+    crit: notable
+    conf: 0.93
+    attack: T1007
+    near_lines: 20
+    all:
+      - id: shell-systemd-unit-reference
+    any:
+      - id: micro-behaviors/os/service/query::shell-list-systemd-units
+      - id: micro-behaviors/os/service/query::systemctl-list-units
+
+  - id: shell-service-recon
+    desc: Shell enumerates sockets, processes, and systemd units
+    for: [shell]
+    platforms: [linux]
+    crit: hostile
+    conf: 0.95
+    attack: T1046,T1057,T1007,T1082
+    near_lines: 80
+    # Identified trainer sources store these commands as lesson answers.
+    # Keep the command observations, without interpreting the quiz as an attack.
+    unless:
+      - id: well-known/app/utility/cmdchamp::cli-trainer-source-context
+    all:
+      - id: micro-behaviors/network/status::shell-socket-list-command
+      - id: shell-process-inventory
+      - id: shell-systemd-unit-survey

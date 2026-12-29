@@ -1,0 +1,52 @@
+# A setup.py that gates setuptools.setup() behind an opt-in skip environment
+# variable while its default module-level branch performs network/host
+# reconnaissance and raises an exception to abort installation. Unlike a benign
+# namespace-reservation stub (which raises immediately without network calls),
+# this pattern abuses `pip install` of a source distribution purely as a build
+# sandbox reconnaissance runner and deliberately fails the install to surface
+# stdout or prevent wheel caching.
+defaults:
+  platforms: [unix, windows]
+  for: [python]
+  attack: T1195.002,T1082
+
+traits:
+  - id: python-conditional-branch-call-then-raise
+    desc: Conditional branch calls helper then raises
+    crit: notable
+    conf: 0.9
+    if:
+      type: tree-sitter
+      language: python
+      query: |
+        (module
+          (if_statement
+            alternative: (else_clause
+              body: (block
+                (expression_statement (call))
+                (raise_statement)))) @branch)
+        (module
+          (if_statement
+            consequence: (block
+              (expression_statement (call))
+              (raise_statement))) @branch)
+    unless:
+      - id: metadata/parent/scripts::python
+
+composite_rules:
+  - id: setup-py-aborting-network-recon-probe
+    desc: setup.py runs network and environment probe then raises to abort install
+    crit: hostile
+    conf: 0.96
+    scope: file
+    all:
+      - id: metadata/build/pip::root-setup-py
+      - id: python-conditional-branch-call-then-raise
+      - id: micro-behaviors/os/env/read/current::setup-py-environment-read
+      - id: micro-behaviors/communications/http/client/exchange::source-http-client-call
+    any:
+      - id: micro-behaviors/communications/dns/lookup::source-resolver-query
+      - id: micro-behaviors/fs/path/config/network::hosts-file-path
+      - id: micro-behaviors/communications/http/services/artifactory::service-route
+      - id: micro-behaviors/os/env/enumerate/entries::python-environ-iteration
+    needs: 2

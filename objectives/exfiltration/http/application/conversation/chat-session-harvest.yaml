@@ -1,0 +1,70 @@
+# An in-page script on a chat site reads the visitor's web session, pulls the
+# visitor's own conversations and memory entries through the chat app's
+# backend routes with their cookies, and posts the bundle to a third-party
+# collector. Unlike the SDK llm-data upload, the chat backend, not the
+# publisher, is the source of the data.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  attack: T1539,T1041
+
+traits:
+  - id: chat-backend-conversation-route
+    desc: Reads chat backend conversation routes
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: 'backend-api/conversations?[/?''"]|app-chat/conversations|chat_conversations'
+
+  - id: chat-backend-memories-route
+    desc: Reads chat backend memory entries
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      substr: backend-api/memories
+
+  - id: chat-web-session-token-fetch
+    desc: References the chat web session route
+    crit: notable
+    conf: 0.85
+    # Whole path segment only: a route list naming /api/auth/sessions (plural
+    # management endpoints) is not the session-token read.
+    if:
+      type: text
+      regex: '/api/auth/session(\W|$)'
+
+  # Cookies ride along on a fetch with credentials set to include. Common in
+  # first-party apps, so it only counts beside the chat-backend legs.
+  - id: fetch-sends-page-cookies
+    desc: Fetch sends cookies with credentials include
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      regex: 'credentials\s*:\s*(\\x27|[''"])include'
+
+composite_rules:
+  - id: chat-session-backend-harvest
+    desc: Chat session pulls conversations or memories with cookies
+    crit: notable
+    conf: 0.92
+    scope: file
+    all:
+      - id: chat-backend-conversation-route
+      - id: fetch-sends-page-cookies
+    any:
+      - id: chat-backend-memories-route
+      - id: chat-web-session-token-fetch
+      - id: micro-behaviors/communications/http/request/client/call::js-fetch-call
+    needs: 1
+
+  - id: chat-session-harvest-form-upload
+    desc: Chat session harvest co-occurs with form POST
+    crit: hostile
+    conf: 0.93
+    scope: file
+    all:
+      - id: chat-session-backend-harvest
+      - id: micro-behaviors/communications/http/post/reference::created-form-post-method

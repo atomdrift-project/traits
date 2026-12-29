@@ -13,26 +13,100 @@ traits:
     desc: Writes Yama ptrace_scope 0 to the kernel
     crit: suspicious
     conf: 0.9
+    downgrade:
+      any:
+        - id: metadata/build/ci/step::workflow-step-script
     if:
       type: text
-      regex: 'echo\s+0\s*>\s*/proc/sys/kernel/yama/ptrace_scope'
+      regex: '(?m)^[^#\n]{0,80}\becho\s+0\s*>\s*/proc/sys/kernel/yama/ptrace_scope'
     unless:
       # Markdown/RST docs are often typed as shell; quoting the command is
       # troubleshooting prose, not a kernel write.
       - type: basename
         regex: '(?i)\.(md|rst|markdown)$'
+      # Quoted debugger help is extracted as a shell leaf from C/C++ source
+      # or carved from a binary's error strings.
+      - id: metadata/parent/source
+      - id: metadata/parent/binaries
 
   - id: yama-ptrace-scope-sysctl-zero
     desc: Sets Yama ptrace_scope to 0 with sysctl
     crit: suspicious
     conf: 0.9
     for: [shell]
+    # A quote or comment mark earlier on the line means the command is message
+    # text, such as an error that tells the user which sysctl to run.
     if:
       type: text
-      regex: 'sysctl\s+(-w\s+)?kernel\.yama\.ptrace_scope\s*=\s*0\b'
+      regex: '(?m)^[^"''#\n]{0,80}\bsysctl\s[- \w]{0,20}["'']?kernel[./]yama[./]ptrace_scope=["'']?0\b'
+    # A workflow step changes a disposable CI runner, usually for a debugger test.
+    downgrade:
+      any:
+        - id: metadata/build/ci/step::workflow-step-script
     unless:
+      # Markdown/RST docs are often typed as shell; quoting the command is
+      # troubleshooting prose, not a kernel write.
+      - type: basename
+        regex: '(?i)\.(md|rst|markdown)$'
       # Quoted debugger help is extracted as a shell leaf from C/C++ source.
       - id: metadata/parent/source
+      # The same help text is carved as a shell leaf out of a binary's error
+      # strings (Frida tells the user to run the command as a fix); a quoted
+      # string in a file that cannot itself run the command is not a write.
+      - id: metadata/parent/binaries
+      - id: metadata/parent/scripts::python
+      - id: metadata/parent/scripts::javascript
+      - id: metadata/parent/scripts::typescript
+
+  # The quoted script of `sh -c` runs, so the quote exclusion above misses it.
+  - id: yama-ptrace-scope-shell-c-zero
+    desc: Shell -c sets Yama ptrace_scope to 0
+    crit: suspicious
+    conf: 0.9
+    downgrade:
+      any:
+        - id: metadata/build/ci/step::workflow-step-script
+    for: [shell]
+    if:
+      type: text
+      regex: '(?m)^[^"''#\n]{0,80}sh\s+-\w?c\s+["''][^"''\n]{0,80}yama[./]ptrace_scope=0\b'
+
+  - id: yama-ptrace-scope-tee-zero
+    desc: Pipes 0 into Yama ptrace_scope
+    crit: suspicious
+    conf: 0.9
+    # The kernel selftest harness lowers ptrace_scope so its ptrace tests run
+    # (tools/testing/selftests/mm/run_vmtests.sh); the harness marker lowers it.
+    downgrade:
+      any:
+        - id: metadata/build/ci/step::workflow-step-script
+        - id: metadata/package/testing/presence/harness/source::linux-kselftest-shell
+    for: [shell]
+    if:
+      type: text
+      regex: '(?m)^[^"''#\n]{0,60}\becho\s+["'']?0["'']?\s*\|[\w ]*\btee\s[^|\n]{0,30}/yama/ptrace_scope'
+    # A quoted shell leaf in source or a binary is only command text.
+    # Executed source command strings are covered by the call rules below.
+    unless:
+      - id: metadata/parent/source
+      - id: metadata/parent/binaries
+      - id: metadata/parent/scripts::python
+      - id: metadata/parent/scripts::javascript
+      - id: metadata/parent/scripts::typescript
+      - type: basename
+        regex: '(?i)\.(md|rst|markdown)$'
+
+  - id: yama-ptrace-scope-persisted-zero
+    desc: Persists Yama ptrace_scope 0 in sysctl config
+    crit: suspicious
+    conf: 0.9
+    downgrade:
+      any:
+        - id: metadata/build/ci/step::workflow-step-script
+    for: [shell]
+    if:
+      type: text
+      regex: '(?m)^\s*echo\s[^#\n]{0,30}yama[./]ptrace_scope\s*=\s*0\b[^#\n]{1,30}/etc/sysctl\.'
 
   - id: yama-ptrace-scope-sysctl-zero-text
     desc: Yama ptrace_scope sysctl 0 command text
@@ -41,6 +115,47 @@ traits:
     if:
       type: text
       regex: 'sysctl\s+(-w\s+)?kernel\.yama\.ptrace_scope\s*=\s*0\b'
+
+  # Require the dangerous pipeline as the shell API's argument, rather than
+  # pairing troubleshooting text with an unrelated nearby process launch.
+  - id: yama-ptrace-scope-tee-zero-executed
+    desc: Executes Yama ptrace_scope zero tee command
+    crit: suspicious
+    conf: 0.95
+    for: [c, cpp, python, javascript, typescript]
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|[.:])(system|popen|exec(Sync)?|getoutput)$'
+      arg:
+        index: 0
+        kind: string
+        regex: 'echo\s+["'']?0["'']?\s*\|[\w ]{0,30}\btee\s[^|\n]{0,30}/proc/sys/kernel/yama/ptrace_scope'
+
+  # Python call facts currently omit keyword values. This query binds
+  # shell=True and the literal pipeline to the same subprocess call.
+  - id: yama-ptrace-scope-tee-zero-subprocess
+    desc: Subprocess shell lowers Yama ptrace_scope
+    crit: suspicious
+    conf: 0.95
+    for: [python]
+    if:
+      type: tree-sitter
+      language: python
+      query: |
+        ((call
+          function: (attribute
+            object: (identifier) @module
+            attribute: (identifier) @method)
+          arguments: (argument_list
+            . (string) @command
+            (keyword_argument
+              name: (identifier) @keyword
+              value: (true)))) @call
+        (#eq? @module "subprocess")
+        (#match? @method "^(run|call|Popen|check_output)$")
+        (#eq? @keyword "shell")
+        (#match? @command "echo\\s+[\"']?0[\"']?\\s*\\|[\\w ]{0,30}\\btee\\s[^|\\n]{0,30}/proc/sys/kernel/yama/ptrace_scope"))
 
 composite_rules:
   - id: yama-ptrace-scope-sysctl-zero-executed
@@ -52,7 +167,7 @@ composite_rules:
     all:
       - id: yama-ptrace-scope-sysctl-zero-text
     any:
-      - id: micro-behaviors/process/create/shell/interpreter::c-system-call
+      - id: micro-behaviors/process/create/shell/command-string/system-api::c-system-call
       - id: micro-behaviors/process/create/shell/command-mode::python-os-system
       - id: micro-behaviors/process/create/subprocess/launch::python-subprocess-launch-any
       - id: micro-behaviors/process/create/shell/command-string/child-process::child-process-exec

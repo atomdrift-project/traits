@@ -39,23 +39,29 @@ composite_rules:
       - id: micro-behaviors/communications/http/client/managed::downloaddata
       - id: micro-behaviors/fs/write/file/full/bytes::writeallbytes-any
       - id: metadata/lang/source/syntax/command/launch::interaction-shell
+  # Bare WebClient fetch, file write and process launch is also how a
+  # self-updater works: a VPN or app installer downloads its setup from the
+  # vendor, checks a hash, and runs it. Only an added attack leg (hidden
+  # path, silent window, interpreter bypass) makes the chain hostile, and
+  # those rules are separate. Keep this one suspicious. DownloadFile is both
+  # the download and the write, so it can satisfy the write leg alone.
   - id: dotnet-webclient-write-execute
-    desc: .NET WebClient write and execute chain
+    desc: Nearby .NET download, write and launch API calls
+    crit: suspicious
     conf: 0.95
-    near_bytes: 1024
+    near_bytes: 2048
     all:
-      - id: micro-behaviors/communications/http/client/managed::webclient
-      - id: micro-behaviors/process/config/launch/option::dotnet-start-name-config-references
+      - id: micro-behaviors/communications/http/client/managed::dotnet-webclient-download-call
+      - id: micro-behaviors/process/create/subprocess/launch::dotnet-process-start-call
     any:
-      - id: micro-behaviors/communications/http/client/managed::dotnet-downloadfile-token
-      - id: micro-behaviors/communications/http/client/managed::downloaddata
-      - id: micro-behaviors/fs/write/file/full/string::dotnet-writealltext-token
-      - id: micro-behaviors/fs/write/file/full/bytes::dotnet-writeallbytes-token
-    needs: 2
+      - id: micro-behaviors/fs/write/file/full/string::dotnet-writealltext-call
+      - id: micro-behaviors/fs/write/file/full/bytes::dotnet-file-write-bytes-call
+      - id: micro-behaviors/communications/http/client/managed::dotnet-webclient-downloadfile-call
+    needs: 1
     unless:
       - id: objectives/evasion/masquerade/binary/loader::dotnet-template-product-identity-context
-      - id: micro-behaviors/fs/path/temp::any-temp-path
       - id: well-known/lib/ai/openai::openai-dotnet-official-library
+      - id: metadata/installer/builder/squirrel-windows::squirrel-updater-context
   - id: managed-sandbox-gated-download-launch
     desc: Managed sandbox-aware downloader launches retrieved items
     conf: 0.99
@@ -77,3 +83,25 @@ composite_rules:
       - id: micro-behaviors/process/interpreter/wsh::windows-script-host-executable-reference
       - id: micro-behaviors/fs/path/application/interpreter::powershell-executable-token
       - id: micro-behaviors/process/argument/interpreter::powershell-policy-bypass-argument
+  - id: dotnet-aes-webclient-acl-process-launcher
+    desc: Unsigned .NET HTTP/AES with ACL and process-launch references
+    # Audit assemblies contain these in independent reporting helpers.
+    downgrade:
+      any:
+        - id: well-known/dual-use/access-control/reconnaissance/peas::winpeas-current-audit-assembly
+    crit: suspicious
+    conf: 0.96
+    attack: T1105,T1222.001,T1059
+    all:
+      - id: metadata/lang/compiler/managed::dotnet-assembly
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+      - id: micro-behaviors/communications/http/client/managed::dotnet-http-client-with-aes
+      - id: micro-behaviors/process/config/launch/option::dotnet-start-name-config-references
+      - id: micro-behaviors/fs/acl::dotnet-set-access-control-reference
+      - id: micro-behaviors/process/enumerate/managed::dotnet-process-enumeration-member
+      - id: micro-behaviors/os/sysinfo/directories::temp-path-api-name
+    unless:
+      - id: metadata/signature/verified/
+      # Framework implementation libraries define these APIs themselves;
+      # servicing copies can lack an embedded Authenticode certificate.
+      - id: well-known/lib/runtime/managed/dotnet-runtime::framework-assembly-context

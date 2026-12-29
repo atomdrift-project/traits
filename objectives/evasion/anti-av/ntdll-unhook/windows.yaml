@@ -14,9 +14,9 @@ traits:
       type: text
       # Word-start only: "patch" inside SOS.dll's ntdll!KiUserExceptionDispatcher.
       regex: (?i)\b(unhook|patch)\w*.{0,40}ntdll|ntdll.{0,40}\b(unhook|patch)\w*
-    unless:
-      # Chromium InterceptionManager::PatchNtdll is Mozilla/Firefox sandbox glue,
-      # not AV unhooking.
+      not:
+        # A Chromium sandbox method name alone does not imply AV unhooking.
+        - exact: PatchNtdll
   - id: fresh-ntdll-str
     desc: Fresh ntdll copy indicator
     crit: component
@@ -98,6 +98,7 @@ composite_rules:
       - id: micro-behaviors/mem/protect/modify/api-reference::virtual-protect-import
     unless:
       - id: metadata/vendor/string::microsoft-corporation-name-reference
+
   - id: unhook-with-opaque-payload-staging
     desc: ntdll restore with opaque allocation and dynamic loading
     crit: hostile
@@ -119,17 +120,30 @@ composite_rules:
     all:
       - id: metadata/signature/absent::unsigned-pe-microsoft-version-fields
       - id: micro-behaviors/os/api-resolution/manual::knowndlls-ntdll
-      - id: micro-behaviors/os/syscall/raw::ssn-stub-runtime-memory-compare
+      - id: micro-behaviors/os/syscall/raw/indirect::ssn-stub-runtime-memory-compare
       - id: micro-behaviors/mem/alloc/virtual::x64-mov-r9d-pagerwx-virtualalloc-call
     unless:
       - id: metadata/signature/verified/platform/
 
+  - id: browser-sandbox-implementation
+    desc: Recognized browser engine implementing sandbox hooks
+    crit: exception
+    any:
+      - id: well-known/lib/ui/qt::qt-webengine-runtime-context
+      - id: well-known/lib/ui/cef::cef-browser-engine
+      - id: well-known/lib/format/abcpdf::signed-chrome-html-engine
+      - id: well-known/app/browser/brave::brave-signed-browser-binary-context
+      - id: well-known/app/browser/mozilla-firefox::firefox-product-name
+    unless: []
   - id: pe-ntdll-partial-stub-unhook
-    desc: Reads ntdll from disk to patch NtProtectVirtualMemory stub
+    desc: Clean ntdll restore markers with protection and disk-read APIs
     crit: hostile
     conf: 0.96
     attack: T1562.001,T1106
     all:
+      # Imports coexist in browsers, installers and conferencing libraries.
+      # Require independent restore evidence rather than inferring data flow.
+      - id: clean-ntdll-copy-marker
       - id: micro-behaviors/fs/path/system/library::ntdll-library-name-reference
       - id: micro-behaviors/mem/protect/modify/api-reference::nt-protect-virtual-memory-name
       - id: micro-behaviors/mem/protect/modify/api-reference::virtual-protect-import
@@ -139,16 +153,14 @@ composite_rules:
       - id: micro-behaviors/fs/file/open/call::file-create-win
       - id: micro-behaviors/mem/map::create-file-mapping-w
     unless:
+      - id: browser-sandbox-implementation
+      - id: metadata/signature/verified/tencent/
       - id: metadata/signature/verified/platform/
       - id: metadata/installer/product/
       - id: well-known/tool/sysadmin/sysinternals::process-explorer-build-identity
-      # Stock Chromium-family contexts (including CEF and Google Chrome)
-      # cover the sandbox ntdll stub reader in their own browser binaries.
-      - id: well-known/app/browser/chromium::stock-chromium-runtime-context
       # Stock Chromium sandbox maps and patches ntdll stubs in its own browser
       # binary. The intact-signature Brave browser context exempts that
       # sandbox glue, not an AV unhook.
-      - id: well-known/app/browser/brave::brave-signed-browser-binary-context
       # Stock Windows system DLLs export the API surface they implement.
       # Dump carves of kernel32 keep those exports and the same ntdll/protect
       # names, which is not an unhook of another process's ntdll.
@@ -158,3 +170,5 @@ composite_rules:
     downgrade:
       any:
         - id: well-known/lib/runtime/scripted/electron::chromium-engine-capability-context
+        - id: well-known/app/browser/chromium::stock-chromium-runtime-context
+        - id: well-known/lib/ui/qt::qt-webengine-core-signed-runtime

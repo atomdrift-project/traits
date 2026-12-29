@@ -1,0 +1,120 @@
+defaults:
+  platforms: [unix, windows]
+  # Decoded shell payloads retain their meaning in compiled-language source.
+  for: [scripts, -batch, -jcl, -applescript, -vbs, -lua, -perl, source, text, package.json]
+  attack: T1059.004
+traits:
+  - id: encoded-interactive-tcp-stdio-script-evidence
+    desc: Encoded interactive TCP shell stdio payload
+    crit: component
+    for: [scripts, -batch, -jcl, -applescript, -vbs, -lua, -perl, groovy, clojure, text, package.json]
+    conf: 0.99
+    # Require the socket-to-shell I/O coupling, not just a shell and TCP path.
+    # '+' is the form-query space representation exposed by decoded HTTP text.
+    # This identifies a payload, without claiming its carrier executes it.
+    if:
+      type: encoded
+      encoding: [base64, hex, url]
+      regex: '\b(ba)?sh[+\s]+-i[+\s]+>&[+\s]*/dev/tcp/[^"''\s+]{1,200}[+\s]+0>&1'
+    unless:
+      # Go source is scanned by the source atom below. Its quoted shell leaf
+      # must not independently convict an inert detector input string.
+      - id: metadata/parent/source::go
+      - id: metadata/package/testing/corpus/labeled::guard-command-test-row
+      # Named WAF corpus leaves, not the wider waf-request-corpus-context: the
+      # unless budget (64 rules) cannot absorb its CRS replay leaf as well.
+      - id: encoded-waf-corpus-context
+      - id: metadata/package/testing/corpus/trajectory::generated-agent-trajectory-corpus
+      - id: metadata/package/testing/presence/detector::guard-block-verdict-test-context
+  - id: encoded-interactive-tcp-stdio-source
+    desc: Encoded interactive TCP shell stdio payload
+    crit: suspicious
+    for: [source, -groovy, -clojure, -typescript]
+    conf: 0.99
+    # Require the socket-to-shell I/O coupling, not just a shell and TCP path.
+    # '+' is the form-query space representation exposed by decoded HTTP text.
+    # This identifies a payload, without claiming its carrier executes it.
+    if:
+      type: encoded
+      encoding: [base64, hex, url]
+      regex: '\b(ba)?sh[+\s]+-i[+\s]+>&[+\s]*/dev/tcp/[^"''\s+]{1,200}[+\s]+0>&1'
+    unless:
+      # WAF corpus contexts cover Python/text, outside this source atom.
+      # Retain detections in tests importing process execution APIs.
+      - id: metadata/package/testing/harness/unit::go-test-without-process-launch
+      - id: metadata/package/documentation/security-testing/methodology::reverse-shell-specific-inert-context
+      - id: metadata/catalog/pattern-rules/sigma-spl::converted-sigma-spl-document
+      - id: metadata/package/testing/presence/harness/filename::rust-tests-path-filename
+composite_rules:
+  # Keep the encoding match and its larger suppression groups in separate
+  # stages so each unless stays under the 64-rule expansion cap.
+  - id: encoded-interactive-tcp-stdio-script
+    desc: Encoded interactive TCP shell stdio payload
+    crit: suspicious
+    for: [scripts, -batch, -jcl, -applescript, -vbs, -lua, -perl, groovy, clojure, text, package.json]
+    conf: 0.99
+    all:
+      - id: encoded-interactive-tcp-stdio-script-evidence
+    unless:
+      - id: metadata/catalog/pattern-rules/sigma-spl::converted-sigma-spl-document
+      - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
+      - id: metadata/package/testing/security-tests/command::pytest-negative-command-verdict-test
+      - id: metadata/package/documentation/page::docusaurus-docs-bundle
+    downgrade:
+      scope: file-or-parent
+      any:
+        - id: metadata/package/documentation/security-testing/methodology::reverse-shell-specific-inert-context
+        - id: metadata/catalog/pattern-rules/source-table::python-pipeline-rule-docs
+  # Labelled WAF request corpus and its generator quote a shell payload as
+  # detector input. The CRS replay leaf stays out of this budget.
+  - id: encoded-waf-corpus-context
+    desc: Labelled WAF request corpus quoting an encoded shell payload
+    crit: exception
+    for: [text, python, javascript]
+    any:
+      - id: metadata/package/testing/corpus/http-requests::labeled-waf-request-corpus
+      - id: metadata/package/testing/corpus/http-requests::python-waf-request-corpus-generator
+      - id: metadata/package/testing/corpus/http-requests::waf-http-request-corpus-rows
+      - id: metadata/package/testing/corpus/http-requests::tsv-http-request-corpus-file
+  - id: encoded-interactive-tcp-stdio
+    desc: Encoded interactive TCP shell stdio payload
+    crit: suspicious
+    conf: 0.99
+    unless:
+      - id: metadata/package/testing/presence/detector::guard-block-verdict-test-context
+      - id: well-known/tool/detection/cleave::cleave-source-test-known-benign-context
+      - id: metadata/catalog/pattern-rules/source-table::python-pipeline-rule-docs
+      - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
+      - id: metadata/package/testing/harness/unit::go-test-without-process-launch
+    downgrade:
+      scope: file
+      any:
+        # CRS replay records (EVAL/compact JSON) quote the payload as detector input.
+        - id: metadata/package/testing/corpus/http-requests::crs-json-request-records
+    any:
+      - id: encoded-interactive-tcp-stdio-script
+      - id: encoded-interactive-tcp-stdio-source
+  - id: encoded-interactive-tcp-stdio-payload
+    desc: Encoded TCP shell with callback endpoint
+    crit: hostile
+    conf: 0.99
+    near_bytes: 256
+    # The required encoded-interactive-tcp-stdio leg already carries the shared
+    # detector, cleave, pipeline, defenseclaw and go-test suppressors. Only the
+    # labelled corpus row is additional here.
+    unless:
+      - id: metadata/package/testing/corpus/labeled::guard-command-test-row
+      - id: metadata/package/testing/corpus/http-requests::crs-json-request-records
+    all:
+      - id: encoded-interactive-tcp-stdio
+    any:
+      - id: reverse-shell-shell-encoded
+      # Reuse the numeric-port path observation for hostname callbacks too.
+      - id: micro-behaviors/communications/socket/tcp::dev-tcp-path
+    downgrade:
+      # The quoted command is also scanned as a shell member of its source file.
+      scope: file-or-parent
+      any:
+        - id: objectives/command-and-control/reverse-shell/dev-tcp/literal::dev-tcp-inert-display-context
+        - id: metadata/catalog/pattern-rules/source-table::python-pipeline-rule-docs
+        - id: metadata/package/documentation/security-testing/methodology::reverse-shell-specific-inert-context

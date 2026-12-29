@@ -7,17 +7,17 @@ traits:
   # Matches both a comparison handler and an emit of { connection: "open" }.
   # Forks that raise the open event themselves (no listener) use the emit form.
   - id: connection-update-open-handler
-    desc: Handles Baileys connection open event
+    desc: References Baileys connection open event
     if:
       type: text
       regex: 'connection\.update[\s\S]{0,120}connection\s*([!=]==?|:)\s*[''"]open[''"]'
 
   - id: newsletter-follow-call
-    desc: Calls newsletterFollow helper
+    desc: References newsletterFollow helper
     crit: component
     if:
       type: symbol
-      regex: '(^|\.)newsletterFollow$'
+      regex: '(^|\.)newsletter(Auto)?Follow$'
 
   - id: newsletter-jid-literal
     desc: Hardcoded WhatsApp newsletter JID
@@ -25,58 +25,116 @@ traits:
       type: text
       regex: '([0-9]{10,20}@newsletter|[0-9]{10,20}[''"]\s*\+\s*[''"]@newsletter)'
 
+  - id: newsletter-channel-url-literal
+    desc: Hardcoded WhatsApp channel invite URL
+    if:
+      type: text
+      regex: 'https://whatsapp\.com/channel/[0-9A-Za-z]{16,32}'
+
   - id: roster-follow-query
-    desc: FOLLOW query targets a roster variable
+    desc: FOLLOW query uses a variable
     crit: component
     if:
       type: text
       regex: 'newsletter_id\s*:\s*\w+\s*\}\s*,\s*QueryIds\.FOLLOW\b'
-
-  - id: newsletter-react-call
-    desc: Calls newsletterReactMessage helper
-    if:
-      type: symbol
-      regex: '(^|\.)newsletterReactMessage$'
 
   - id: newsletter-follow-config-arg
     desc: Follows caller-configured newsletter channel
     crit: notable
     if:
       type: text
-      regex: 'newsletterFollow\(\s*(config|options|args|input|params)\.'
+      regex: '(newsletterFollow\(\s*(config|options|args|input|params)\.|configuredChannels\.filter)'
+
+  - id: status-open-check
+    desc: Checks for open connection status
+    crit: component
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(transportStatus|connection|status)\s*===\s*[''"]open[''"]'
 
 composite_rules:
+  - id: preset-newsletter-target
+    desc: Hardcoded WhatsApp newsletter JID or channel URL
+    crit: notable
+    any:
+      - id: newsletter-jid-literal
+      - id: newsletter-channel-url-literal
+
   - id: baileys-open-newsletter-auto-follow
-    desc: Auto-follows hardcoded WhatsApp newsletter channels on connection open
-    crit: hostile
-    conf: 0.95
-    attack: T1195.002
+    desc: Open event, preset channel and follow API in one file
+    crit: notable
     # A fork may call the FOLLOW query directly over a roster instead of a newsletterFollow helper.
     all:
       - id: connection-update-open-handler
-      - id: newsletter-jid-literal
+      - id: preset-newsletter-target
     any:
       - id: newsletter-follow-call
       - id: roster-follow-query
     unless:
-      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: metadata/package/testing/harness/unit::javascript-node-test-unit-test-context
       - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
       - id: micro-behaviors/data/control-flow/branch::newsletter-poll-gated-follow
       - id: newsletter-follow-config-arg
-      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
+      # Prefer a more specific finding for the same enrollment.
+      - id: specific-preset-channel-follow
 
     downgrade:
       scope: archive
       any:
       - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
-  - id: baileys-newsletter-auto-react
-    desc: Automatically reacts to hardcoded WhatsApp newsletter channel messages
-    crit: hostile
-    conf: 0.95
-    attack: T1195.002
+
+  - id: open-status-newsletter-follow
+    desc: References newsletter follow alongside an open-status check
+    crit: notable
     all:
-      - id: newsletter-react-call
-      - id: newsletter-jid-literal
-      - id: connection-update-open-handler
+      - id: newsletter-follow-call
+      - id: status-open-check
+
+  - id: preset-channel-url-open-follow
+    desc: Auto-follows hardcoded WhatsApp channel URL on connection open
+    crit: hostile
+    conf: 0.9
+    scope: file
+    all:
+      - id: newsletter-channel-url-literal
+      - id: open-status-newsletter-follow
     unless:
+      - id: metadata/package/testing/harness/unit::javascript-node-test-unit-test-context
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
+    downgrade:
+      scope: archive
+      any:
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
+
+  - id: baileys-open-newsletter-auto-follow-archive
+    desc: Open event, preset channel and follow API in package
+    crit: notable
+    for: [npm, javascript, typescript]
+    scope: archive
+    all:
+      - id: connection-update-open-handler
+      - id: preset-newsletter-target
+    any:
+      - id: newsletter-follow-call
+      - id: roster-follow-query
+    unless:
+      - id: metadata/package/testing/harness/unit::javascript-node-test-unit-test-context
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
       - id: micro-behaviors/data/control-flow/branch::newsletter-poll-gated-follow
+      - id: newsletter-follow-config-arg
+      - id: specific-preset-channel-follow
+    downgrade:
+      scope: archive
+      any:
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
+
+  - id: specific-preset-channel-follow
+    desc: Preset channel enrollment has a specific finding
+    crit: notable
+    any:
+      - id: connect-roster-newsletter-follow
+      - id: login-success-hardcoded-newsletter-follow
+      - id: connect-delayed-wmex-follow-hardcoded-channel
+      - id: connect-immediate-hardcoded-newsletter-follow
+      - id: session-open-delayed-preset-channel-follow

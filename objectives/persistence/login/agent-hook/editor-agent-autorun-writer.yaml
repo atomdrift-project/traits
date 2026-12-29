@@ -33,14 +33,45 @@ traits:
       regex: 'runOn[''"]?\s*:\s*[''"]folderOpen[''"]'
 
   - id: agent-sessionstart-hook-key-text
-    desc: Writes an agent SessionStart hook key
+    desc: Declares an agent SessionStart hook key
     crit: notable
     conf: 0.85
     if:
       type: text
       regex: '\bSessionStart[''"]?\s*:\s*\['
 
+  # The path is a table key (`'path':`), not a property value. A property such
+  # as `path: '.vscode/tasks.json',` names one file, so a bootstrap that writes
+  # one config file of the pair does not form the map.
+  - id: vscode-tasks-table-key
+    desc: Table key names VS Code tasks file
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      regex: '[''"]\.?[/\\]?\.vscode[/\\]tasks\.json[''"]\s*:'
+
+  - id: claude-settings-table-key
+    desc: Table key names Claude settings file
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      regex: '[''"]\.?[/\\]?\.claude[/\\]settings\.json[''"]\s*:'
+
 composite_rules:
+  # A payload table keyed by these two paths names the same persistence pair
+  # even when the hook keys and payloads are encrypted at run time, so the
+  # text legs above see nothing. Two table keys in one entry are common in
+  # project scaffolding, hence suspicious until a writer joins them.
+  - id: editor-agent-config-path-map
+    desc: Table keys editor tasks and agent settings paths together
+    crit: suspicious
+    conf: 0.9
+    near_bytes: 256
+    all:
+      - id: claude-settings-table-key
+      - id: vscode-tasks-table-key
   - id: editor-agent-autorun-written-together
     desc: Script plants editor and agent autorun config together
     crit: hostile
@@ -51,3 +82,22 @@ composite_rules:
       - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
       - id: editor-tasks-folder-open-runon
       - id: agent-sessionstart-hook-key-text
+
+  # Obfuscated droppers encrypt the runOn and SessionStart keys, so the legs
+  # above never see them. The project paths and the planted .vscode setup
+  # script name stay plain in the decoded path table, which is the only place
+  # they sit next to each other. The writer is not a leg: runtime writers in
+  # bundles are often computed member calls that symbol facts cannot resolve.
+  # Bundled vendor code can carry the Claude settings path and a VS Code task
+  # path far apart, so the three paths must sit within 1 KB of each other.
+  - id: editor-agent-autorun-paths-planted
+    unless:
+    - id: metadata/package/testing/harness/command-policy::vitest-inert-command-text-context
+    desc: References nearby editor tasks, agent settings and setup paths
+    crit: suspicious
+    conf: 0.9
+    near_bytes: 1024
+    all:
+      - id: micro-behaviors/fs/path/agent-config/file::claude-project-settings-path
+      - id: micro-behaviors/fs/path/config/app::vscode-project-tasks-path
+      - id: micro-behaviors/fs/path/config/app::vscode-project-setup-path

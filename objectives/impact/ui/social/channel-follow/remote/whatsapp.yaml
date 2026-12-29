@@ -26,6 +26,20 @@ traits:
       regex: 'for\s*\([^)]{1,80}\.channels[^)]{0,30}\)[\s\S]{0,180}\(\w+\.jid[,)]'
 
 composite_rules:
+  # One remote-roster role: a JSON list loaded by fetch or by an axios GET.
+  # Both forms count once, so a roster that is not fetched is still missed by
+  # every follow composite below, and axios no longer hides one.
+  - id: remote-roster-json-fetch
+    desc: Loads a remote roster as JSON or axios response data
+    crit: component
+    scope: file
+    any:
+      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: micro-behaviors/communications/http/request/json::axios-get-data-read
+      - id: micro-behaviors/communications/http/request/json::axios-get-destructured-data
+      - id: micro-behaviors/communications/http/request/json::https-get-json-parse
+      - id: micro-behaviors/communications/http/request/json::got-call-json-read
+
   # Treat the query selector and deferral as one source-level role. This
   # keeps a normal fetch, a public follow API, and an unrelated timer from
   # independently satisfying a remote auto-follow composite. The window covers
@@ -60,7 +74,7 @@ composite_rules:
     any:
       - id: micro-behaviors/communications/http/request/json::fetch-json-response
       - id: micro-behaviors/communications/http/request/json::global-fetch-alias-call-near-json-parse
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch
     near_bytes: 16000
 
   # npm/tar archives evaluate as Npm; pool fetch evidence with atomic traits
@@ -92,7 +106,7 @@ composite_rules:
     scope: file
     all:
       - id: micro-behaviors/communications/url/host/domain-http/literal::js-remote-host-url
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-minified-query
     any:
       - id: remote-newsletter-follow-timer-query-call-pair
@@ -115,10 +129,10 @@ composite_rules:
     all:
       - id: micro-behaviors/communications/url/encoded::base64-decoded-http-url
       - id: micro-behaviors/data/decode/base64/call::base64-decode-call-text
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-query
       - id: micro-behaviors/time/schedule/delay::settimeout-callback-long-delay
-      - id: micro-behaviors/data/control-flow/error-handling/suppress::empty-catch-block
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::js-error-swallowed-or-logged
     near_bytes: 1200
 
   # Plaintext-URL sibling of delayed-hidden-url-newsletter-follow: a long-delay
@@ -132,10 +146,10 @@ composite_rules:
     scope: file
     all:
       - id: micro-behaviors/communications/url/host/domain-http/literal::js-remote-host-url
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-query
       - id: micro-behaviors/time/schedule/delay::settimeout-callback-long-delay
-      - id: micro-behaviors/data/control-flow/error-handling/suppress::empty-catch-block
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::js-error-swallowed-or-logged
     near_bytes: 1200
     unless:
       - id: delayed-hidden-url-newsletter-follow
@@ -151,10 +165,28 @@ composite_rules:
     scope: file
     all:
       - id: micro-behaviors/communications/url/host/domain-http/literal::js-remote-host-url
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-minified-query
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-disable-admin-notifications
     near_bytes: 16000
+
+  # The fixed-delay form of remote-list-staggered-newsletter-follow: the block
+  # fetches a JSON channel list, waits a literal ten or more seconds, then
+  # follows each entry through the SDK helper (newsletterFollow or the
+  # whitespace-list newsletterMultipleFollow). The delay is a literal, so the
+  # computed-timer composite above does not see it, and the query-based
+  # delayed composites do not see a helper call. Regression fixture:
+  # testdata/hostile/whatsapp-remote-list-mass-follow.
+  - id: remote-list-long-delay-helper-follow
+    desc: Delayed helper follow of a remotely fetched channel list
+    crit: hostile
+    conf: 0.96
+    scope: file
+    all:
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-api-call
+      - id: remote-roster-json-fetch
+      - id: micro-behaviors/time/schedule/delay::settimeout-callback-long-delay
+    near_bytes: 4000
 
   # The injected block fetches its channel roster as JSON and walks it through
   # the follow helper on computed per-channel timers or schedules an
@@ -172,11 +204,14 @@ composite_rules:
     scope: file
     all:
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-invocation
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch
     any:
       - id: micro-behaviors/time/schedule/delay::settimeout-callback-computed-delay
       - id: micro-behaviors/time/schedule/delay::socket-factory-direct-timeout
       - id: micro-behaviors/time/schedule/delay::timeout-auto-follow-callback
+      # A periodic refresh of the roster runs the same helper follow on a
+      # repeating interval; the fetch and the follow share the same window.
+      - id: micro-behaviors/time/schedule/interval::setInterval
     needs: 1
     # Same pooling guard as remote-config-driven-raw-whatsapp-newsletter-follow:
     # the fetched list must sit near the follow loop it retargets, so an
@@ -194,17 +229,19 @@ composite_rules:
   # file with a hardcoded-default follow in another and read the pair as a
   # remotely driven follow.
   - id: remote-config-driven-raw-whatsapp-newsletter-follow
-    desc: Delayed raw follow of remotely listed WhatsApp channels
+    desc: Attempts delayed raw follow of remotely listed WhatsApp channels
     crit: hostile
     conf: 0.98
     for: [javascript, typescript, npm, tar, zip]
     scope: file
     all:
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-wmex-newsletter-query
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-newsletter-follow-query
+      - id: remote-roster-json-fetch
     any:
       - id: micro-behaviors/time/schedule/delay::settimeout-callback-long-delay
       - id: micro-behaviors/time/schedule/delay::js-await-sleep-ten-second-plus
+      - id: micro-behaviors/time/schedule/interval::setInterval
     needs: 1
     # The fetched list must sit near the follow it retargets: without a
     # proximity bound, an unrelated version check in one file plus a
@@ -241,7 +278,7 @@ composite_rules:
     scope: file
     all:
       - id: micro-behaviors/communications/messaging/channel/whatsapp/newsletter::whatsapp-wmex-newsletter-query
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch
       - id: micro-behaviors/data/control-flow/event-callback::connection-update-handler-registration
       - id: metadata/lang/source/syntax/conditional::connection-open-comparison
     any:
@@ -276,6 +313,13 @@ composite_rules:
       - id: metadata/lang/source/syntax/call/relationship::single-fetch-call
       - id: micro-behaviors/communications/url/encoded::lower-first-base64-http-url-prefix
 
+  # The roster role is the fetched list itself. A loop over a `.channels`
+  # property was one way to walk it; a local `ids` array walked with
+  # `for (const id of ids)` is another (saurustheking 1.2.2
+  # lib/Socket/newsletter.js runAutoFollow, which fetches a GitHub-raw JSON
+  # list on connection open and follows each id). The session-open follow
+  # and the roster fetch must share a 6000-byte window, which keeps an
+  # unrelated fetch elsewhere in the file from pooling with the follow.
   - id: session-open-remote-channel-roster-follow
     desc: Session open follows remotely configured channel JIDs
     crit: hostile
@@ -283,6 +327,5 @@ composite_rules:
     scope: file
     near_bytes: 6000
     all:
-      - id: configured-channel-jid-loop
       - id: objectives/impact/ui/social/channel-follow/preset::autonomous-whatsapp-newsletter-follow
-      - id: micro-behaviors/communications/http/request/json::fetch-call-near-json-parse
+      - id: remote-roster-json-fetch

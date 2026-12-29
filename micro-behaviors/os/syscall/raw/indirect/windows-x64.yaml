@@ -1,0 +1,231 @@
+defaults:
+  for:
+    - pe
+    - dll
+  platforms:
+    - windows
+  attack: T1106
+  mbc: F0004
+traits:
+  - id: syscall-ret-gadget
+    desc: syscall;ret byte sequence usable as a gadget
+    crit: notable
+    conf: 0.8
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: 0f 05 c3
+  - id: ssn-stub-validation
+    desc: Syscall stub signature check (4C/B8)
+    crit: notable
+    conf: 0.9
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      # cmp dword [rdi], 0xB8D18B4C uses opcode 81. Preserve the
+      # earlier byte-compare spelling while admitting this compiler form.
+      pattern: (80|81) 3? 4C 8B D1 B8
+# Runtime variant: instead of an inline cmp/mov stub check, the code loads
+# candidate bytes (movzx) and compares them against the stub prologue
+# constants (0x4C at offset 0, 0xB8 at offset 3) before reading the SSN at
+# +4 — the byte-compare shape used when walking a resolved ntdll stub.
+  - id: ssn-stub-runtime-bytecheck
+    desc: Runtime byte-check of syscall stub prologue
+    crit: notable
+    conf: 0.9
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: 0f b6 0? 83 f8 4c [0-24] 0f b6 4? 03 3d b8
+# Compiler variant that compares the four ntdll stub bytes directly in
+# memory (4C 8B D1 B8) before extracting the syscall service number.
+  - id: ssn-stub-runtime-memory-compare
+    desc: Runtime memory-check of syscall stub prologue
+    crit: notable
+    conf: 0.94
+    arch:
+      - x86-64
+    size_max: 25000000
+    if:
+      type: hex
+      section: .text
+      pattern: '(80|41 80) (38|39|3A|3B|3E|3F|79 00) 4C [0-8] (80|41 80) (78|79|7A|7B|7E|7F) 01 8B [0-8] (80|41 80) (78|79|7A|7B|7E|7F) 02 D1 [0-8] (80|41 80) (78|79|7A|7B|7E|7F) 03 B8'
+  - id: ssn-stub-runtime-memory-compare-indexed
+    desc: Indexed memory check of syscall prologue
+    crit: notable
+    conf: 0.94
+    arch:
+      - x86-64
+    size_max: 25000000
+    if:
+      type: hex
+      section: .text
+      pattern: 41 80 F9 4C [0-8] 80 79 01 8B [0-8] 80 79 02 D1 [0-8] 41 80 F8 B8
+  - id: shellcode-ssn-stub-memory-compare
+    desc: Shellcode checks ntdll syscall stub prologue
+    crit: notable
+    conf: 0.94
+    for: [shellcode, dos_com]
+    arch: [x86-64]
+    size_max: 5000000
+    if:
+      type: hex
+      pattern: '(80|41 80) (38|39|3A|3B|3E|3F|79 00) 4C [0-8] (80|41 80) (78|79|7A|7B|7E|7F) 01 8B [0-8] (80|41 80) (78|79|7A|7B|7E|7F) 02 D1 [0-8] (80|41 80) (78|79|7A|7B|7E|7F) 03 B8'
+  - id: shellcode-halos-gate-neighbor-search
+    desc: Shellcode steps 0x20 bytes across stubs
+    crit: component
+    conf: 0.94
+    for: [shellcode, dos_com]
+    arch: [x86-64]
+    size_max: 5000000
+    if:
+      type: hex
+      pattern: '41 B9 20 00 00 00 [0-16] (49|4B) 8D (04|0C|14|1C) [0-64] 49 83 C1 20'
+  - id: shellcode-peb-fnv1a-walk
+    desc: Shellcode walks PEB with FNV-1a prime
+    crit: notable
+    conf: 0.94
+    for: [shellcode, dos_com]
+    arch: [x86-64]
+    size_max: 5000000
+    if:
+      type: hex
+      pattern: '65 48 8B ?? 25 60 00 00 00 [0-128] 69 ?? 93 01 00 01'
+  # Stack-needle variant: writes the 3-byte x64 ntdll syscall prologue
+  # (`4C 8B D1`, `mov r10, rcx`) into a stack buffer before comparing it
+  # against a resolved Nt* export to detect user-mode hooks.
+  - id: ssn-stub-prologue-stack-needle
+    desc: Stack-built 4C 8B D1 syscall prologue needle
+    crit: notable
+    conf: 0.94
+    arch:
+      - x86-64
+    size_max: 25000000
+    if:
+      type: hex
+      section: .text
+      pattern: '66 C7 (44 24|45) ?? 4C 8B [0-8] C6 (44 24|45) ?? D1'
+  # This arithmetic sequence by itself is not a syscall search: ordinary
+  # optimized code also increments and wraps registers by 0x20/0xE0. Keep it
+  # as supporting evidence; the hostile composite requires independent stub
+  # validation and a runtime syscall-gadget search.
+  - id: halos-gate-neighbor-stub-search
+    desc: Register arithmetic uses 0x20 and 0xE0
+    crit: component
+    conf: 0.96
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: (83|48 83|49 83) (c0|c1|c2|c3|c4|c5|c6|c7) 20 [0-8] (83|48 83|49 83) (c0|c1|c2|c3|c4|c5|c6|c7) e0 [0-32] (03|0f b7)
+# Hunting for a `syscall; ret` gadget by scanning memory and comparing
+# loaded bytes against the opcode constants (0x05, then 0xC3) — the runtime
+# analogue of an inline 0F 05 C3 sequence, used to build indirect syscalls.
+  - id: syscall-gadget-byte-scan
+    desc: Byte-scan for syscall;ret gadget constants
+    crit: notable
+    conf: 0.85
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: 83 f8 05 75 [0-12] 0f b6 4? 0? [0-1] 3d c3 00 00 00
+# Compiler variant that scans candidate addresses by comparing each opcode
+# byte in memory against the complete `0F 05 C3` syscall-return sequence.
+  - id: syscall-gadget-runtime-memory-compare
+    desc: Runtime memory-scan for syscall-return gadget
+    crit: notable
+    conf: 0.92
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: 80 38 0F [0-8] 80 78 01 05 [0-8] 80 78 02 C3
+  - id: syscall-instruction-runtime-memory-compare-indexed
+    desc: Runtime indexed scan for syscall opcode
+    crit: component
+    conf: 0.92
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: '(80|4? 80) 3C ?? 0F [0-8] (80|4? 80) 7C ?? 01 05'
+  - id: syscall-instruction-runtime-memory-compare-branched
+    desc: Runtime branched scan for syscall opcode
+    crit: component
+    conf: 0.92
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: '(80|4? 80) (38|39|3A|3B|3E|3F) 0F (74|75) ?? [0-4] (80|4? 80) 3C ?? 05'
+  # MSVC register-hoisted FindSyscallGadget: compares bytes[i]==0x0F, bytes[i+1]==0x05
+  # (often hoisted into a callee-saved reg), bytes[i+2]==0xC3, and skips E9 JMP hooks.
+  - id: syscall-gadget-hook-skip-scan
+    desc: Memory scan for syscall;ret skipping hooks
+    crit: notable
+    conf: 0.94
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: '(80|41 80|45 80) (38|39|3A|3B|3C ??) 0F 75 [1-16] (38|39|44 38|45 38|80 3? 05) ?? 75 [1-32] (80|41 80) (38|39|3A|3B) C3 74 [1-48] (80|41 80|45 80) (38|39|3A|3B|3C ??) E9'
+  - id: x64-syscall-trampoline-dispatch
+    desc: x64 indirect syscall trampoline dispatch
+    crit: notable
+    conf: 0.94
+    arch:
+      - x86-64
+    size_max: 5000000
+    if:
+      type: hex
+      section: .text
+      pattern: '4C 8B D2 [0-48] 0F B7 (40|41|42|43|46|47) ?? 4C 8B (1B|03|13|3B) 41 FF (D3|E3)'
+# Store-needle variant: the code writes the `0F 05 C3` opcode bytes to a stack
+# slot as an immediate (mov dword [rsp/rbp+x], 0x??C3050F), then compares a
+# resolved Nt* export's body against it to find the in-ntdll gadget. Per-API
+# wrappers repeat the store once per wrapped function, so several copies mark
+# an indirect-syscall table rather than a stray instruction encoding.
+  - id: syscall-ret-needle-stack-immediates
+    desc: Repeated stack-stored syscall;ret search needles
+    crit: notable
+    conf: 0.95
+    arch:
+      - x86-64
+    count_min: 3
+    if:
+      type: hex
+      section: .text
+      pattern: C7 4? [1-2] 0F 05 C3
+composite_rules:
+  - id: syscall-instruction-runtime-memory-compare
+    desc: Runtime indexed scan for syscall opcode
+    crit: notable
+    conf: 0.92
+    arch:
+      - x86-64
+    size_max: 5000000
+    any:
+      - id: syscall-instruction-runtime-memory-compare-indexed
+      - id: syscall-instruction-runtime-memory-compare-branched

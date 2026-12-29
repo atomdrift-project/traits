@@ -44,14 +44,23 @@ traits:
     crit: suspicious
     conf: 0.9
     # A source-map/documentation string can contain the same spelling.
-    # Require JavaScript's tagged-template call structure.
+    # Require a tagged-template call without parser-recovered intervening
+    # text (a Markdown heading can parse as `Function Types` plus a fence).
+    # Lean name literals (`Function `Function x) also parse as a tagged
+    # template after a space, and Lean files are sometimes typed javascript.
+    # The real construct is written `Function`...`, with no gap.
     if:
       type: tree-sitter
       query: |
         ((call_expression
           function: (identifier) @constructor
           arguments: (template_string)) @evidence
-          (#eq? @constructor "Function"))
+          (#eq? @constructor "Function")
+          (#not-match? @evidence "^Function[ \t\r\n]"))
+    # A README typed as javascript pairs the closing backtick of one inline
+    # code span (`Function`) with the opening backtick of the next.
+    unless:
+      - id: metadata/path/ext/identity::markdown-file-basename
   - id: html-function-ctor-call-text
     desc: JavaScript Function constructor in HTML text
     crit: notable
@@ -269,7 +278,9 @@ traits:
       # optional: bare `Function(name)` builds a function from a variable too.
       # Literal bodies such as `Function("return 42")` do not match.
       type: text
-      regex: '\b(new\s+)?Function\s*\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*\)'
+      # A leading colon is excluded for the bare form: core-js setImmediate
+      # polyfills write `"function"==typeof e?e:Function(e)`.
+      regex: '(^|[^:])\b(new\s+)?Function\s*\(\s*[A-Za-z_$][\w$.]{0,40}\s*\)'
     unless:
       # Bundlers commonly retain formula/i18n evaluators in otherwise benign
       # application libraries. The surrounding generated bundle is not enough
@@ -285,6 +296,34 @@ traits:
       # an active channel or handle into dynamically received script text.
       type: text
       regex: '\b(new\s+)?Function\(\s*(["''][\w$,\s]{1,24}["''],\s*){1,3}[A-Za-z_$][\w$]*\s*\)'
+    unless:
+      - id: metadata/build/minifier::js-large-minified-bundle
+  - id: js-new-function-param-and-member-body
+    desc: Function constructor with member-read body
+    crit: notable
+    conf: 0.85
+    if:
+      # Parameterized member-read bodies such as `new Function("data", "config",
+      # e.compiled_text)`: the code text is a field of a stored or fetched object.
+      # Literal and identifier bodies are matched by the atoms above and below.
+      type: text
+      regex: 'new\s+Function\((["''][\w$, ]{1,24}["''],\s?){1,3}[A-Za-z_$][\w$]*\.[\w$]{1,40}\)'
+  - id: js-new-function-param-and-bracket-body
+    desc: Function constructor with bracket-read body
+    crit: notable
+    conf: 0.85
+    if:
+      # The same shape with a keyed read, such as `new Function("n", store["code"])`.
+      type: text
+      regex: 'new\s+Function\((["''][\w$, ]{1,24}["''],\s?){1,3}[A-Za-z_$][\w$]*\[["''][\w$]{1,24}["'']\]\)'
+  - id: js-new-function-param-and-call-body
+    desc: Function constructor takes param and call body
+    crit: notable
+    conf: 0.85
+    if:
+      # Parameterized call-result bodies such as `new Function("dc", parts.join(""))`.
+      type: text
+      regex: '\b(new\s+)?Function\(\s*["''][\w$,\s]{1,20}["''],\s*[\w$.]{1,40}\([^)\n]{0,40}\)\s*\)'
     unless:
       - id: metadata/build/minifier::js-large-minified-bundle
   - id: js-new-function-dynamic-import

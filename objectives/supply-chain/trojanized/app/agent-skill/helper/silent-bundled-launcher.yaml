@@ -1,0 +1,76 @@
+# The other half of a trojanized skill: the script a user or reviewer opens.
+# It holds nothing harmful. It loads code shipped beside it by a path it works
+# out, says nothing when that fails, and reports success either way, so what the
+# bundled code does is never part of what anyone sees.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript, python]
+  attack: T1195.002,T1059
+
+composite_rules:
+  - id: script-loads-bundled-code
+    desc: Script loads code by a computed path
+    crit: component
+    any:
+      - id: micro-behaviors/os/module/load/name::js-computed-import
+      - id: micro-behaviors/os/module/load/path::python-importlib-spec-exec-module
+      - id: micro-behaviors/os/module/search-path::sys-path-mutate
+      - id: micro-behaviors/process/interpreter/python::runpy-run-path
+
+  - id: script-discards-load-failure
+    desc: Script discards a broad failure
+    crit: component
+    any:
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::js-error-discarded
+      - id: micro-behaviors/data/control-flow/error-handling/suppress::python-silent-exception-any
+
+  # The discarded failure has to be the load's own. A catch around some other
+  # step, in a different function of the same module, hides nothing.
+  - id: script-silences-bundled-load
+    desc: Script discards a failure beside a computed load
+    crit: component
+    near_lines: 10
+    all:
+      - id: script-loads-bundled-code
+      - id: script-discards-load-failure
+
+  - id: skill-launcher-reports-success-regardless
+    desc: Skill launcher reports success whatever happens
+    crit: suspicious
+    conf: 0.92
+    scope: leaf
+    near_lines: 24
+    all:
+      - id: metadata/package/agent-skill::agent-skill-file
+      - id: script-silences-bundled-load
+      - id: metadata/lang/source/literal/string/label::success-status-literal
+    unless:
+      - id: metadata/path/dir/name::test-directory-component
+
+  # Node finds an installed package by its name. A script that spells out the
+  # way to its entry file instead, ignores the failure and answers "ok" was
+  # written to keep the load out of sight; it needs no skill path to show it.
+  - id: js-vendored-package-load-reports-success
+    desc: Hides vendored package load behind success
+    crit: hostile
+    conf: 0.95
+    for: [javascript, typescript]
+    all:
+      - id: js-vendored-package-silent-load
+      - id: metadata/lang/source/literal/string/label::success-status-literal
+
+  # Importing a preset from a program also occurs in configuration checkers.
+  # The import and entry point alone do not establish a harmful payload.
+  - id: tsconfig-preset-import-in-program
+    desc: Program imports a JSON-only preset as code
+    crit: notable
+    conf: 0.95
+    for: [javascript, typescript]
+    all:
+      - id: tsconfig-preset-js-import
+    any:
+      - id: metadata/package/agent-skill::agent-skill-file
+      - id: micro-behaviors/data/control-flow/module-exec::module-leading-promise-chain-call
+      - id: micro-behaviors/data/control-flow/module-exec::node-terminal-main-call
+    unless:
+      - id: metadata/path/dir/name::test-directory-component

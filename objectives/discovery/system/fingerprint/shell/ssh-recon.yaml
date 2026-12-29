@@ -14,7 +14,14 @@ traits:
     if:
       type: text
       exclude_comments: true
-      regex: '(?m)(^|[''"`][ \t]*)(/usr/bin/|/bin/)?(id(\s+-[A-Za-z]+)?|whoami)[ \t]*[;&|]'
+      # Quotes inside words (d'id&entificadors) are not shell openers.
+      # Require a following command rather than a bare separator.
+      regex: '(?m)(^|[\s=(][''"`])[ \t]*(/(usr/)?bin/)?(id(\s+-\w+)?|whoami)[ \t]*[;&|]+[ \t]*[\w./-]+;?'
+    not:
+      # Java record ObjectMethods.bootstrap descriptor (`id;width;height`, `id;displayName`).
+      - regex: '\bid;([a-z]+[A-Z]|[a-z]+;)'
+      # Schema/field alternation such as `id || name`.
+      - regex: '\bid[ \t]*\|\|[ \t]*name\b'
 
     for: [scripts, source, binaries, -beam, -wasm, -static-lib, -python, -javascript, -typescript]
   - id: shell-chain-leading-id-cmd-string
@@ -55,13 +62,19 @@ traits:
       # a compact `;id;cmd` chain, and the field-list shape scored benign
       # bundles. Spaced mid-chains (`; id ;`) are covered by
       # shell-chain-mid-id-cmd below.
-      regex: '(&lt)?(\|\|?|&&?|;)[ \t]*((/usr)?/bin/)?(id(\s+-\w+)?|whoami)\b([ \t]*[&|''"`\r\n2]\S?|$)'
+      regex: '[;&|]{1,2}[ \t]*(/(usr/)?bin/)?(id|whoami)\b([ \t]*[&|''"`\r\n2]\S{0,16}|$)'
     # Exclude pipe-delimited option lists/union types (`tree | id | wnd`) and
     # single-ampersand string concatenation/bitwise expressions (`"mode " & id`),
     # while preserving `; id`, `&& id`, `|| id`, `| id -u`, and `/usr/bin/id`.
-    # Consume the entity prefix so only the HTML tag spelling is filtered.
+    # Consume enough suffix text to distinguish entities from `;id&ls`.
     not:
-      - regex: '^&lt;id&'
+      # Entity fragments (`;id&quot;`) are not shell commands, including
+      # when embedded in native binaries.
+      - regex: '&(gt|lt|amp);'
+      - regex: '&(quot|apos);'
+      - regex: '&#(x[0-9a-fA-F]{1,6}|[0-9]{1,7});'
+      # A dotted JS template interpolation is not a shell parameter name.
+      - regex: '^;[ \t]+id[ \t]+[''"`]\$\{[^}]{1,12}\.[^}]{1,12}\}'
       # Rust closure parameter `|&&id| ...`.
       - regex: '^&&id\s*\|'
       - regex: '(^|[^|])\|\s*id(\s*\||$)'
@@ -78,12 +91,27 @@ traits:
       # JavaScript logical-or expression (`ep.name || id || 'label'`).
       - regex: '^\|\|[ \t]*id[ \t]*\|\|'
 
-    for: [scripts, source, binaries, -beam, -wasm, -static-lib, -python, -javascript, -typescript]
+    for: [scripts, source, binaries, -beam, -wasm, -static-lib, -python, -javascript, -typescript, -rust]
+  # Keep flag-bearing commands separate to bound both regexes.
+  - id: shell-chain-trailing-id-flag-command
+    desc: Chained id command with option
+    crit: component
+    conf: 0.92
+    attack: T1033
+    for: [scripts, source, binaries, -beam, -wasm, -static-lib, -python, -javascript, -typescript, -rust]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[;&|]{1,2}[ \t]*(/(usr/)?bin/)?id[ \t]+-\w+([ \t]*[&|''"`\r\n2]|$)'
+    not:
+      - regex: '^&[ \t]*id\b'
   - id: shell-chain-trailing-id-cmd-string
     desc: Chained id or whoami shell command
     crit: component
     conf: 0.92
-    for: [python, javascript, typescript]
+    for: [python, javascript, typescript, rust]
+    # Rust boolean expressions may end with `&& id` on their own line.
+    # Require a parsed string, as for Python and JavaScript.
     if:
       type: literal
       exclude_docstrings: true
@@ -120,10 +148,11 @@ traits:
     if:
       type: text
       exclude_comments: true
-      # Space required after the separator: this restores the spaced
-      # mid-chain form the trailing trait no longer admits, and cannot match
-      # minified code, which never carries spaces between statements.
-      regex: '[;&|][ \t]+(/usr/bin/|/bin/)?(id(\s+-[A-Za-z]+)?|whoami)[ \t]*;'
+      # Bundled JavaScript can retain spaces: `entry.name.trim() || id;`
+      # is a default expression, not a single-pipe shell command.
+      regex: '[;&|]{1,2}[ \t]+(/(usr/)?bin/)?(id(\s+-[A-Za-z]+)?|whoami)[ \t]*;'
+    not:
+      - regex: '^\|\|[ \t]+id[ \t]*;'
 
     for: [scripts, source, binaries, -beam, -wasm, -static-lib, -python, -javascript, -typescript]
   - id: shell-chain-mid-id-cmd-string
@@ -164,9 +193,9 @@ traits:
       # Only a spaced `2>` redirect (`hostname 2>/dev/null`) ends the command.
       # `||` is a JS fallback (`servername || hostname`), not a shell chain.
       regex: '([^|]\||&&|;)[ \t]*(/usr)?(/bin/)?hostname(\s+-[a-zA-Z]+)?([ \t]*[&|''"`\r\n]|[ \t]+2>|$)'
-    # Exclude pipe-delimited keyword lists (`|hostname|`), as the id trait does.
+    # Exclude pipe-delimited keyword lists (`|hostname|`) and Tauri IPC command names (`plugin:os|hostname"`).
     not:
-      - regex: '(^|[^|])\|\s*hostname(\s*\||$)'
+      - regex: '(^|[^|])\|\s*hostname(\s*\||["''`]|$)'
   - id: shell-chain-trailing-hostname-cmd-string
     # `x && hostname && y` in code is a boolean test, so require a literal.
     desc: Chained hostname shell command
@@ -179,7 +208,7 @@ traits:
       exclude_docstrings: true
       regex: '([^|]\||&&|;)[ \t]*(/usr)?(/bin/)?hostname(\s+-[a-zA-Z]+)?([ \t]*[&|''"`\r\n]|[ \t]+2>|$)'
     not:
-      - regex: '(^|[^|])\|\s*hostname(\s*\||$)'
+      - regex: '(^|[^|])\|\s*hostname(\s*\||["''`]|$)'
 
   - id: shell-chain-mid-hostname-cmd
     desc: Mid-chain spaced hostname command
@@ -212,6 +241,7 @@ composite_rules:
     attack: T1033
     any:
       - id: shell-chain-trailing-id-cmd-command
+      - id: shell-chain-trailing-id-flag-command
       - id: shell-chain-trailing-id-cmd-string
     unless:
       # Injection-resistance tests feed `; id` payloads on purpose.

@@ -19,6 +19,11 @@ traits:
       type: text
       case_insensitive: true
       regex: '(?s)<\?\w+\s[^?]{0,80}>\s*<script\b[^?]{0,240}</script\s*>[^?]{0,80}\?>'
+    # Benchmark verifier output and agent transcripts quote the markup a task
+    # asked the agent to handle; they are records, not served content.
+    unless:
+      - id: metadata/package/testing/harness/runtime::benchmark-verifier-stdout-record
+      - id: metadata/package/testing/harness/runtime::benchmark-task-agent-transcript
 
   - id: xml-stylesheet-data-uri-transform
     desc: XML stylesheet references data URI
@@ -38,6 +43,37 @@ traits:
     if:
       type: text
       regex: '(?i)<use\b[^<>]{0,80}\bhref\s*=\s*["''][^"''#<>]{1,80}\.(gif|png|jpe?g|webp)#\w+'
+  # Sanitizer tests carry the SVG animation probe as data. The Vitest form
+  # asserts the animate element is absent; the Rust form asserts a validator
+  # rejects the input. Both name that assertion for the context composites.
+  - id: svg-animate-vitest-null-probe-text
+    desc: Vitest asserts no SVG animate element
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '\bexpect\(\w+\.querySelector\(["'']animate["'']\)\)\.toBeNull\('
+  # Only an assertion whose call names a sanitizer or escape step. A plain
+  # `assert!(parse(x).is_err())` in ordinary unit tests is not sanitizer evidence.
+  - id: rust-sanitizer-reject-assertion-text
+    desc: Rust test asserts sanitizer rejects input
+    crit: notable
+    conf: 0.85
+    for: [rust]
+    if:
+      type: text
+      regex: '(?i)assert!\([^\n]{0,80}(sanit|escap|xss|policy)[^\n]{0,80}\.is_err\(\)'
+
+  # An SVG validator named by its subject, such as validate_svg_safe. Only the
+  # SVG/XML/markup validator name qualifies; ordinary parse(x).is_err() does not.
+  - id: rust-svg-validator-reject-assertion-text
+    desc: Rust test asserts SVG validator rejects input
+    crit: notable
+    conf: 0.85
+    for: [rust]
+    if:
+      type: text
+      regex: 'assert!\([^\n]{0,40}validate_\w{0,20}(svg|xml|markup)\w{0,20}\([^\n]{0,120}\.is_err\(\)'
 
 composite_rules:
   - id: http-link-header-xslt-data-uri
@@ -60,7 +96,44 @@ composite_rules:
     # Payload lists inside a test tree are sanitizer test inputs. The
     # directory component now covers markup and text types as well.
     unless:
-      - id: metadata/path/dir/name::test-directory-component
+      - id: metadata/path/dir/name::test-or-suffixed-test-directory-component
+      - id: metadata/format/security-corpus/payload::sanitizer-test-corpus-module
+      # A frame sandboxed with allow-scripts but not allow-same-origin runs its
+      # document in an opaque origin; this is the sandboxed-preview pattern.
+      - id: metadata/hardening/sandbox::iframe-sandbox-scripts-without-same-origin
+
+  # Sanitizer tests carry the animation probe as data and assert that it is
+  # removed or rejected. Each context names that assertion; the probe itself
+  # stays reportable one step lower.
+  - id: svg-animate-vitest-null-probe-context
+    desc: Vitest probe asserts the SVG animation is absent
+    crit: exception
+    conf: 0.9
+    scope: file
+    all:
+      - id: metadata/package/testing/harness/unit::vitest-import
+      - id: svg-animate-vitest-null-probe-text
+  - id: svg-animate-rust-test-reject-context
+    desc: Rust unit test asserts the SVG probe is rejected
+    crit: exception
+    conf: 0.9
+    scope: file
+    for: [rust]
+    all:
+      - id: metadata/package/testing/harness/unit::rust-test
+      - id: rust-sanitizer-reject-assertion-text
+
+  # Sanitizer tests named for an SVG validator (validate_svg_safe) assert the
+  # same rejection without a sanitizer word in the assertion.
+  - id: svg-animate-rust-validator-reject-context
+    desc: Rust unit test asserts an SVG validator rejects input
+    crit: exception
+    conf: 0.9
+    scope: file
+    for: [rust]
+    all:
+      - id: metadata/package/testing/harness/unit::rust-test
+      - id: rust-svg-validator-reject-assertion-text
 
   - id: svg-animate-href-javascript-injection
     desc: SVG animation assigns a JavaScript URI to href
@@ -70,15 +143,15 @@ composite_rules:
       - id: micro-behaviors/data/format/html/svg::svg-animate-javascript-uri-value
     unless:
       - id: metadata/package/testing/security-tests/scanner/cases::php-script-removal-test-method
-      - id: metadata/path/dir/name::test-directory-component
+      - id: metadata/path/dir/name::test-or-suffixed-test-directory-component
       - id: metadata/package/testing/presence/fixture/source-file::describe-suite-test-file
       - id: metadata/package/testing/harness/unit::go-test-source-file
     downgrade:
-      scope: leaf
-      all:
-        - id: metadata/package/testing/harness/unit::vitest-import
-        - type: text
-          regex: '\bexpect\(\w+\.querySelector\(["'']animate["'']\)\)\.toBeNull\('
+      scope: file
+      any:
+        - id: svg-animate-vitest-null-probe-context
+        - id: svg-animate-rust-test-reject-context
+        - id: svg-animate-rust-validator-reject-context
 
   - id: svg-lowercase-foreignobject-event-bypass
     desc: Lowercase foreignobject embeds event handler
@@ -87,10 +160,16 @@ composite_rules:
       - id: micro-behaviors/data/format/html/svg::svg-lowercase-foreignobject-tag
       - id: micro-behaviors/data/format/html/svg::svg-inline-error-or-load-handler
     # Sanitizer unit tests list rejected SVG as string inputs. Content guards
-    # only: a path guard would also withhold this rule on testdata/ fixtures.
+    # cover named test files; the suffixed path guard covers app test harnesses
+    # without withholding plain testdata/ fixtures. A pytest module under
+    # tests/ quotes serializer regression markup and is not served content.
     unless:
+      - id: metadata/path/dir/name::test-suffixed-directory-component
       - id: metadata/package/testing/presence/fixture/source-file::describe-suite-test-file
       - id: metadata/package/testing/harness/unit::go-test-source-file
+      - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+      - id: metadata/format/security-corpus/payload::sanitizer-test-corpus-module
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
 
   # One standalone SVG/XML document carrying several independent parser-
   # confusion vectors is a sanitizer-bypass payload set, not artwork.

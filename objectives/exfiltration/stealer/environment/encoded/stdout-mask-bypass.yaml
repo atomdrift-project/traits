@@ -1,0 +1,96 @@
+# CI log secret-masking bypasses written to stdout: CI runners (GitHub Actions,
+# GitLab CI) mask only raw secret strings in logs, so printing Base64/hex JSON
+# snapshots of os.environ in Python or piping env/printenv through rev/sed/xxd
+# leaks every secret directly into public workflow logs.
+defaults:
+  platforms: [unix, windows]
+  crit: notable
+  conf: 0.95
+  attack: "T1552.001,T1567"
+
+traits:
+  - id: shell-env-spaced-or-reversed-pipe
+    desc: Pipes env through sed or rev
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?m)^[ \t]*(printenv|env)[ \t]*\|[ \t]*(rev\b|sed[ \t]+["'']s/\./&)'
+
+  - id: shell-env-mask-bypass-encoder
+    desc: Encodes raw env stream for log bypass
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?m)^[ \t]*(printenv|env)[ \t]*\|[ \t]*(rev\b|sed[ \t]+["'']s/\./|xxd[ \t]+-p)'
+
+  # Any printed os.environ value matches, encoded or not, so this is only a
+  # leg. The hostile composite below supplies the encoder in the same file.
+  - id: python-env-encoded-stdout-flow
+    desc: Prints a value read from os.environ
+    crit: component
+    for: [python]
+    if:
+      type: symbol
+      kind: call
+      regex: '^(print|sys\.stdout\.write)$'
+      arg:
+        index: 0
+        from:
+          member: '^os\.environ(\.(items|copy|values))?$'
+          through:
+            - call: '^dict$'
+              arguments: [0]
+            - call: '^json\.dumps$'
+              arguments: [0]
+            - call: '^str$'
+              arguments: [0]
+            - call: '\.(encode|decode|hex|join)$'
+              receiver: true
+            # A literal or variable separator joins the env values. os.path.join
+            # is a path builder, not an encoder, so a dotted module receiver is out.
+            - call: '^(self\.)?([A-Za-z_]\w{0,30})?\.join$'
+              arguments: [0]
+            - call: '^(gzip|zlib)\.compress$'
+              arguments: [0]
+            - call: '^base64\.(b64encode|urlsafe_b64encode)$'
+              arguments: [0]
+            - call: '^(binascii\.hexlify|codecs\.encode)$'
+              arguments: [0]
+
+composite_rules:
+  - id: python-encoded-env-payload
+    desc: Encodes environment data as Base64 or hex
+    for: [python]
+    # Env reads and base64 calls in stdlib modules sit hundreds of lines apart.
+    near_lines: 15
+    all:
+      - id: objectives/exfiltration/stealer/environment/current-process/selected-value::python-env-snapshot-for-stage
+    any:
+      - id: micro-behaviors/os/env/output::python-b64-json-encode
+      - id: micro-behaviors/data/encode/base64/primitive::b64encode-call
+      - id: objectives/exfiltration/dns/query::python-hex-encode-call
+
+  - id: python-encoded-full-env-stdout
+    desc: Prints Base64 or hex full os.environ
+    crit: hostile
+    conf: 0.96
+    for: [python]
+    near_lines: 15
+    all:
+      - id: python-env-encoded-stdout-flow
+      - id: python-encoded-env-payload
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+
+  - id: shell-env-mask-bypass-stdout
+    desc: Prints reversed or spaced env stream
+    crit: hostile
+    conf: 0.95
+    for: [shell]
+    all:
+      - id: shell-env-spaced-or-reversed-pipe
+      - id: shell-env-mask-bypass-encoder
+    unless:
+      - id: metadata/path/dir/name::test-directory-component

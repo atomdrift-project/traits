@@ -12,23 +12,40 @@ defaults:
   for: [go]
   attack: T1195.001
 
+# Bound call-text clues to a parsed initializer. A byte window alone can
+# cross its closing brace into main(), as in ordinary database CLIs. These
+# clues do not prove execution or data flow; consumers require additional
+# behavior evidence before making an attack claim.
 traits:
   - id: go-init-opens-result
-    desc: Go init calls Open
-    crit: notable
+    desc: Go init contains Open invocation text
+    crit: component
     conf: 0.95
     if:
-      type: text
-      exclude_comments: true
-      regex: '(?s)\bfunc\s+init\s*\(\s*\)\s*\{.{0,800}\.Open\s*\('
+      type: tree-sitter
+      language: go
+      query: |
+        ((function_declaration
+          name: (identifier) @name
+          body: (block) @evidence)
+          (#eq? @name "init")
+          (#match? @evidence "(?s)^\\{.{0,800}\\.Open\\s*\\("))
+  # Get is also used by pools and maps. This is only call-text evidence;
+  # preserve the clue for consumers without claiming an HTTP operation.
   - id: go-init-http-request
-    desc: Go init makes an HTTP request
-    crit: notable
+    desc: Go init contains Get or NewRequest text
+    crit: component
     conf: 0.95
     if:
-      type: text
-      exclude_comments: true
-      regex: '(?s)\bfunc\s+init\s*\(\s*\)\s*\{.{0,800}\.(Get|NewRequest(WithContext)?)\s*\('
+      type: tree-sitter
+      language: go
+      query: |
+        ((function_declaration
+          name: (identifier) @name
+          body: (block) @evidence)
+          (#eq? @name "init")
+          (#match? @evidence "(?s)^\\{.{0,800}\\.(Get|NewRequest(WithContext)?)\\s*\\("))
+
 composite_rules:
   - id: go-init-remote-script-pipeline
     desc: Go init() runs a remote-script pipeline
@@ -63,10 +80,59 @@ composite_rules:
       - id: micro-behaviors/process/lifecycle/auto-exec::go-package-initializer
       - id: micro-behaviors/communications/http/post/call::http-post-methods
     any:
-      - id: objectives/exfiltration/http/environment::go-init-environ-json-upload
-      - id: objectives/exfiltration/http/environment::go-init-environment-builder-upload
+      - id: objectives/exfiltration/http/environment/load-time::go-init-environ-json-upload
+      - id: objectives/exfiltration/http/environment/load-time::go-init-environment-builder-upload
     unless:
       - id: micro-behaviors/communications/url/host/http::loopback-http-url-reference
+
+  # Supply-chain loaders inside init() decrypt or decode an embedded payload
+  # (e.g. from testdata/) and evaluate it inside an embedded Go/script
+  # interpreter. For renamed or vendored interpreters, follow the result of
+  # processing an embedded asset into the evaluator instead of naming the VM.
+  - id: go-init-decrypted-interpreter-eval
+    desc: Go init() decrypts payload and evaluates it in embedded interpreter
+    crit: hostile
+    conf: 0.97
+    attack: T1195.001,T1027,T1059
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-package-initializer
+      - id: micro-behaviors/crypto/decrypt/transform/symmetric::go-gcm-open
+    any:
+      - id: micro-behaviors/process/interpreter/eval/direct::go-yaegi-stdlib-eval
+      - id: micro-behaviors/process/interpreter/eval/direct::go-embedded-script-vm-eval
+      - id: objectives/supply-chain/hidden-payload/encoding/encrypted::go-init-evals-embedded-helper-result
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+
+  - id: go-init-encoded-testdata-interpreter-eval
+    desc: Go init() decodes testdata and runs it in embedded interpreter
+    crit: hostile
+    conf: 0.96
+    attack: T1195.001,T1027,T1059
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-package-initializer
+      - id: micro-behaviors/data/embedded/payload/source::go-embed-testdata-file
+      - id: micro-behaviors/process/interpreter/eval/direct::go-yaegi-stdlib-eval
+    any:
+      - id: micro-behaviors/data/decode/base64/reference::go-base64-decode-method
+      - id: micro-behaviors/crypto/symmetric/stream/transform::go-xor-keystream
+      - id: micro-behaviors/crypto/decrypt/transform/symmetric::go-gcm-open
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+      - id: go-init-decrypted-interpreter-eval
+
+  - id: go-init-embedded-chacha-eval
+    desc: Go init evaluates processed embed alongside ChaCha20 decryption
+    crit: hostile
+    conf: 0.96
+    attack: T1195.001,T1027,T1059
+    scope: leaf
+    all:
+      - id: objectives/supply-chain/hidden-payload/encoding/encrypted::go-init-evals-embedded-helper-result
+      - id: micro-behaviors/crypto/decrypt/transform/symmetric::go-chacha20-poly1305-open
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+      - id: go-init-decrypted-interpreter-eval
   - id: go-init-query-environment-beacon
     desc: Go init() sends base64 host or environment data in a GET
     crit: hostile
@@ -108,7 +174,7 @@ composite_rules:
       - id: micro-behaviors/communications/http/get/library-call::go-getter-client-fetch
       - id: micro-behaviors/data/archive/library::go-archiver-unarchive-call
   - id: go-init-decrypts-and-requests
-    desc: Go init opens and requests in one function
+    desc: Go initializers contain Open and Get or NewRequest text
     crit: component
     conf: 0.95
     all:
@@ -136,6 +202,38 @@ composite_rules:
     any:
       - id: micro-behaviors/process/lifecycle/auto-exec::go-init-calls-helper
       - id: go-init-decrypts-and-requests
+  # An init() that reads named variables and calls a quick-tunnel or OOB host
+  # is a beacon that runs on import, with no exported call. The composite does
+  # not require whole-environment enumeration, base64 framing or a JSON body,
+  # so a per-key collector that sends url.Values still joins the same legs.
+  - id: go-init-outbound-request
+    desc: Go code issues a Do, Get or POST HTTP request
+    crit: component
+    conf: 0.9
+    any:
+      - id: micro-behaviors/communications/http/request/client/call::go-new-request-passed-to-do
+      - id: micro-behaviors/communications/http/get/library-call::go-http-get-url-call
+      - id: micro-behaviors/communications/http/post/call::http-post-methods
+  - id: go-init-named-env-tunnel-beacon
+    desc: Go init() reads named env variables and calls a tunnel host
+    crit: hostile
+    conf: 0.95
+    attack: T1195.001,T1041
+    # The init() call often sits in a package file that delegates to a helper
+    # in another member of the same module, so the legs join under archive scope.
+    scope: archive
+    for: [go_module, zip, go]
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-package-initializer
+      # Quick tunnels only: a fixed OOB capture host with a constant body is
+      # not enough. Named-env reads are not tied to the body by any leg here.
+      - id: micro-behaviors/communications/url/host/tunnel
+      - id: go-init-outbound-request
+    any:
+      - id: micro-behaviors/os/env/read/current::os-lookupenv
+      - id: micro-behaviors/os/env/read/current::os-getenv
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
   - id: go-init-decrypted-url-fetch-archive
     desc: Go init() decrypts a URL, then fetches it
     crit: hostile
@@ -154,3 +252,39 @@ composite_rules:
       - id: micro-behaviors/communications/http/get/library-call::go-getter-gcm-plaintext-url
     unless:
       - id: micro-behaviors/communications/url/host/http::loopback-http-url-reference
+
+  # File creation in init and a temp-path reference are clues, not data flow.
+  # Keep both in the same leaf: quoted helpers and archive siblings cannot
+  # establish where the initializer writes.
+  - id: go-init-temp-file-write
+    desc: Go init file write with temp-path clues
+    scope: leaf
+    crit: suspicious
+    conf: 0.85
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-init-writes-file
+      - id: micro-behaviors/fs/path/temp::go-temp-path-ref
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file
+      - id: metadata/package/testing/harness/unit::go-test-without-process-launch
+      # Debug perf-map writer gated by a compile-time constant that is false in
+      # the default build (wazero's perfmap.go); the init write never runs.
+      - id: metadata/build/config::go-perfmap-debug-gate
+    downgrade:
+      any:
+        - id: metadata/build/config::source-go-dmesg-debug-build-tag
+
+  # Same import-time temp write, but the module path is an ephemeral tunnel
+  # host (a go.mod leg in another member). Archive scope joins the two legs.
+  - id: go-init-tunnel-module-temp-write
+    desc: Go module on a tunnel host writes a temp file in init
+    crit: hostile
+    conf: 0.93
+    scope: archive
+    for: [go_module, zip, go, go.mod]
+    all:
+      - id: micro-behaviors/process/lifecycle/auto-exec::go-init-writes-file
+      - id: micro-behaviors/fs/path/temp::go-temp-path-ref
+      - id: micro-behaviors/communications/url/host/tunnel::go-module-tunnel-origin
+    unless:
+      - id: metadata/package/testing/harness/unit::go-test-source-file

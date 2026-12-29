@@ -9,13 +9,39 @@ defaults:
   conf: 0.9
 
 traits:
-  - id: node-peer-certificate-fingerprint-check
-    desc: Compares TLS peer certificate fingerprints
+  - id: node-peer-fingerprint256-equal
+    desc: Compares certificate SHA-256 fingerprint strings
     crit: notable
     conf: 0.93
     if:
       type: text
       regex: 'fingerprint256[\s\S]{0,700}fingerprintsEqual'
+
+  - id: node-peer-cert-read-raw
+    desc: Reads raw TLS peer certificate bytes
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      regex: 'getPeerCertificate[\s\S]{0,160}\braw\b'
+
+  # Leg of the pin check below. A SHA-256 call alone says nothing about TLS;
+  # the suffix admits bundler renames such as createHash2.
+  - id: node-cert-sha256-hash
+    desc: Calls createHash with SHA-256
+    crit: component
+    conf: 0.93
+    if:
+      type: text
+      regex: 'createHash\w*\s*\(\s*["'']sha256["'']\s*\)'
+
+  - id: node-cert-fingerprint-compare
+    desc: Compares computed peer certificate fingerprint
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      regex: '[Ff]ingerprint[\s\S]{0,160}(!==|===|timingSafeEqual)'
 
   - id: tls-peer-certificate-probe
     desc: Reads peer certificate after secureConnect
@@ -33,6 +59,26 @@ traits:
 # then writes it out as PEM. The relaxed channel is the point of the tool, but
 # the request still goes to the peer, so the TLS finding steps down, not away.
 composite_rules:
+  # Certificate pinning replaces CA/hostname validation with a peer-key check.
+  # Keep both the legacy fingerprint256 comparison and the manual SHA-256 form
+  # (raw certificate bytes hashed and compared to an expected fingerprint).
+  - id: node-peer-certificate-fingerprint-check
+    desc: Compares TLS peer certificate fingerprints
+    crit: notable
+    conf: 0.93
+    any:
+      - id: node-peer-fingerprint256-equal
+      - id: node-peer-cert-sha256-pin
+
+  - id: node-peer-cert-sha256-pin
+    desc: Verifies peer cert against pinned SHA-256
+    crit: notable
+    conf: 0.93
+    all:
+      - id: node-peer-cert-read-raw
+      - id: node-cert-sha256-hash
+      - id: node-cert-fingerprint-compare
+
   - id: tls-peer-certificate-chain-export
     desc: Exports peer certificate chain as PEM
     near_lines: 40

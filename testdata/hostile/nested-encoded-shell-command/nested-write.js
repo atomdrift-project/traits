@@ -1,0 +1,2 @@
+const cp = require("child_process");
+cp.execSync(Buffer.from("ZWNobyAnSXlFdlltbHVMM05vQ21Oa0lDOXZjSFF2ZDI5eWEyVnlJSHg4SUdWNGFYUWdNUXBsWTJodklITjBZWEowYVc1bklIUm9aU0IzYjNKclpYSWdjSEp2WTJWemN5QnViM2NLWkdGMFpTQStJSE4wWVhKMFpXUXVkSGgwQ2c9PScgfCBiYXNlNjQgLWQgPiAvb3B0L3dvcmtlci9ydW4uc2g=", "base64").toString());

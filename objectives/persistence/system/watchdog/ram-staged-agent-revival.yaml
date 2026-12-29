@@ -1,0 +1,75 @@
+# A watchdog that watches an agent process, re-downloads a loader into RAM
+# when the agent dies, and relaunches it under a kernel-worker title. Each leg
+# alone is common: kworker names and /dev/shm appear in legitimate tools, and
+# "agent dies" is only a phrase. The three together describe a durable,
+# self-reviving implant that hides its process name.
+#
+# Go string constants run together without separators, and text extraction can
+# drop these runs in static Go ELF builds. The revival phrasing and the kworker
+# pool name read raw bytes. The /dev/shm path has two surfaces: the shared text
+# trait micro-behaviors/fs/path/device/special::dev-shm-bare, and an exact byte
+# pattern in .rodata. Text misses static MIPS64 builds (big- and little-endian
+# netd-wd watchdogs carry /dev/shm only in raw bytes), so the byte leg covers
+# them. Text covers the stripped x86-64 build, where the path sits in trailing
+# overlay data outside any section. The Go package-main function names
+# (main.revive, main.agentAlive, main.ramDir) survive stripping in the same
+# builds and stand in for the revival text when the phrasing differs.
+defaults:
+  platforms: [linux]
+  for: [elf]
+  attack: T1036.004
+
+traits:
+  - id: agent-revival-text
+    desc: Watchdog bytes relaunch a dead agent
+    crit: notable
+    conf: 0.85
+    # "loader URL to re-download when the agent dies" carries "agent dies".
+    if:
+      type: raw
+      regex: '(?i)(agent dies|agent did not come back|agent binary to watch)'
+
+  - id: kworker-pool-name-raw
+    desc: Kworker pool name in raw bytes
+    crit: notable
+    conf: 0.85
+    if:
+      type: raw
+      regex: 'kworker/(u[0-9]{1,3}:[0-9]{1,3}|[0-9]{1,3}:[0-9]{1,3})'
+
+  - id: watchdog-revive-functions
+    desc: Go watchdog revive and agent-liveness functions
+    crit: notable
+    conf: 0.85
+    if:
+      type: function
+      regex: '^main\.(revive|agentAlive|ramDir|agentPidfile)$'
+
+  - id: ram-dev-shm-bytes
+    desc: Names /dev/shm in Go rodata bytes
+    crit: component
+    conf: 0.78
+    if:
+      type: hex
+      pattern: '2F 64 65 76 2F 73 68 6D'
+      section: .rodata
+
+composite_rules:
+  - id: ram-kworker-dev-shm-path
+    desc: Kworker pool name with the /dev/shm path in text or bytes
+    crit: component
+    all:
+      - id: kworker-pool-name-raw
+    any:
+      - id: micro-behaviors/fs/path/device/special::dev-shm-bare
+      - id: ram-dev-shm-bytes
+
+  - id: ram-staged-agent-revival-kworker-disguise
+    desc: Watchdog re-stages dead agent in RAM under kworker name
+    crit: hostile
+    conf: 0.95
+    all:
+      - id: ram-kworker-dev-shm-path
+    any:
+      - id: agent-revival-text
+      - id: watchdog-revive-functions

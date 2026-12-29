@@ -170,6 +170,12 @@ those choices.
 Within `communications/http`, choose the field, request, transfer, or service
 the matcher requires. These distinctions apply equally to CLI and SDK calls.
 
+- Under `post`, `destination` requires a known host, URL, or path for the
+  request. Use `body` when the sent data is known, `command` when a child
+  process or build step sends it, and `reference` when only a method name or
+  helper is named. A bare POST call belongs in `call`.
+- Under `curl`, `flags` covers request options, `body` attached data, and
+  `launch` another program starting curl. Other curl text belongs in `command`.
 - `oauth` requires grant or protocol evidence. A `refresh_token` field alone
   fits `token-auth`. Use `basic-auth` for Basic credentials, `jwt` for JWT
   structure, and `authorization-header` for constructing that header.
@@ -259,6 +265,10 @@ ICE policy stays under `communications/proxy/turn`. Protocol families such as `c
 - `data/transaction/{construct,authorize,sign,submit,query}` follows a ledger
   transaction. Wallet paths belong in `fs/path/credential/wallet`, wallet
   controls in `ui/controls/wallet`, RPC in `communications/blockchain`.
+- `data/encode/binary-to-text` holds encoder calls whose matcher accepts several
+  alphabets, such as Base32, Base64, and hex. A matcher that fixes one alphabet
+  belongs in that alphabet's leaf. Encoded data reaching a stream belongs in
+  `data/encode/output`.
 - Use `data/bitwise/xor-forms` for indexed, scalar, or stateful XOR. A
   reversible representation can support `data/encoding/xor`. A required
   direction narrows that to `data/{encode,decode}/xor`. A keyed cipher belongs
@@ -337,6 +347,11 @@ ICE policy stays under `communications/proxy/turn`. Protocol families such as `c
   descriptors, coordination, and interpreters. Choose the result when a command
   invokes another facility. A command that reads repository history is revision
   control even when a subprocess runs it.
+- `process/deploy/content-command` requires a launch, shell, or evaluator call
+  whose text the program computed, read from a file, or digested. The value has
+  no literal at the call. Literal source text for a child interpreter stays in
+  `interpreter-command`. A path that is digested and then started belongs in
+  `process/deploy/file-exec/hashed-file`; the path runs, not its text.
 - Unresolved clone flags belong in `os/syscall/clone`. A bare `execve`
   symbol is a reference to replacement. Describe how the rule recognizes it.
 - Windows Script Host has a home under `process/interpreter/wsh`. Handing source
@@ -430,6 +445,8 @@ repository operation even when a shell supplies the interface.
   `read/current` accesses the current process environment; `read/process`
   selects another process's environment. `enumerate/entries` observes the
   environment table; `enumerate/filter` selects entries by a predicate.
+  `enumerate/snapshot` takes the whole table in one expression, and
+  `enumerate/copy` moves its entries one at a time.
   `output` covers environment rendering,
   serialization, and pipelines; `release` covers environment-block cleanup.
 - Under `os/telemetry/logging/llm`, use `content` for prompt, response, or tool-content logging settings and capture, and `session` for agent-session, transcript, PTY recording, and activity telemetry.
@@ -551,6 +568,11 @@ supporting evidence.
   arguments and entry points that install the hook. Direct form reads, input
   prompts, accessibility reads, and touch reconstruction stay in `input`.
   A method name or credential marker alone does not establish interception.
+- Under `credential-access/financial/credit-card`, `page-field` takes cards from
+  a web page, `server` from code that handles the payment, and `record` from a
+  database or stored table. `contactless` relays or alters card-chip traffic,
+  `prompt` asks the victim, and `number-check` generates, validates, or tests
+  numbers.
 - In `credential-access/phishing`, `landing` collects, `redirect` forwards, and
   `login-redirect` forwards to a tokenized login. Use `mfa` for one-time-code
   capture, `mfa-relay` for credential relay, `webview-wrapper` for a phishing
@@ -606,8 +628,20 @@ selected it.
   `callback`. A passwd or account database is an account inventory.
 - `file`, `directory-listing`, `directory-tree`, `source-code`, and
   `command-output` describe distinct exported items. `media` covers sound,
-  images, and visual streams. `financial/payment-card` requires card data. Theft
-  of two private keys still selects one item family.
+  images, and visual streams. Theft of two private keys still selects one item
+  family.
+- Under `stealer/financial`, choose the first folder whose evidence the matcher
+  requires. `card-form` draws or imitates a card form in place of the shop's.
+  `checkout` takes the checkout without relying on card fields the script reads
+  itself: `form` sweeps every control, `request` hooks requests or form
+  submission, and `server` runs in the shop's own backend. `card-payload` wraps
+  the card before sending, with `encoded` for reversible encodings and
+  `encrypted` for ciphers. `payment-card` reads card fields in the page and
+  sends them with neither. `card-record` sends cards that a program, app, or
+  database already holds. `gift-card` takes gift-card numbers and PINs by any
+  route. Each requires a send. Card capture without one
+  belongs in `credential-access/financial/credit-card`; a rewired checkout
+  button or payment box belongs in `impact/ui/manipulation/payment`.
 
 Under `configuration`, use `appliance` for device settings, `project` for
 project files, `runtime` for application runtime settings, and `pipeline` for
@@ -663,7 +697,9 @@ beacon, `inventory` a survey of processes, network neighbours, software,
 directory services or the account database, and `location` a geolocation fix.
 Identity splits like `stealer/system-info/host-user`: `hook-command` when the
 manifest's hook command line gathers and sends it, `build-hook` when install or
-build code does, and `runtime` otherwise. Under `http/file`, ask what selected
+build code does, and `runtime` otherwise. `http/environment` splits the same way and adds `load-time`, for a module,
+package or library that sends the environment merely by being loaded.
+Under `http/file`, ask what selected
 the files: `selected`, `sweep`, `workspace`, `staged` for a previously staged
 archive or loot directory, or `remote-task`. Under `http/application`, use
 `conversation`, `browsing`, `telemetry` or `record`. Under `http/payload`, name
@@ -772,7 +808,25 @@ alternatives span classes.
 - Under `command-and-control/reverse-shell`, test for the required relay in
   this order. Use `dev-tcp`, `netcat`, `pty`, `fd-redirect`, then
   `stream-bridge`. Inherited descriptors and explicit copying between streams
-  are different mechanisms.
+  are different mechanisms. `command` holds rules that show a shell and a peer,
+  or name a reverse shell, without establishing what joins them.
+- `reverse-shell/dev-tcp` asks how the Bash TCP command reaches a shell. Test
+  in this order. `encoded` requires decoding it. `package-hook` requires a
+  package manager's install hook to run it. `stage` requires writing it where
+  something else runs it later. `spawn` requires a host program to hand it to a
+  shell, and `statement` requires a shell script to run it as its own parsed
+  command, including `sh -c`. Use `literal` when the text is present but
+  nothing shows it running. An AppleScript `do shell script` is `spawn`; the
+  same command in a string array is `literal`.
+- `reverse-shell/fd-redirect` asks whose descriptors become the socket. Use
+  `own-stdio` when the process duplicates the socket over its own standard
+  streams and then starts the shell. Use `child-stdio` when it names the socket
+  as a new child's standard streams, as with `Popen(stdin=s)` or `STARTUPINFO`.
+- `reverse-shell/stream-bridge/stdio-duplex` asks who moves the bytes. Use
+  `pipe` when the code joins two streams with one call, such as Node `.pipe()`,
+  Kotlin `copyTo`, or Go `cmd.Stdin = conn`. Use `copy` when its own loop or
+  data handler reads one side and writes the other. Running each received line
+  as a separate command is `command-loop`.
 - In `command-and-control/webshell/request`, loading code wins over
   evaluation, which wins over OS command execution. Use `code-load`, `eval`, or
   `command` accordingly. With only the input surface, choose `query`, `body`,
@@ -791,6 +845,12 @@ alternatives span classes.
   analysis. Choose the environment probed or the check performed. A VM artifact
   can distinguish a VM probe. A sandbox score or an exit conditioned on that
   score has a different home.
+- `execution/trigger/file-marker` covers content or a path that decides whether
+  code runs. A digest comparison beside a release download verifies a file. The
+  same comparison qualifies here when the digested bytes become the code, or
+  when a file from a shared temporary directory is started. A record that a
+  program hides in its own messages belongs under
+  `anti-static/obfuscation/config`.
 - [anti-static](objectives/anti-static/) obstructs recovery of code or data. An
   unpacking mechanism or deliberate obfuscation can support the claim. High
   entropy is a measurement. A stock packer stub can identify how the artifact
@@ -827,17 +887,29 @@ alternatives span classes.
   supports `trojanized`. Concealment tailored to package inspection supports
   `hidden-payload`. Deceptive naming or provenance supports `impersonation`. A
   package hook that steals credentials still has credential theft as its result.
-- Under `supply-chain/impersonation/registry/publish`, use `listed-name` and
-  `listed-release` for exact threat-listed release coordinates, `campaign` for
+- Under `supply-chain/impersonation/registry/publish`, use `listed-scoped-name`,
+  `listed-unscoped-name`, and `listed-release` for exact threat-listed release coordinates, `campaign` for
   coordinated spam or reward-farming evidence, `custody` for registry ownership and removal
   history, `install-canary` for disclosed harmless install probes,
   `metadata-snapshot` for registry snapshot observations, `placeholder` for
   metadata-only packages, and `removed` when removal is paired with a retained
   hook. A name and affected version identify a listed release, not the
   package's behavior.
-  `listed-name` holds advisory-listed package-name evidence;
-  `listed-release` holds version evidence and composites requiring affected
-  coordinates. A name with a different version can retain name evidence without matching
+  `listed-scoped-name` holds advisory-listed npm scoped names (`@scope/name`,
+  exact or regex) from a loose manifest. `listed-unscoped-name` holds every other
+  loose-manifest name (bare npm names, PKG-INFO names, NuGet nuspec ids). Both
+  split the former 93-rule `listed-name` leaf, which exceeded its budget, and
+  they sit beside it at depth 5 because a child of `listed-name` would be depth 6.
+  `listed-scoped-overflow` takes further advisory-listed scoped names once
+  `listed-scoped-name` reaches its ceiling. It shares that admission test and
+  differs only in capacity, as `npm-stage-listed` does.
+  `listed-archive-name` holds the name
+  inside a package archive (npm tarball member, `.nupkg`, wheel distribution, and
+  the sklern wheel/sdist composite). A package with both a loose and an archived
+  name carries one rule in each leaf. `listed-release` holds version evidence and loose-manifest composites requiring affected
+  coordinates. `listed-version-range` holds the same loose-manifest composites when the listed version is a regex or list of
+  affected versions rather than a single coordinate; the two leaves are split so each stays under the rule budget. `listed-version-overflow` takes further of those version-range composites once `listed-version-range` reaches its ceiling. It shares that admission test and differs only in capacity, as `listed-scoped-overflow` does; the Nx s1ngularity and `@nx/node` advisory family lives there. `listed-archive-release` holds the `scope: archive` composites for the same coordinates, so a release with both a
+  loose and an archived manifest carries one rule in each leaf. A name with a different version can retain name evidence without matching
   the listed-release composite.
 - `supply-chain/security-hold` records an explicit policy verdict on a held
   dependency, including an inert replacement. Require authoritative registry
@@ -845,11 +917,17 @@ alternatives span classes.
   repository in the same manifest. Identify the affected dependency. Its
   declaring package can carry the finding without earning a hostile verdict
   on its code. `withdrawn` holds those withdrawal dispositions and the
-  advisory-listed coordinates whose identity is the evidence.
+  advisory-listed coordinates whose identity is the evidence. `dependency`
+  is the exception: a manifest that asks for a release which is gone, with only
+  the placeholder left, is hostile, because whoever installed it before the
+  takedown ran the malware.
   `npm-stage-identity` holds advisory-listed npm names whose inspected bytes
   are the inert 0.0.0-stage holder, split out because `withdrawn` is near
-  the leaf cap. `npm-holder-identity` holds advisory-listed npm names whose
-  inspected bytes are the inert 0.0.1-security holder, split for the same cap.
+  the leaf cap. `npm-stage-listed` takes further names of that same kind
+  once `npm-stage-identity` reaches the directory ceiling; it shares that
+  admission test and differs only in capacity. `npm-holder-identity`
+  holds advisory-listed npm names whose inspected bytes are the inert
+  0.0.1-security holder, split for the same cap.
 
 ##### Objective boundaries
 
@@ -864,6 +942,9 @@ alternatives span classes.
   output limits. `confidentiality` defeats instruction secrecy, such as
   system-prompt or reasoning disclosure. `override` defeats instruction
   priority: untrusted text claims operator authority.
+- `llm/executable-persona` holds refusal-defeat personas compiled into a
+  program. Its atoms read raw bytes of executables only, so a text prompt
+  stays under `refusal`.
 - Under `llm/override`, ask where the overriding instruction comes from.
   `agent-config` covers surfaces loaded as trusted: instruction files, skills,
   editor rules, agent memory, and session state. `tool-result` covers MCP tool
@@ -917,9 +998,18 @@ alternatives span classes.
   `service-token` covers application authentication token exchange or forgery;
   `ticket-forgery` covers Kerberos ticket construction and signing with forged
   or compromised authority, including Golden Tickets and RODC-key commands.
+- Under `supply-chain/trojanized`, `release` takes attack behavior that a release
+  brought and the version before it lacked. The comparison supplies the claim, so
+  a rule here uses `gained:`. A rule that can tell from one version alone that the
+  artifact was tampered with belongs in the leaf for its mechanism, such as `dist`
+  or `install-hook`.
 - Under `supply-chain/trojanized`, `build-pipeline` requires a compromised build
   and `ci-pipeline` the CI trust boundary. Under `ci-pipeline`, `github-actions`
-  takes workflow, action, or Actions-cache evidence; `gitlab` takes GitLab CI
+  takes workflow, action, or Actions-cache evidence, divided by the trust that is
+  abused: `untrusted-trigger` for outside input reaching a privileged job,
+  `secret-disclosure` for credentials leaving the runner, `run-step-loader` for
+  a step that decodes or fetches its code, `cache` for planted cache content, and
+  `build-trust` for foreign inputs, releases, checks, or runners; `gitlab` takes GitLab CI
   jobs and GitLab addresses; `script` takes shell, Groovy, or Python payloads
   that run in any CI pipeline without a service-specific trigger or API. Under
   `trojanized/app`,
@@ -928,6 +1018,15 @@ alternatives span classes.
   configuration files. Under `hidden-payload` in
   `supply-chain`, choose `remote-loader`, `native-extension`, `encoding`, or
   `update-service` by the mechanism that defeats package inspection.
+- Under `supply-chain/trojanized/hidden-dependency`, split by the identity
+  evidence the file cites. `advisory-listed` holds rules whose file cites an
+  advisory, OSV, or GHSA identifier for the compromised package or release.
+  `unlisted` holds rules whose identity rests on the package's own analysis,
+  a registry removal or withdrawal notice, or a campaign description, with no
+  advisory identifier in the file. A file whose rules cite any advisory belongs
+  in `advisory-listed`, even when some rules rest on other evidence. A bare
+  leg ID resolves only inside its own directory, so a composite in one child
+  that uses a leg from the other child needs the full `directory::id` form.
 
 ### [Metadata](metadata/)
 
@@ -1122,7 +1221,9 @@ command lines, and build marks can survive in thousands of clients.
   vulnerability-research harnesses, and `reconnaissance` groups network and
   asset discovery utilities. Post-RCE C2 frameworks belong under
   `malware/rat/c2/`, post-RCE credential stealers under
-  `malware/stealer/credential-tool/`, shellcode loaders and crypters under
+  `malware/stealer/credential-tool/`, families that exist to steal crypto wallet
+  seeds, keys, or funds under `malware/stealer/wallet/` (a general stealer that
+  also takes wallets stays in `malware/stealer/`), shellcode loaders and crypters under
   `malware/dropper/`, and exploits (including Potato token-impersonation tools)
   under `malware/exploit/`.
 - `app/development` holds an IDE, `tool/development` a compiler CLI.

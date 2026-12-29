@@ -1,0 +1,100 @@
+defaults:
+  for:
+  - php
+  platforms:
+  - windows
+  - unix
+  attack: T1505.003
+  mbc: B0030
+composite_rules:
+# Test and regression fixtures quote the eval sink as data; grouped as one
+# suppressor so the PHP eval rules stay within the direct suppressor limit.
+- id: php-eval-test-or-fixture-context
+  desc: PHP eval sink appears in a test or regression fixture
+  crit: exception
+  for: [php, javascript, lua]
+  any:
+  - id: metadata/package/testing/corpus/labeled::guard-command-test-row
+  # Escaped PHP strings cannot satisfy the required parsed eval sink.
+  # Keep host-language contexts for quoted or decoded PHP leaves.
+  - id: metadata/package/testing/corpus/lua-waf/
+  - id: php-fake-upload-eval-test
+  - id: metadata/package/testing/presence/upload-fixture::javascript-upload-webshell-test-context
+  # Semgrep packs include annotations and rule documents; eval is test data.
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-pack-fixture
+  # Semgrep-style rule packs annotate the vulnerable line with `ruleid:`.
+  # The eval is the scanner's test vector.
+  - id: well-known/tool/detection/code-analysis/semgrep::rule-test-annotation
+  # PHP run-tests fixtures quote an eval sink so the runner can assert
+  # a security module drops the call.
+  - id: metadata/package/testing/harness/phpt/fixture/
+  # A labeled vulnerable sample fixture declares its attack classes on purpose.
+  - id: metadata/package/testing/security-tests/declaration::labeled-vulnerability-sample-context
+  - id: metadata/package/testing/security-tests/scanner/fixture::labeled-php-scanner-corpus
+  # A labeled regression corpus (testdata/cases, testdata/cves) marks each
+  # intended flow with an expect: rule-id trailing comment.
+  - id: metadata/package/testing/security-tests/scanner/fixture::labeled-scanner-precision-case
+# Some upload tests quote request-eval PHP as fixture content. Do not classify
+# a file as an inert fixture when it also contains a parsed live eval call.
+- id: php-fake-upload-eval-test
+  desc: PHP upload validation test quotes request-eval fixture content
+  crit: exception
+  all:
+  - id: metadata/package/testing/presence/upload-fixture::php-escaped-request-eval-fixture
+  - id: metadata/package/testing/presence/upload-fixture::php-fake-upload-content
+  - id: metadata/package/testing/presence/upload-fixture::php-upload-validation-fails
+  unless:
+  - id: micro-behaviors/process/interpreter/eval/direct::eval-call
+# The exact argument shape excludes predicates and quoted demonstration code.
+# The independent request observation also works for PHP's mixed-case keywords.
+- id: php-direct-request-eval-webshell
+  desc: PHP webshell body evaluates raw HTTP input
+  crit: hostile
+  conf: 0.99
+  all:
+  - id: php-direct-request-eval
+  - id: micro-behaviors/communications/http/request/superglobal
+  # The required eval atom already excludes test and fixture contexts.
+  unless:
+  - id: metadata/catalog/pattern-rules/rule-format::json-family-pattern-rule-catalog
+  - id: well-known/app/system/anthropic-cybersecurity-skills::cybersecurity-skill-documentation
+  - id: metadata/package/documentation/security-testing/methodology::pentest-skill-methodology
+  downgrade:
+    any:
+      - id: metadata/package/documentation/security-catalog::php-direct-parent-benign-context
+      # Ultimate Bug Scanner's deliberately vulnerable PHP fixtures.
+      - id: well-known/tool/detection/code-analysis/ultimate-bug-scanner::ubs-project-test-suite-path
+    scope: file
+traits:
+- id: php-direct-request-eval
+  desc: Raw HTTP parameter is PHP eval argument
+  crit: suspicious
+  conf: 0.99
+  unless:
+    # A quoted body is data; the shell dropper rule requires a file write.
+    - id: metadata/parent/scripts::shell
+    - id: php-eval-test-or-fixture-context
+    - id: metadata/package/testing/presence/path::php-test-or-fixture-path
+    - id: metadata/parent/scripts::python
+    - id: well-known/app/system/anthropic-cybersecurity-skills::cybersecurity-skill-template-guide
+    - id: metadata/parent/source::go
+    - id: well-known/tool/detection/web/owasp-modsecurity-crs::owasp-crs-regression-fixture
+    # CRS replay records quote the eval sink as detector input.
+    - id: metadata/package/testing/corpus/http-requests::crs-json-request-records
+  if:
+    type: tree-sitter
+    query: |
+      ((function_call_expression
+        function: (name) @sink
+        arguments: (arguments . (argument
+          [(subscript_expression (variable_name (name) @source))
+           (parenthesized_expression
+             (subscript_expression (variable_name (name) @source)))
+           (error_suppression_expression
+             (subscript_expression (variable_name (name) @source)))] ) .))
+        (#match? @sink "(?i)^eval$")
+        (#any-of? @source "_GET" "_POST" "_REQUEST" "_COOKIE"))
+  downgrade:
+    scope: file
+    any:
+      - id: metadata/package/documentation/security-catalog::php-direct-parent-benign-context

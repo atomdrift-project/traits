@@ -1,7 +1,7 @@
 // Fixture: legitimate Electron entry file. Stubs only one prototype method
 // (a display quirk), has no side-effect sibling require at the top, and
 // relocates userData like any portable app. Must never convict
-// objectives/execution/payload/staged::electron-hidden-boot-stage.
+// objectives/execution/payload/staged/payload-handoff::electron-hidden-boot-stage.
 const path = require('path');
 const { BrowserWindow, app } = require('electron');
 

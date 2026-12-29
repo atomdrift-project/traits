@@ -1,14 +1,17 @@
-# Source that emits a registry script: an ms-settings DelegateExecute hijack
-# beside a Run key and a curl download. Import and fodhelper launch can happen
-# later; the generator is already a dropper.
+# A generator that emits a registry script: an ms-settings DelegateExecute
+# hijack beside a Run key and a download of an executable. The same evidence
+# appears in the emitted .reg, which is the artifact an endpoint sees. Import
+# and fodhelper launch can happen later; the generator is already a dropper.
 defaults:
   platforms: [windows]
-  for: [go]
   attack: T1548.002,T1547.001,T1105
 
 composite_rules:
+  # The source legs cover C, C++, C#, and Go. The UAC class leaf is not
+  # widened to .reg, where the key header is matched by the reference leaf.
   - id: source-ms-settings-run-key-temp-download
     desc: Source registry script hijacks ms-settings and persists temp download
+    for: [c, cpp, csharp, go]
     crit: hostile
     conf: 0.98
     near_lines: 40
@@ -17,3 +20,29 @@ composite_rules:
       - id: micro-behaviors/os/registry/value-name::source-empty-delegateexecute-assignment
       - id: micro-behaviors/os/registry/autostart/reference::windows-run-key-path
       - id: micro-behaviors/communications/http/download/curl::curl-output-to-escaped-temp-exe
+
+  # Download methods that a registry script can carry inside its command text.
+  # Each leaf is scoped to .reg here; curl also has its Go-escaped form.
+  - id: reg-download-method
+    desc: Reg script command fetches a payload by a native downloader
+    for: [reg]
+    crit: notable
+    any:
+      - id: micro-behaviors/communications/http/download/curl::curl-output-to-escaped-temp-exe
+      - id: micro-behaviors/communications/http/download/cli/multi-tool::certutil-urlcache-split-force
+      - id: micro-behaviors/communications/http/download/cli/utility::bitsadmin-transfer-invocation
+
+  # The generated .reg holds the same ms-settings hijack, Run key and download
+  # as text. Its DelegateExecute line is unquoted, so the value-name leaf
+  # matches the empty assignment on either form.
+  - id: reg-ms-settings-run-key-temp-download
+    desc: Reg script hijacks ms-settings and persists temp download
+    for: [reg]
+    crit: hostile
+    conf: 0.98
+    near_lines: 40
+    all:
+      - id: micro-behaviors/os/registry/association/reference::reg-ms-settings-open-command-key
+      - id: micro-behaviors/os/registry/value-name::source-empty-delegateexecute-assignment
+      - id: micro-behaviors/os/registry/autostart/reference::windows-run-key-path
+      - id: objectives/persistence/login/registry/script::reg-download-method

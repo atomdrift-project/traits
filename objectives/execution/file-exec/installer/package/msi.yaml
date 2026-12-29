@@ -3,6 +3,16 @@ defaults:
   for: [oledoc, msi]
   attack: T1105
 traits:
+  - id: msi-ships-telegram-session-data
+    desc: Installer ships Telegram account session files
+    crit: suspicious
+    conf: 0.9
+    attack: T1550
+    if:
+      type: value
+      path: msi.files[*].name
+      regex: '^(D877F783D5D3EF8Cs?|key_datas|D6511535A40E17FAs)$'
+
   - id: msi-image-bytes-code-stage
     desc: MSI script extracts code from image bytes
     crit: component
@@ -98,12 +108,13 @@ traits:
       type: text
       regex: (?i)conhost\.exe.{0,40}--headless.{0,40}powershell\.exe
   - id: msi-scheduledtask-logon
-    desc: MSI registers logon scheduled task
+    desc: MSI action creates a logon task trigger
     crit: suspicious
     conf: 0.95
     attack: T1053.005
     if:
-      type: text
+      type: value
+      path: msi.custom_actions[*].target
       regex: (?i)New-ScheduledTaskTrigger\s+-AtLogOn
   - id: msi-pbkdf2-type-reference
     desc: MSI references PBKDF2 type
@@ -239,13 +250,17 @@ traits:
     if:
       type: text
       regex: '(?i)CurrentVersion\\Run.{0,200}cmd.{0,20}start.{0,10}/b.{0,120}INSTALLFOLDER.{0,100}exe'
-  - id: msi-csrss-msmpeng-camouflage-set
-    desc: MSI uses faux CSRSS and Defender names
+  # Client-server runtime, logon and Defender processes ship with Windows itself, so
+  # an installed program or data file that borrows the name is a disguise.
+  - id: msi-system-process-file-name
+    desc: MSI installs file named like system process
     crit: suspicious
-    conf: 0.98
+    conf: 0.95
+    attack: T1036.005
     if:
-      type: text
-      regex: '(?is)csrss\.log.{0,220}csrss_sys\.mda.{0,220}csrss_win\.dkd.{0,500}msmpeng_svc\.exe'
+      type: value
+      path: msi.files[*].name
+      regex: '(?i)^((csrss|lsass|winlogon)([_-]\w{1,8})?|msmpeng[_-]\w{1,8})\.\w{2,4}$'
 composite_rules:
   # Single-encoded MSI custom actions read a Binary-table stream, write it to
   # a temp .ps1 through ADODB.Stream, and launch that file with hidden-window
@@ -274,7 +289,7 @@ composite_rules:
       - id: msi-image-bytes-code-stage
       - id: msi-image-code-invoke
       - id: msi-defender-exclusion-powershell
-      - id: msi-scheduledtask-logon
+      - id: micro-behaviors/os/autorun/task-trigger::schtask-trigger-at-logon
       - id: msi-hidden-encoded-powershell
   - id: msi-inprocess-powershell-byte-decoder
     desc: MSI reconstructs and invokes a PowerShell script
@@ -325,7 +340,7 @@ composite_rules:
     attack: "T1059.003,T1059.005,T1564.003"
     for: [oledoc]
     all:
-      - id: micro-behaviors/process/create/exec::msi-wscript-shell-run-call
+      - id: micro-behaviors/process/interpreter/wsh::msi-wscript-shell-run-call
       - id: micro-behaviors/process/argument/file::msi-hidden-programdata-batch-arguments
       - id: metadata/package/files/msi-content::msi-rar-unrar-file-pair
       - id: metadata/package/files/msi-content::msi-multiple-batch-files
@@ -374,7 +389,7 @@ composite_rules:
       - id: msi-reflective-assembly-load
     any:
       - id: msi-conhost-hidden-powershell
-      - id: msi-scheduledtask-logon
+      - id: micro-behaviors/os/autorun/task-trigger::schtask-trigger-at-logon
   - id: msi-defender-bypass-persistent-loader
     desc: MSI disables Defender and persists loader
     crit: hostile
@@ -386,7 +401,7 @@ composite_rules:
       - id: msi-pbkdf2-type-reference
       - id: msi-reflective-assembly-load
       - id: msi-defender-exclusion-powershell
-      - id: msi-scheduledtask-logon
+      - id: micro-behaviors/os/autorun/task-trigger::schtask-trigger-at-logon
 # Custom-action script reads a Binary-table stream, copies it through
 # VirtualAlloc/VirtualProtect, and invokes the loaded assembly entry point.
 # The script is the powershell member; the MSI type itself does not carry
@@ -569,7 +584,7 @@ composite_rules:
     all:
       - id: metadata/package/files/msi/identity::msi-installation-database-title
       - id: msi-run-key-background-cmd-launch
-      - id: msi-csrss-msmpeng-camouflage-set
+      - id: msi-system-process-file-name
 
   - id: msi-customaction-packed-dll-loader
     desc: MSI package executes embedded packed DLL payload

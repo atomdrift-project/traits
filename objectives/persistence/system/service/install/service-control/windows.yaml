@@ -1,0 +1,266 @@
+# Windows Service Persistence
+# Detects tactics used to maintain persistence via Windows Services
+# ATT&CK: T1543.003 (Create or Modify System Process: Windows Service)
+defaults:
+  platforms: [windows]
+  for: [pe]
+  attack: "T1543.003"
+  mbc: "B0011.003" # Persistence::Service
+composite_rules:
+- id: unsigned-native-sc-auto-start-persistence
+  desc: Unsigned PE embeds auto-start service persistence
+  crit: hostile
+  conf: 0.98
+  attack: T1543.003,T1059.003
+  all:
+  - id: micro-behaviors/os/service/create::sc-create-command
+  - id: micro-behaviors/os/service/create::sc-auto-start-service-create
+  - id: micro-behaviors/os/service/create::service-persistence-status
+  - id: micro-behaviors/process/create/native-symbol::c-system-import
+  - id: metadata/signature/absent::unsigned-missing-signature-record
+  unless:
+  - id: metadata/installer/product/
+# The binary registers a service and is itself a service (dispatcher), and
+# its service body hands a socket to a child as its console: an auto-start
+# remote shell that survives reboot.
+- id: self-installing-service-socket-shell
+  desc: Self-installing service hosts a socket shell
+  crit: hostile
+  conf: 0.95
+  attack: T1543.003,T1059.003
+  all:
+  - id: micro-behaviors/os/service/create::create-service
+  - id: micro-behaviors/os/service/dispatch::start-service-dispatcher
+  - id: micro-behaviors/process/stdio/relay::pe-winsock-handle-as-child-stdio
+- id: windows-service-persistence
+  desc: Service DLL with installation or registry evidence
+  crit: suspicious
+  conf: 0.9
+  all:
+  - id: micro-behaviors/os/service/export::win-service-export
+  - id: micro-behaviors/os/service/create::create-service
+  any:
+  - id: micro-behaviors/os/service/start::start-service
+  - id: micro-behaviors/os/service/host::service-dll-value-name
+  - id: micro-behaviors/os/service/host::service-parameters-registry-path
+  downgrade:
+    any:
+    - id: well-known/dual-use/access-control/assessment/psbits::source-tree-member
+- id: unsigned-reloc-decoder-service-host
+  desc: Unsigned service host carries x64 decoder in RWX .reloc
+  crit: hostile
+  conf: 0.99
+  attack: T1027.002,T1140,T1543.003
+  all:
+  - id: objectives/anti-static/obfuscation/payload/section/layout::x64-unrolled-dword-decoder-stub
+  - id: micro-behaviors/os/service/create::create-service
+  - id: micro-behaviors/os/service/dispatch::service-control-dispatch
+  - id: metadata/binary/section/reloc::large-write-execute-low-entropy-section
+  - id: metadata/signature/absent::unsigned-missing-signature-record
+  unless:
+  - id: metadata/installer/product/
+- id: suspicious-packed-service
+  desc: Highly suspicious packed Windows Service
+  crit: suspicious
+  conf: 0.95
+  all:
+  - id: micro-behaviors/os/service/export::win-service-export
+  - id: metadata/binary/code/entropy::code-region-entropy-78
+
+# Joining the netsvcs group hides a DLL inside a stock svchost.exe. A small
+# installer that also rewrites file times is disguising what it just dropped.
+- id: netsvcs-service-dll-installer-timestomp
+  desc: Installs a netsvcs ServiceDll service and rewrites file timestamps
+  crit: hostile
+  conf: 0.86
+  attack: T1543.003,T1070.006
+  size_max: 524288
+  all:
+  - id: micro-behaviors/os/service/host::svchost-netsvcs-host-command
+  - id: micro-behaviors/os/service/host::service-dll-value-name
+  - id: micro-behaviors/os/service/create::create-service
+  - id: micro-behaviors/fs/file/timestamp::set-file-time
+
+- id: unsigned-packed-microsoft-service
+  desc: Unsigned packed service masquerading as Microsoft Corporation
+  crit: hostile
+  conf: 0.98
+  attack: T1543.003,T1036.005,T1027.002
+  mbc: B0032,F0001
+  all:
+    - id: micro-behaviors/os/service/export::win-service-export
+    - id: metadata/signature/absent::unsigned-pe-microsoft-version-fields
+    - id: metadata/binary/code/entropy::code-region-entropy-78
+    - id: metadata/binary/section/header::pe-entry-in-writable-section
+  unless:
+    - id: metadata/signature/verified/platform/
+    - id: metadata/installer/product/
+
+- id: unsigned-packed-service-com-dll
+  desc: Packed service-capable COM DLL with entry decoder
+  crit: hostile
+  conf: 0.99
+  attack: T1543.003,T1027.013,T1140
+  all:
+  - id: micro-behaviors/os/service/export::win-service-export
+  - id: micro-behaviors/os/com/registration::export-dll-register-server
+  - id: objectives/anti-static/pack/runtime/native::x86-dword-xor-add-decoder-loop
+  - id: metadata/binary/layout/entropy::high-entropy-writable-executable-layout
+  - id: metadata/binary/section/header::writable-entry-with-wx-section
+  - id: metadata/signature/absent::unsigned-missing-signature-record
+  unless:
+  - id: metadata/installer/product/
+- id: self-installing-service-fetches-payload
+  # API co-occurrence proves neither self-installation nor payload activation.
+  desc: Service management and WinHTTP download API clues
+  crit: notable
+  conf: 0.95
+  attack: T1543.003,T1105
+  all:
+  - id: micro-behaviors/os/service/configure::service-create-configure-start-api-set
+  - id: micro-behaviors/communications/http/client/winhttp::winhttp-download-context
+  unless:
+  - id: well-known/tool/detection/av/mcafee-stinger::scanner-implementation
+  - id: metadata/installer/product/
+  - id: well-known/app/system/winutilities::winutilities-process-security-identity
+  - id: well-known/dual-use/tunnel/wireguard::windows-client-signed
+  - id: well-known/dual-use/tunnel/amnezia::amnezia-vpn-client-binary
+- id: unsigned-admin-embedded-rsrc-service-installer
+  desc: Unsigned admin PE embeds high-entropy resource and installs a service
+  crit: hostile
+  conf: 0.97
+  attack: T1543.003,T1027.009
+  size_min: 500000
+  all:
+  - id: metadata/build/manifest::pe-requires-admin
+  - id: metadata/signature/absent::unsigned-missing-signature-record
+  - id: micro-behaviors/data/embedded/payload/resource/native-api::pe-resource-full-extraction
+  - id: micro-behaviors/os/service/control::service-admin-import-cluster
+  - id: micro-behaviors/os/service/configure::service-create-configure-start-api-set
+  any:
+  - id: metadata/binary/resource/entropy::dominant-high-entropy-rsrc-section
+  - id: metadata/binary/resource/entropy::large-high-entropy-rsrc-section
+  - id: metadata/binary/resource/entropy::high-entropy-rsrc
+  needs: 1
+  unless:
+  - id: metadata/installer/product/
+  # A verified Authenticode signature contradicts the unsigned claim.
+  - id: metadata/signature/verified/authenticode::pe-authenticode-verified-intact
+- id: unsigned-embedded-rsrc-service-installer
+  desc: Unsigned PE with resource and service-configuration clues
+  # Resource extraction and service APIs are also common in legitimate
+  # unsigned service installers; their co-occurrence does not establish abuse.
+  crit: suspicious
+  conf: 0.96
+  attack: T1543.003,T1027.009
+  size_min: 500000
+  all:
+  - id: metadata/signature/absent::unsigned-missing-signature-record
+  - id: micro-behaviors/data/embedded/payload/resource/native-api::pe-resource-full-extraction
+  - id: micro-behaviors/os/service/control::service-admin-import-cluster
+  - id: micro-behaviors/os/service/configure::service-create-configure-start-api-set
+  any:
+  - id: metadata/binary/resource/entropy::dominant-high-entropy-rsrc-section
+  - id: metadata/binary/resource/entropy::large-high-entropy-rsrc-section
+  - id: metadata/binary/resource/entropy::high-entropy-rsrc
+  needs: 1
+  unless:
+  - id: metadata/installer/product/
+  - id: metadata/signature/verified/platform/
+- id: masqueraded-netsvcs-service-registry-clone
+  desc: Microsoft claim with service-copy clues
+  crit: suspicious
+  conf: 0.9
+  all:
+  - id: metadata/signature/absent::unsigned-pe-microsoft-version-fields
+  - id: "micro-behaviors/os/registry/service/reference::system-services-registry-path"
+  - id: micro-behaviors/os/registry/copy::sh-copy-key-a
+  - id: micro-behaviors/os/service/host::service-imagepath-value-name
+  - id: micro-behaviors/os/service/host::svchost-netsvcs-group-name
+  - id: metadata/lang/source/naming/account::localsystem-account-name
+  unless:
+  - id: metadata/signature/verified/platform/
+  - id: metadata/installer/product/
+- id: packed-com-hijack-service-self-install
+  desc: Packed COM-hijack service with self-install
+  crit: hostile
+  conf: 0.99
+  attack: "T1546.015,T1543.003,T1060"
+  all:
+  - id: micro-behaviors/os/com/registration::shell-hooks-registry-api-profile
+  - id: micro-behaviors/os/service/configure::service-create-configure-start-api-set
+  - id: micro-behaviors/os/registry/autostart/write::run-key-file-operation-api-profile
+  - id: micro-behaviors/fs/read/file/handle::pe-module-path-large-overlay
+  unless:
+  - id: metadata/installer/product/
+- id: nativeaot-service-admin-dll
+  desc: NativeAOT DLL with service administration
+  crit: suspicious
+  conf: 0.94
+  all:
+  - id: metadata/lang/compiler/aot::system-private-corelib
+  - id: metadata/lang/compiler/aot::managed-executable-section
+  - id: metadata/binary/header/characteristics::pe-dll-characteristics
+  - id: micro-behaviors/os/service/control::service-admin-import-cluster
+  any:
+  - id: metadata/binary/layout/overlay/image-geometry::large-low-entropy-overlay-pe-profile
+  - id: metadata/binary/layout/checksum::pe-checksum-mismatch
+  - id: micro-behaviors/mem/write/cross-process::write-process-memory-dup
+  - id: micro-behaviors/fs/volume/admin::delete-volume-mount-point-w
+  needs: 2
+  downgrade:
+    any:
+    - id: metadata/installer/product/
+- id: random-root-service-self-copy
+  desc: Copies to random root path and installs service
+  crit: hostile
+  conf: 0.98
+  all:
+  - id: micro-behaviors/os/service/create::copy-service-create-api-cluster
+  - id: micro-behaviors/fs/path/binary::hash-subdir-executable-in-root
+  unless:
+  - id: metadata/installer/product/
+- id: offline-files-service-reconfigure
+  desc: Reconfigures Offline Files service
+  crit: suspicious
+  conf: 0.96
+  all:
+  - id: micro-behaviors/os/service/configure::service-reconfiguration-control-api-set
+  - id: micro-behaviors/os/service/name::cscservice-name
+  unless:
+  - id: metadata/signature/verified/signer::glarysoft-ltd
+- id: unsigned-wx-section-service-api-clues
+  desc: Unsigned writable executable section and service API clues
+  crit: suspicious
+  conf: 0.98
+  all:
+    - id: metadata/binary/section/permission::wx-section
+    - id: micro-behaviors/os/service/dispatch::set-service-status-name
+    - id: metadata/signature/absent::unsigned-missing-signature-record
+  any:
+    - id: micro-behaviors/os/service/configure::change-service-config2-ansi
+    - id: metadata/binary/section/layout::htext-rwx-section
+  unless:
+    - id: metadata/installer/product/
+    # A bulk string table carries service API names as padding, not as a
+    # dispatched service capability.
+    - id: metadata/binary/layout/strings::large-pe-many-strings
+- id: unsigned-self-installing-masquerade-service
+  desc: Unsigned PE embeds masqueraded self-installing service persistence
+  crit: hostile
+  conf: 0.97
+  attack: T1543.003,T1036.005
+  all:
+    - id: metadata/signature/absent::unsigned-missing-signature-record
+    - id: micro-behaviors/os/service/create::sc-create-command
+    - id: micro-behaviors/os/service/start::sc-start-command
+    - id: micro-behaviors/os/service/dispatch::service-dispatch-triad
+    - id: micro-behaviors/process/create/native-symbol::create-process-w
+  any:
+    - id: micro-behaviors/os/service/name::edge-update-service-name
+    - id: objectives/persistence/login/scheduled-task/masquerade::schtasks-builtin-namespace-name
+    - id: micro-behaviors/os/registry/autostart/reference::currentversion-run
+  needs: 1
+  unless:
+    - id: metadata/signature/verified/platform/
+    - id: metadata/installer/product/

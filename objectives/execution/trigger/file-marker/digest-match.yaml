@@ -1,0 +1,405 @@
+# The bytes of a file decide whether the program runs them. The digest is the
+# trigger: only someone who holds the matching content can fire it, and the
+# program reads as though it verifies a file. A release check compares a file
+# with a published digest and then hands the path to an installer; these rules
+# need the checked bytes themselves to become code, or a checked file in a
+# shared temporary directory to be started.
+defaults:
+  platforms: [linux, macos, windows]
+  attack: T1480.001
+
+composite_rules:
+  - id: digest-compared
+    desc: Compares a digest value
+    crit: component
+    for: [source, scripts]
+    any:
+      - id: micro-behaviors/os/security/auth/digest-comparison::named-digest-equality
+      - id: micro-behaviors/os/security/auth/digest-comparison::c-digest-comparison
+
+  # Release packaging, source-verification, and package-manager scripts that
+  # carry a digest check beside their own code. One reference covers the three
+  # notable kinds, so each consumer's unless list stays under its suppression
+  # cap. Minified source and unit-test modules are not notable and are cited
+  # directly by each consumer.
+  - id: digest-build-or-packaging-context
+    desc: Release packaging or package-manager script beside a digest check
+    crit: exception
+    conf: 0.9
+    any:
+      - id: metadata/build/package/provenance::release-verification-script
+      - id: metadata/build/pip::packaging-setuptools-any-setup-call
+      - id: metadata/package/manager::homebrew-formula-class
+
+  # Both observations corroborate an audited Python lifecycle harness without
+  # depending on the directory in which the file is scanned.
+  - id: audited-python-cleanup-harness
+    desc: Python audit hook beside unittest lifecycle evidence
+    crit: exception
+    conf: 0.9
+    for: [python]
+    all:
+      - id: micro-behaviors/process/interpreter/python::python-addaudithook
+      - id: metadata/package/testing/harness/unit::python-unittest-lifecycle-marker
+
+  # Generic digest/run observations can overlap the more specific
+  # file-content rule. Share their local loader context so the overlapping
+  # findings retain the same integrity-check interpretation.
+  - id: python-integrity-or-audit-context
+    desc: Python integrity loader or audited cleanup harness
+    crit: exception
+    conf: 0.94
+    for: [python]
+    any:
+      - id: audited-python-cleanup-harness
+      - id: verified-python-importlib-module
+      - id: well-known/app/ai/agent-runtime/daecore::relay-bootstrap
+      - id: well-known/app/ai/agent-runtime/daecore::relay-build-contract
+
+  # The class: a digest is computed, compared, and computed text is run, all
+  # within a dozen lines. The language and the names do not matter.
+  - id: digest-check-beside-run
+    desc: Digest comparison beside computed code run
+    crit: suspicious
+    conf: 0.8
+    for: [source, scripts, -c]
+    scope: leaf
+    near_lines: 12
+    all:
+      - id: micro-behaviors/crypto/hash/digest/unnamed-algorithm::digest-named-call
+      - id: micro-behaviors/process/deploy/content-command::computed-text-run
+      - id: digest-compared
+    # Release packaging and source-verification scripts compare pinned digests
+    # before extracting or running build artifacts.
+    unless:
+      - id: digest-build-or-packaging-context
+      - id: metadata/build/minifier::minified-source-shape
+      - id: metadata/package/testing/harness/unit::python-unittest-test-module
+    # The agent-glovebox release tree verifies guest images with cosign and
+    # then pulls the verified image. The check stays visible one step lower.
+    downgrade:
+      scope: file-or-parent
+      any:
+        - id: python-integrity-or-audit-context
+        # Anonymous scripts quoted by a Go unit-test harness are test material.
+        - id: metadata/package/testing/harness/unit::go-test-source-file
+        - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+        - id: well-known/tool/detection/ai-agent/agent-glovebox::archive-context
+        # A test or e2e contract script recomputes digests of generated
+        # snapshots and compares them with expected values. Its embedded
+        # interpreter runs the repository's own harness text. The check stays
+        # visible one step lower.
+        - id: metadata/path/dir/name::test-directory-component
+        # A commit ID read from git history names a revision, not a file's
+        # bytes. Benchmark and build scripts gate a checkout on it.
+        - id: micro-behaviors/revision-control/git/read::git-commit-id-query
+
+  - id: fixed-digest-beside-run
+    desc: Fixed SHA-256 beside computed code run
+    crit: suspicious
+    conf: 0.8
+    for: [source, scripts, -c]
+    scope: leaf
+    near_lines: 12
+    all:
+      - id: micro-behaviors/crypto/hash/digest/unnamed-algorithm::digest-named-call
+      - id: micro-behaviors/process/deploy/content-command::computed-text-run
+      - id: micro-behaviors/os/security/auth/digest-comparison::source-fixed-sha256-context
+    unless:
+      # Release packaging/source verification or JS test harness context.
+      - id: metadata/build/package/provenance::release-verification-script
+      - id: metadata/package/testing/harness/unit::python-unittest-test-module
+      - id: metadata/build/pip::packaging-setuptools-any-setup-call
+      - id: metadata/package/manager::homebrew-formula-class
+      - id: metadata/build/minifier::minified-source-shape
+    downgrade:
+      scope: file-or-parent
+      any:
+        - id: python-integrity-or-audit-context
+        # Anonymous scripts quoted by a Go unit-test harness are test material.
+        - id: metadata/package/testing/harness/unit::go-test-source-file
+        - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+        - id: well-known/tool/detection/ai-agent/agent-glovebox::archive-context
+
+  - id: digest-condition-beside-run
+    desc: Digest and condition beside code run
+    crit: suspicious
+    conf: 0.75
+    for: [source, scripts, -c, -cpp]
+    scope: leaf
+    near_lines: 6
+    all:
+      - id: micro-behaviors/crypto/hash/digest/unnamed-algorithm::digest-named-call
+      - id: micro-behaviors/process/deploy/content-command::computed-text-run
+    any:
+      - id: micro-behaviors/os/security/auth/digest-comparison::digest-conditional-operand
+      - id: micro-behaviors/os/security/auth/digest-comparison::digest-conditional-text
+      - id: micro-behaviors/os/security/auth/digest-comparison::digest-conditional-membership
+      - id: micro-behaviors/os/security/auth/digest-comparison::digest-conditional-hex
+    unless:
+      - id: digest-build-or-packaging-context
+      - id: metadata/build/minifier::minified-source-shape
+      - id: metadata/package/testing/harness/unit::python-unittest-test-module
+    # Same test or e2e contract context as digest-check-beside-run above.
+    downgrade:
+      scope: file-or-parent
+      any:
+        - id: python-integrity-or-audit-context
+        # Anonymous scripts quoted by a Go unit-test harness are test material.
+        - id: metadata/package/testing/harness/unit::go-test-source-file
+        - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+        - id: well-known/tool/detection/ai-agent/agent-glovebox::archive-context
+        - id: metadata/path/dir/name::test-directory-component
+        # A commit ID read from git history names a revision, not a file's
+        # bytes. Benchmark and build scripts gate a checkout on it.
+        - id: micro-behaviors/revision-control/git/read::git-commit-id-query
+
+  # The checked file itself is started from a shared temporary directory.
+  - id: shared-temp-path
+    desc: Names a shared temporary path
+    crit: component
+    for: [source, scripts]
+    any:
+      - id: micro-behaviors/fs/path/temp::temp-path-segment
+      - id: micro-behaviors/fs/path/temp::shared-temp-directory-literal
+
+  - id: digest-selected-temp-file-run
+    desc: Starts digest-checked file from shared temp
+    crit: suspicious
+    conf: 0.8
+    for: [source, scripts, '-python']
+    near_lines: 40
+    all:
+      - id: shared-temp-path
+      - id: micro-behaviors/crypto/hash/digest/unnamed-algorithm::digest-named-call
+      - id: digest-compared
+    any:
+      - id: micro-behaviors/process/deploy/content-command::variable-program-launch
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::c-hashed-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-hashed-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-quoted-hash-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-nested-hash-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-redirect-hash-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-file-hash-near-run
+      - id: micro-behaviors/process/deploy/module-load::c-hashed-library-loaded
+    unless:
+      # Release packaging/source verification or JS test harness context.
+      - id: metadata/build/package/provenance::release-verification-script
+      - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+      # 0security's own build and browser-replay provenance scripts verify
+      # pinned hashes of local tool/helper files.
+      - id: well-known/tool/detection/ai-agent/0security::repo-member-path
+      - id: metadata/build/pip::packaging-setuptools-any-setup-call
+      - id: metadata/package/manager::homebrew-formula-class
+      - id: metadata/build/minifier::minified-source-shape
+    # Benchmark run records quote agent shell sessions (digest check, then
+    # run from /tmp) as recorded transcript text. A directory name alone does
+    # not show that, so the finding stays visible one step lower.
+    downgrade:
+      any:
+        - id: metadata/path/dir/name::test-benchmark-or-example-directory-component
+        - id: metadata/package/testing/harness/runtime::benchmark-task-agent-transcript
+        - id: metadata/package/testing/harness/runtime::benchmark-agent-transcript-record
+
+  # Python needs the same path opened and run; the generic launch leg above
+  # would also fire on any subprocess call with a list argument.
+  - id: digest-selected-python-temp-file-run
+    desc: Python starts digest-checked file from shared temp
+    crit: suspicious
+    conf: 0.8
+    for: [python]
+    near_lines: 40
+    all:
+      - id: shared-temp-path
+      - id: micro-behaviors/crypto/hash/digest/unnamed-algorithm::digest-named-call
+      - id: digest-compared
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::python-hashed-file-run
+    unless:
+      # Release packaging/source verification or JS test harness context.
+      - id: metadata/build/package/provenance::release-verification-script
+      - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+      # 0security's own build and browser-replay provenance scripts verify
+      # pinned hashes of local tool/helper files.
+      - id: well-known/tool/detection/ai-agent/0security::repo-member-path
+      - id: metadata/build/pip::packaging-setuptools-any-setup-call
+      - id: metadata/package/manager::homebrew-formula-class
+      - id: metadata/build/minifier::minified-source-shape
+    # Benchmark run records quote agent shell sessions (digest check, then
+    # run from /tmp) as recorded transcript text. A directory name alone does
+    # not show that, so the finding stays visible one step lower.
+    downgrade:
+      any:
+        - id: metadata/path/dir/name::test-benchmark-or-example-directory-component
+        - id: metadata/package/testing/harness/runtime::benchmark-task-agent-transcript
+        - id: metadata/package/testing/harness/runtime::benchmark-agent-transcript-record
+
+  # A local import loader verifies file bytes before evaluating a module.
+  # Keep the integrity observation, without interpreting it as a secret trigger.
+  - id: verified-python-importlib-module
+    desc: File hashing beside evaluation in an importlib module
+    crit: exception
+    conf: 0.94
+    for: [python]
+    near_lines: 15
+    all:
+      - id: micro-behaviors/os/module/load/path::python-spec-from-file-location
+      - id: micro-behaviors/os/module/load/path::python-module-from-spec-call
+      - id: micro-behaviors/crypto/hash/file::python-file-content-hashed
+      - id: micro-behaviors/process/deploy/script-eval/input::python-file-content-evaluated
+
+  # The engine follows the value from the read call, so distance matters less.
+  - id: file-content-hashed
+    desc: Hashes contents of a file
+    crit: component
+    for: [python, javascript, typescript, go, rust, php, perl]
+    any:
+      - id: micro-behaviors/crypto/hash/file::python-file-content-hashed
+      - id: micro-behaviors/crypto/hash/file::node-file-content-hash-update
+      - id: micro-behaviors/crypto/hash/file::go-file-content-hashed
+      - id: micro-behaviors/crypto/hash/file::rust-file-content-hashed
+      - id: micro-behaviors/crypto/hash/file::php-file-content-hashed
+      - id: micro-behaviors/crypto/hash/file::perl-file-content-hashed
+
+  - id: file-content-run
+    desc: Runs contents of a file as code
+    crit: component
+    for: [python, javascript, typescript, go, rust, php, perl]
+    any:
+      - id: micro-behaviors/process/deploy/content-command::python-file-content-run-call
+      - id: micro-behaviors/process/deploy/content-command::python-file-content-check-call
+      - id: micro-behaviors/process/deploy/content-command::python-file-content-os-launch
+      - id: micro-behaviors/process/deploy/content-command::js-file-content-launched
+      - id: micro-behaviors/process/deploy/content-command::js-file-content-shell-argument
+      - id: micro-behaviors/process/deploy/content-command::js-file-content-exec-by-name
+      - id: micro-behaviors/process/deploy/content-command::js-file-content-exec-by-require
+      - id: micro-behaviors/process/deploy/content-command::go-file-content-launched
+      - id: micro-behaviors/process/deploy/content-command::rust-file-content-launched
+      - id: micro-behaviors/process/deploy/content-command::php-file-content-launched
+      - id: micro-behaviors/process/deploy/content-command::perl-file-content-launched
+      - id: micro-behaviors/process/deploy/script-eval/input::python-file-content-evaluated
+      - id: micro-behaviors/process/deploy/script-eval/input::js-file-content-evaluated
+      - id: micro-behaviors/process/interpreter/eval/javascript::js-file-function-invoked
+      - id: micro-behaviors/process/deploy/script-eval/input::php-file-content-evaluated
+      - id: micro-behaviors/process/deploy/script-eval/input::perl-file-content-evaluated
+
+  - id: digest-selected-file-content-run
+    desc: File-content execution beside digest comparison
+    crit: suspicious
+    conf: 0.85
+    for: [python, javascript, typescript, go, rust, php, perl]
+    near_lines: 60
+    all:
+      - id: file-content-run
+      - id: digest-compared
+    any:
+      - id: file-content-hashed
+      - id: micro-behaviors/os/security/auth/digest-comparison::source-fixed-sha256-context
+    unless:
+      # Release packaging/source verification or JS test harness context.
+      - id: digest-build-or-packaging-context
+      - id: metadata/package/testing/harness/unit::javascript-runner-unit-test-context
+      # 0security's own build and browser-replay provenance scripts verify
+      # pinned hashes of local tool/helper files.
+      - id: well-known/tool/detection/ai-agent/0security::repo-member-path
+      - id: metadata/build/minifier::minified-source-shape
+      # A unittest module digests build outputs and runs its own fixture
+      # scripts; the run is the harness, and the digest does not select it.
+      - id: metadata/package/testing/harness/unit::python-unittest-test-module
+    # Standalone qualification runners can execute a pinned local helper.
+    downgrade:
+      any:
+        - id: python-integrity-or-audit-context
+
+  # C passes buffers by name, and the steps can sit in distant functions. In
+  # anacron 2.3-46 the digest helper reads the file into a static buffer, the
+  # mail header code stores that buffer as the command of the job, and the job
+  # runner passes the command to sh -c.
+  - id: c-indirect-shell-command
+    desc: C runs a field or parameter by shell
+    crit: component
+    for: [c, cpp]
+    any:
+      - id: micro-behaviors/process/create/shell/variable-command/direct::c-field-command-in-system
+      - id: micro-behaviors/process/create/shell/variable-command/direct::c-field-command-in-shell-argument
+      - id: micro-behaviors/process/create/shell/variable-command/direct::c-helper-parameter-in-system
+      - id: micro-behaviors/process/create/shell/variable-command/direct::c-helper-parameter-in-shell-argument
+
+  - id: c-file-buffer-becomes-command
+    desc: C file contents become a shell command
+    crit: suspicious
+    conf: 0.9
+    for: [c, cpp]
+    all:
+      - id: c-indirect-shell-command
+      - id: micro-behaviors/os/security/auth/digest-comparison::c-digest-comparison
+    any:
+      - id: micro-behaviors/data/buffer/transfer::c-static-buffer-kept-in-field
+      - id: micro-behaviors/data/buffer/transfer::c-hashed-buffer-kept-in-field
+
+  # The shell call can sit in unchanged code that a patch does not show. The
+  # field name states what the bytes are for.
+  - id: c-hashed-file-stored-as-command
+    desc: C stores bytes of hashed file as command
+    crit: suspicious
+    conf: 0.9
+    for: [c, cpp]
+    # The read sits at one of four call depths below the function body. Any
+    # one depth is enough; the atoms are not a composite, which cleave does not
+    # emit when it is any-only.
+    all:
+      - id: micro-behaviors/data/buffer/transfer::c-static-buffer-kept-as-command
+      - id: micro-behaviors/os/security/auth/digest-comparison::c-digest-comparison
+    any:
+      - id: micro-behaviors/data/buffer/transfer::c-static-buffer-read-depth-2
+      - id: micro-behaviors/data/buffer/transfer::c-static-buffer-read-depth-3
+      - id: micro-behaviors/data/buffer/transfer::c-static-buffer-read-depth-4
+      - id: micro-behaviors/data/buffer/transfer::c-static-buffer-read-depth-5
+
+  - id: c-hashed-copy-becomes-command
+    desc: C copy of hashed buffer becomes command
+    crit: suspicious
+    conf: 0.85
+    for: [c, cpp]
+    all:
+      - id: micro-behaviors/data/buffer/transfer::c-hashed-buffer-copied
+      - id: micro-behaviors/process/create/shell/variable-command/direct::c-copied-buffer-run-by-shell
+
+  - id: c-hashed-buffer-becomes-command
+    desc: C shell runs a buffer it hashed
+    crit: suspicious
+    conf: 0.9
+    for: [c, cpp]
+    all:
+      - id: micro-behaviors/os/security/auth/digest-comparison::c-digest-comparison
+    any:
+      - id: micro-behaviors/process/deploy/content-command::c-hashed-buffer-run-by-shell
+      - id: micro-behaviors/process/deploy/content-command::c-hashed-local-run-by-shell
+      - id: micro-behaviors/process/deploy/content-command::cpp-hashed-string-run-by-shell
+      - id: micro-behaviors/process/deploy/interpreter-stdin/input::c-hashed-buffer-piped-to-shell
+
+  - id: c-digest-gated-shell-argument
+    desc: C digest check beside sh -c argument
+    crit: suspicious
+    conf: 0.8
+    for: [c, cpp]
+    near_lines: 60
+    all:
+      - id: micro-behaviors/process/create/shell/variable-command/direct::c-buffer-in-shell-argument-slot
+      - id: micro-behaviors/os/security/auth/digest-comparison::c-digest-comparison
+
+  - id: digest-selected-shell-file-run
+    desc: Shell digest check beside hashing and running one path
+    crit: suspicious
+    conf: 0.85
+    for: [shell]
+    scope: leaf
+    near_lines: 40
+    all:
+      - id: digest-compared
+    any:
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-hashed-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-quoted-hash-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-nested-hash-file-run
+      - id: micro-behaviors/process/deploy/file-exec/hashed-file::shell-redirect-hash-file-run
+    unless:
+      - id: metadata/build/package/provenance::release-verification-script

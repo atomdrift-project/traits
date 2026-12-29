@@ -1,6 +1,8 @@
 defaults:
   platforms: [windows, unix]
-  for: [powershell, ruby]
+  # Other hosts ship PowerShell as a string literal (a Go deployer, or a Python,
+  # JavaScript or shell launcher) and carry the same callback text.
+  for: [powershell, ruby, go, python, javascript, shell]
 traits:
 - id: powershell-callback-accepts-all-certificates
   desc: PowerShell accepts every server certificate
@@ -8,22 +10,35 @@ traits:
   conf: 0.97
   if:
     type: text
-    regex: '(?is)ServerCertificateValidationCallback\s*=\s*\{\s*\$true\s*\}'
+    # Also covers a typed delegate cast, a param(...) block, and a
+    # `return $true` body before the constant.
+    regex: '(?is)ServerCertificateValidationCallback\s*=\s*[\[\]\w.\s]{0,90}\{[^{}]{0,60}\$true\s*\}'
   unless:
+    # Detector unit tests quote this callback as input, including TS hosts
+    # and Go tests that launch no process.
+    - id: metadata/package/testing/harness/unit::powershell-host-parser-test-context
     # Ansible's win_get_url/win_package modules gate this behind a documented
     # `validate_certs: no` parameter the operator must opt into.
-    - id: well-known/app/infrastructure/ansible::ansible-module-source-context
-    - id: well-known/app/infrastructure/ansible::ansible-powershell-webrequest-context
+    - id: well-known/app/infrastructure/ansible::ansible-powershell-module-or-webrequest-context
     # An installer that skips certificate checks only inside `if ($insecure)`
     # is exposing a documented opt-in switch (default off) to its operator.
-    - id: micro-behaviors/communications/tls/verify/callback::powershell-insecure-switch-guard
     # A probe that accepts every certificate long enough to read the peer's
     # certificate, then clears the callback, is a certificate inspector.
-    - id: micro-behaviors/communications/tls/verify/callback::powershell-certificate-inspection-probe
+    - id: micro-behaviors/communications/tls/verify/callback::powershell-bounded-callback-bypass
     - id: well-known/app/infrastructure/pbs-plus::pbs-plus-agent-installer-context
     # A Microsoft PowerShell reference page quotes the callback as a cmdlet
     # example. Its front matter and Markdown name mark the page as docs.
     - id: metadata/package/documentation/powershell-help::powershell-reference-page-context
     # Image-build CA provisioning disables validation to fetch Mozilla's
     # public CA bundle itself, then installs it into the machine Root store.
-    - id: metadata/build/recognized-contexts::mozilla-ca-bundle-root-install-context
+    - id: metadata/build/recognized-contexts/host::mozilla-ca-bundle-root-install-context
+  # A download checked against a digest carried in the script keeps its
+  # integrity without TLS. The bypass is still real and still feeds composites,
+  # so it is lowered to a capability instead of being suppressed.
+  # PacketFence's own AD connector scripts skip validation against its
+  # on-premises API; that product tree is a known context, lowered to notable.
+  downgrade:
+    any:
+    - id: micro-behaviors/crypto/hash/file::powershell-embedded-sha256-mismatch-aborts
+    - id: well-known/app/security/packetfence::source-tree-path
+    - id: metadata/package/testing/presence/fixture/source-file::powershell-tls-test-context

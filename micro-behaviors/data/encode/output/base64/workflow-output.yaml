@@ -5,11 +5,114 @@ defaults:
   conf: 0.96
 
 traits:
-  - id: gha-shell-base64-stdout
+  - id: gha-shell-base64-pipe-stdout
     desc: Shell pipeline logs Base64 output
     if:
       type: text
       regex: '(?m)\|[ \t]*(/\S+/)?base64( +(-w *|--wrap[= ])\d+)?( *\| *(tr|fold|sed)[^<>)\n]{1,80})? *$'
+
+  - id: gha-shell-basenc-base64-pipe-stdout
+    desc: Shell pipeline logs basenc Base64 output
+    if:
+      type: text
+      regex: '(?m)\|[ \t]*basenc +--base64\w*( +-w *\d+)?( *\| *(tr|fold)[^<>)\n]{1,60})? *$'
+
+  - id: gha-shell-base64-cmdsub-assign
+    desc: Shell assigns Base64 command substitution
+    crit: component
+    if:
+      type: text
+      regex: '=["'']?\$\([^\n)]{1,99}\b(base64\b|openssl [^\n)]{0,16}-?base64\b)'
+      not:
+        - regex: '\b(base64|openssl)\b[^\n)|]{0,24}(-[A-Za-z]*[dD][A-Za-z]*|--decode)\b'
+
+  - id: gha-shell-base64-var-emit
+    desc: Shell prints Base64-assigned variable to stdout
+    crit: component
+    # add-mask is a runner command, not a log disclosure, and brace-grouped
+    # redirects ({ ... } >> "$GITHUB_ENV") are step wiring rather than stdout.
+    if:
+      type: yara
+      source: |
+        rule b64_plain_emit {
+          strings:
+            $a = /\b[A-Za-z_]\w{0,39}=["']?\$\([^\n)]{1,180}base64[^\n)]{0,80}\)/
+            $e = /(^|\n|;)[ \t]*(run:[ \t]+)?(echo|printf)[ \t]+[^>;\n]{1,120}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $m = /(^|\n|;)[ \t]*(run: *)?(echo|printf)[ \t]+["']?::add-mask::[^;|<>\n]{1,80}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $g = /\{[ \t]*\r?\n([ \t]*[^{}\n][^\n]{0,499}\r?\n){1,24}[ \t]*\}[ \t]*(>{1,2}|\|)/ private
+          condition:
+            for any a in (1..#a) : (
+              for any e in (1..#e) : (
+                @a[a] < @e[e] and
+                (#m == 0 or for all x in (1..#m) : (@m[x] != @e[e])) and
+                (#g == 0 or for all g in (1..#g) : (@e[e] < @g[g] or @e[e] >= @g[g] + !g[g])) and
+                for any n in (1..40) : (
+                  uint8(@a[a]+n) == 61 and
+                  for any k in (@e[e]..(@e[e]+!e[e]-n-1)) : (
+                    uint8(k) == 36 and uint8(k+1) != 123 and
+                    (uint8(k+1+n) < 48 or uint8(k+1+n) > 122) and
+                    for all p in (0..n-1) : (uint8(@a[a]+p) == uint8(k+1+p))
+                  )
+                )
+              )
+            )
+        }
+
+  - id: gha-shell-base64-braced-var-emit
+    desc: Shell prints braced Base64 variable to stdout
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule b64_braced_emit {
+          strings:
+            $a = /\b[A-Za-z_]\w{0,39}=["']?\$\([^\n)]{1,180}base64[^\n)]{0,80}\)/
+            $e = /(^|\n|;)[ \t]*(run:[ \t]+)?(echo|printf)[ \t]+[^>;\n]{1,120}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $m = /(^|\n|;)[ \t]*(run: *)?(echo|printf)[ \t]+["']?::add-mask::[^;|<>\n]{1,80}([ \t]*(\r?\n|$)|;[ \t]*(echo|printf)\b)/ private
+            $g = /\{[ \t]*\r?\n([ \t]*[^{}\n][^\n]{0,499}\r?\n){1,24}[ \t]*\}[ \t]*(>{1,2}|\|)/ private
+          condition:
+            for any a in (1..#a) : (
+              for any e in (1..#e) : (
+                @a[a] < @e[e] and
+                (#m == 0 or for all x in (1..#m) : (@m[x] != @e[e])) and
+                (#g == 0 or for all g in (1..#g) : (@e[e] < @g[g] or @e[e] >= @g[g] + !g[g])) and
+                for any n in (1..40) : (
+                  uint8(@a[a]+n) == 61 and
+                  for any k in (@e[e]..(@e[e]+!e[e]-n-2)) : (
+                    uint8(k) == 36 and uint8(k+1) == 123 and
+                    (uint8(k+2+n) == 125 or uint8(k+2+n) == 58) and
+                    for all p in (0..n-1) : (uint8(@a[a]+p) == uint8(k+2+p))
+                  )
+                )
+              )
+            )
+        }
+
+  - id: gha-shell-base64-var-sliced
+    desc: Shell slices Base64-assigned variable
+    crit: component
+    if:
+      type: yara
+      source: |
+        rule gha_shell_base64_var_sliced {
+          strings:
+            $a = /\b[A-Za-z_]\w{0,39}=["']?\$\([^\n)]{1,180}base64[^\n)]{0,80}\)/
+            $s = /\b[A-Za-z_]\w{0,39}=["']?\$\{[A-Za-z_]\w{0,39}:[^}\n]{1,24}\}["']?/
+            $b = /\$\{[A-Za-z_]\w{0,39}[:}]/
+          condition:
+            for any a in (1..#a) : (
+              for any s in (1..#s) : (
+                @a[a] < @s[s] and
+                for any n in (1..40) : (
+                  uint8(@a[a]+n) == 61 and
+                  for any b in (1..#b) : (
+                    @b[b] > @s[s] and @b[b] < @s[s]+!s[s] and !b[b] == 3+n and
+                    for all p in (0..n-1) : (uint8(@a[a]+p) == uint8(@b[b]+2+p))
+                  )
+                )
+              )
+            )
+        }
 
   - id: gha-shell-base64-herestring-stdout
     desc: Shell here-string logs Base64 output
@@ -46,7 +149,10 @@ traits:
     crit: component
     if:
       type: text
-      regex: 'toString\([''"]?(base64|hex)[''"]?\)|\bbtoa\('
+      regex: '(\brandomBytes\(\d{1,4}\)\.)?toString\([''"]?(base64|hex)[''"]?\)|\bbtoa\('
+      # Fresh random bytes make an identifier, not an encoded secret.
+      not:
+        - regex: '^randomBytes\('
 
   - id: gha-node-stdout-emit
     desc: Node writes value to standard output
@@ -83,11 +189,11 @@ traits:
       regex: '(encode_base64\(|unpack\s*\(\s*[''"]H\*[''"])'
 
   - id: gha-python-char-join
-    desc: Python joins characters with delimiter
+    desc: Python joins mapped characters
     crit: component
     if:
       type: text
-      regex: '["''][^"''\n]{1,8}["'']\.join\('
+      regex: '["''][^"''\n]{0,8}["'']\.join\((map\(|[^\n]{0,80}\bfor\b)'
 
   - id: gha-python-charcode-encode
     desc: Python converts string to character codes
@@ -114,7 +220,29 @@ traits:
     desc: Shell pipeline emits od decimal or octal
     if:
       type: text
-      regex: '(?m)\| *od\b[^|\n]{0,18}-t?[duoa]\d*\b[^<>|\n]{0,9}( *\| ?(tr|fold|sed)[^<>)\n]{1,50})? *$'
+      regex: '(?m)\| *od\b[^|\n]{0,18}-(t ?)?[a-duo][^<>|\n]{0,9}( *\| ?(tr|fold|sed)[^<>)\n]{1,50})? *$'
+
+  # The pipeline-end form above stops at `)`. Adoptium's compromised bots
+  # printed secrets inside echo "NAME=$(printf '%s' "$V" | od -An -tu1 | tr
+  # ...)", so the codes reach the log through the echo, not the pipe end.
+  # One atom per od format family keeps each regex under the 90-byte limit.
+  - id: gha-shell-od-decimal-echo-substitution
+    desc: Echo prints od decimal byte-code substitution
+    if:
+      type: text
+      regex: '(?m)\becho .{0,60}\$\([^|\n]{1,60}\| ?od [^|\n]{0,24}-t ?[duo][^\n)]{0,50}\)[^<>\n]{0,30}$'
+
+  - id: gha-shell-od-char-echo-substitution
+    desc: Echo prints od character byte-code substitution
+    if:
+      type: text
+      regex: '(?m)\becho .{0,60}\$\([^|\n]{1,60}\| ?od [^|\n]{0,24}-c\b[^\n)]{0,50}\)[^<>\n]{0,30}$'
+
+  - id: gha-shell-od-hex-echo-substitution
+    desc: Echo prints od hex byte-code substitution
+    if:
+      type: text
+      regex: '(?m)\becho .{0,60}\$\([^|\n]{1,60}\| ?od [^|\n]{0,24}-t ?x[^\n)]{0,50}\)[^<>\n]{0,30}$'
 
   - id: gha-shell-gpg-age-stdout
     desc: Shell pipeline emits armored gpg or age
@@ -146,8 +274,25 @@ traits:
     desc: Echo prints Base64 command substitution
     if:
       type: text
-      regex: '(?m)\becho [^<>\n]{0,80}\$\([^<>\n]{1,80}\| *base64\b[^)\n]{0,24}\)[^<>\n]{0,60}$'
+      regex: '(?m)\becho[ \t][^<>\\\n]{0,60}\$\([^<>\n]{1,80}\| *base64\b[^)\n]{0,24}\)[^<>\n]{0,60}$'
       not:
+        - regex: 'echo [''"]?::add-mask::'
+
+  - id: gha-shell-base64-file-stdout
+    desc: Shell prints a Base64-encoded file
+    if:
+      type: text
+      regex: '(?m)^[ \t]*(run: *)?base64[ \t][^|<>\n;&]{1,80}$'
+      not:
+        - regex: ' (-[A-Za-z]*[dD][A-Za-z]*|--decode)\b'
+
+  - id: gha-shell-base64-file-echo-substitution
+    desc: Echo prints a Base64-encoded file
+    if:
+      type: text
+      regex: '(?m)\becho [^<>\n]{0,60}\$\(base64[ \t][^|>\n)]{1,80}\)[^<>\n]{0,40}$'
+      not:
+        - regex: ' (-[A-Za-z]*[dD][A-Za-z]*|--decode)\b'
         - regex: 'echo [''"]?::add-mask::'
 
   - id: python-inline-b64encode-stdout
@@ -179,6 +324,31 @@ traits:
       regex: '(urlsafe_)?b64encode\(\s*[A-Za-z_]\w*\s*[^''\"\w]'
 
 composite_rules:
+  - id: gha-shell-base64-var-stdout
+    desc: Shell stores Base64 output and prints it
+    near_lines: 15
+    all:
+      - id: gha-shell-base64-cmdsub-assign
+    any:
+      - id: gha-shell-base64-var-emit
+      - id: gha-shell-base64-braced-var-emit
+
+  - id: gha-shell-base64-chunked-var-stdout
+    desc: Shell chunks Base64 variable to stdout
+    near_lines: 15
+    all:
+      - id: gha-shell-base64-cmdsub-assign
+      - id: gha-shell-base64-var-sliced
+      - id: micro-behaviors/process/stdio/write::gha-shell-slice-var-stdout
+
+  - id: gha-shell-base64-stdout
+    desc: Shell logs Base64 encoded output
+    any:
+      - id: gha-shell-base64-pipe-stdout
+      - id: gha-shell-basenc-base64-pipe-stdout
+      - id: gha-shell-base64-var-stdout
+      - id: gha-shell-base64-chunked-var-stdout
+
   - id: gha-shell-encrypted-stdout
     desc: Shell pipeline logs armored encrypted output
     any:
@@ -213,3 +383,10 @@ composite_rules:
     any:
       - id: gha-node-stdout-emit
       - id: gha-actions-core-log-emit
+
+  - id: gha-shell-od-echo-substitution
+    desc: Echo prints od byte-code substitution
+    any:
+      - id: gha-shell-od-decimal-echo-substitution
+      - id: gha-shell-od-char-echo-substitution
+      - id: gha-shell-od-hex-echo-substitution

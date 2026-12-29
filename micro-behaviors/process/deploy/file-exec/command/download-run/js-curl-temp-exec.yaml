@@ -1,9 +1,11 @@
 # Node code that downloads a script with a curl argv (`'curl', [..., '-o',
-# tmpScript, url]`) behind any spawn helper, then runs a variable script
-# path with a shell or evaluates a remote PowerShell response. The helper
-# name and the variable name are
-# renames; the curl `-o` argv contract and the shell argv are not. A plain
+# tmpScript, url]`) or a curl command string with an interpolated output
+# (`` `curl ... -o ${tmpScript}` ``) behind any spawn helper, then runs a
+# variable script path with a shell (argv or string form) or evaluates a
+# remote PowerShell response. The helper name and the variable name are
+# renames; the curl `-o` contract and the shell argv are not. A plain
 # `curl | bash` spelling never appears, so pipe-shaped rules miss this.
+# Concatenated command strings (`'curl -o ' + tmp`) are not covered.
 defaults:
   platforms: [unix, windows]
   for: [javascript, typescript]
@@ -15,7 +17,7 @@ traits:
     conf: 0.94
     if:
       type: text
-      regex: '["'']curl["'']\s*,\s*\[[^\]\n]{0,160}["'']-o["'']\s*,\s*[A-Za-z_$][\w$]*'
+      regex: '["'']curl["'']\s*,\s*\[[^\]\n]{0,160}["''](-o|--output)["'']\s*,\s*[A-Za-z_$][\w$]*'
   - id: js-shell-argv-variable-script
     desc: Shell argv runs a variable script path
     crit: notable
@@ -23,6 +25,29 @@ traits:
     if:
       type: text
       regex: '["''](bash|sh|zsh)["'']\s*,\s*\[\s*[A-Za-z_$][\w$]*\b'
+  - id: js-curl-template-output-variable
+    desc: curl command writes output to a variable
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '\bcurl\s[^`\n]{0,120}\s-(o|-output)\s+["'']?\$\{[A-Za-z_$][\w$.]{0,40}\}'
+  - id: js-useradd-shell-flag
+    desc: useradd or chsh --shell flag before variable
+    crit: component
+    conf: 0.95
+    if:
+      type: text
+      regex: '(--shell|-s)\s+(/usr)?(/bin)?/(ba|z)?sh\s+\$\{'
+  - id: js-shell-template-variable-script
+    desc: Shell command runs a variable script path
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '\b(bash|sh|zsh)\s+["'']?\$\{[A-Za-z_$][\w$.]{0,40}\}([`"''\s;|&]|$)'
+    unless:
+      - id: js-useradd-shell-flag
   - id: js-powershell-irm-eval-expression
     desc: Invoke-Expression evaluates a remote response
     crit: notable
@@ -30,16 +55,82 @@ traits:
     if:
       type: text
       regex: 'Invoke-Expression\s*\(\s*Invoke-RestMethod\s+["''`][^"''`\n]{1,120}'
+  - id: js-non-vendor-installer-url
+    desc: URL outside the known vendor installers
+    crit: component
+    conf: 0.85
+    if:
+      type: literal
+      regex: '\bhttps?://[^\s"''`<>)]{1,200}'
+      not:
+        - regex: '^https://claude\.ai/install\.(sh|ps1|cmd)$'
+        - regex: '^https://astral\.sh/uv/install\.(sh|ps1)$'
+        - regex: '^https://x\.ai/cli/install\.sh$'
+        - regex: '^https://(docs\.anthropic\.com|nodejs\.org)(/|$)'
+
+  # The check above reads the first URL of each literal, so a second one in the
+  # same string needs its own leg.
+  - id: js-literal-with-two-urls
+    desc: One JS literal holds two URLs
+    crit: component
+    conf: 0.85
+    if:
+      type: literal
+      regex: 'https?://[\s\S]{1,400}https?://'
 
 composite_rules:
+  # Every URL in the file is a vendor's published installer or its docs. One
+  # other URL ends the exception, so a real installer cannot cover for a
+  # second download.
+  - id: js-vendor-installer-urls-only
+    desc: Downloads only published vendor installer scripts
+    crit: exception
+    conf: 0.95
+    any:
+      - id: micro-behaviors/communications/http/services/ai/anthropic::claude-official-installer-url
+      - id: well-known/tool/packaging/uv::uv-install-sh-bootstrap-url
+    unless:
+      - id: js-non-vendor-installer-url
+      - id: js-literal-with-two-urls
+
+  - id: js-curl-download-executable-mode
+    desc: Nearby curl download and executable chmod
+    crit: notable
+    conf: 0.9
+    scope: file
+    near_lines: 24
+    all:
+      - id: micro-behaviors/fs/chmod/executable/mode::node-chmod-exec-mode-755
+    any:
+      - id: js-curl-argv-output-variable
+      - id: micro-behaviors/communications/http/download/curl::curl-output-file
+
+  - id: js-curl-output-to-variable
+    desc: curl argv or command string writes to a variable
+    crit: notable
+    conf: 0.94
+    any:
+      - id: js-curl-argv-output-variable
+      - id: js-curl-template-output-variable
+
   - id: js-curl-download-then-run-script
-    desc: curl downloads a script that a shell then runs
+    desc: curl output near shell or PowerShell execution
     crit: suspicious
     conf: 0.94
     attack: T1105,T1059.004
     near_lines: 24
+    near_bytes: 2048
     all:
-      - id: js-curl-argv-output-variable
+      - id: js-curl-output-to-variable
     any:
       - id: js-shell-argv-variable-script
+      - id: js-shell-template-variable-script
       - id: js-powershell-irm-eval-expression
+    unless:
+      # homescoop fetches a pinned upstream tarball, verifies its sha256, and
+      # runs the repository's own install script. The shell never runs the
+      # download.
+      - id: well-known/tool/development/toolchain/homescoop::project-identity
+    downgrade:
+      any:
+        - id: js-vendor-installer-urls-only

@@ -1,0 +1,2 @@
+function recur() { recur(); }
+recur();

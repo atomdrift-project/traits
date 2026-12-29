@@ -8,13 +8,18 @@ defaults:
   for: [pkginfo, package.json, composer.json, cargo.toml]
 
 traits:
+  # HTML attribute order is free: Go reads name and content in either order,
+  # with or without quotes, so both forms count as the tag. JSON and TOML
+  # strings may spell '<' as a \u003c escape that the registry decodes
+  # before rendering the metadata. A YAML double-quoted description, as RubyGems
+  # writes gem metadata, may spell it \x3C, which Psych decodes the same way.
   - id: description-go-import-meta-tag
     desc: Package metadata embeds a go-import meta tag
     crit: notable
     conf: 0.95
     if:
       type: text
-      regex: '(?i)<meta\s+name=\\?["'']go-import\\?["'']\s+content='
+      regex: '(?i)(<|\\u003c|\\x3c)meta\s([^>]{0,300}[^-\w])?name\s*=\s*\\?["'']?go-import\b'
 
   # The import prefix names a public package registry's API or package page,
   # a namespace no package author controls.
@@ -24,7 +29,18 @@ traits:
     conf: 0.95
     if:
       type: text
-      regex: '(?i)content=\\?["''](rubygems\.org|registry\.npmjs\.org|pypi\.org|crates\.io)/'
+      regex: '(?i)content\s*=\s*\\?["''](rubygems\.org|registry\.npmjs\.org|pypi\.org|crates\.io)/'
+
+  # npm and Packagist package pages render their metadata under their own
+  # domain and take the same import-root spoof. Kept apart from the registry
+  # atom above because that regex already sits at the alternation limit.
+  - id: go-import-root-on-package-page
+    desc: Meta content starts with a package-page path
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?i)content\s*=\s*\\?["''](npmjs\.com|packagist\.org)/'
 
   # A VCS root that is a web page (query string, encoded query, document) or
   # an HTTP-to-text fetch proxy instead of a repository URL. The VCS token is
@@ -51,13 +67,15 @@ traits:
     if:
       type: text
       regex: '(?i)\s(git|hg|svn)\s+https?://[^\s"''<>]{1,140}\.(pdf|as[pm]x?)'
+  # Fossil takes the query, encoded-query and document forms that the other
+  # VCS roots are checked for; a fossil root has no separate document rule.
   - id: go-import-fossil-root-web-page
-    desc: Fossil root URL is a web page
+    desc: Fossil root URL serves a web document
     crit: notable
     conf: 0.9
     if:
       type: text
-      regex: '(?i)\sfossil\s+https?://[^\s"''<>]{1,160}\?'
+      regex: '(?i)\sfossil\s+https?://[^\s"''<>]{1,160}(\?|%3[Ff]|\.(pdf|as[pm]x?))'
   - id: go-import-vcs-root-via-fetch-proxy
     desc: go-import VCS root uses a fetch proxy
     crit: notable
@@ -65,3 +83,73 @@ traits:
     if:
       type: text
       regex: '(?i)\s[a-z]{2,6}\s+https?://r\.jina\.ai/https?:'
+  # Archive snapshots and translated mirrors serve an arbitrary page under a
+  # trusted host, the same relay as a fetch proxy.
+  - id: go-import-vcs-root-via-archive
+    desc: go-import VCS root is an archive snapshot
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\s(git|hg|svn|fossil)\s+https?://web\.archive\.org/'
+  - id: go-import-vcs-root-via-translate
+    desc: go-import VCS root is a translated page
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\s(git|hg|svn|fossil)\s+https?://[a-z0-9.-]{1,60}\.translate\.goog/'
+  # Host-agnostic relay shape: a VCS root whose path carries a second http(s)
+  # URL is a fetch proxy or cached mirror of that inner page, whatever the
+  # proxy's domain. Repo paths name no scheme, so legitimate roots never match.
+  - id: go-import-vcs-root-embeds-url
+    desc: go-import VCS root wraps another URL
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\s(git|hg|svn|fossil)\s+https?://[^\s"''<>]{1,120}/https?:'
+
+  # "mod" is a go-import VCS type that names a module-proxy URL (Go's
+  # `go help importpath`: content="example.org mod https://..."). The VCS
+  # atoms above never list it, so a mod root was unscanned. Bzr stays listed
+  # there. Each mod atom keeps one token and at most three alternations.
+  - id: go-import-mod-root-is-web-page
+    desc: Go-import mod root is a web page
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\smod\s+https?://[^\s"''<>]{1,160}(\?|%3[Ff]|\.(pdf|as[pm]x?))'
+  - id: go-import-mod-root-wraps-page
+    desc: Go-import mod root wraps another URL
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\smod\s+https?://[^\s"''<>]{1,120}/https?:'
+  - id: go-import-mod-root-mirror-page
+    desc: Go-import mod root is a mirror page
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\smod\s+https?://(web\.archive\.org/|[a-z0-9.-]{1,60}\.translate\.goog/)'
+
+  # Code and module registries beyond the two above. Each atom holds at most
+  # three alternatives, so the registry list is split across atoms.
+  # proxy.golang.org is left out: the notable plain-git-repo control uses it.
+  - id: go-import-root-on-code-registry
+    desc: Meta content starts with a code registry
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?i)content\s*=\s*\\?["''](nuget\.org|hex\.pm|pub\.dev|jsr\.io)/'
+  - id: go-import-root-on-module-registry
+    desc: Meta content starts with a module registry
+    crit: notable
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?i)content\s*=\s*\\?["''](pkg\.go\.dev|metacpan\.org)/'

@@ -1,0 +1,73 @@
+# Source-form counterpart of the binary timer-screen prank rules in this
+# directory. A DOS assembly listing that installs a timer tick, scrolls or
+# clears the text screen, and writes to text video memory or the BIOS teletype
+# takes over the display from a timer. Each leg is a common DOS idiom; the
+# conjunction with a tick hook is what marks a screen takeover.
+defaults:
+  platforms: [windows, unix]
+  for: [c, text, makefile]
+  attack: T1491.001
+
+traits:
+  - id: dos-asm-screen-scroll-int10
+    desc: DOS source scrolls or clears text screen
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\bmov\s+ah\s*,\s*0?6h?\b[\s\S]{0,160}\bint\s+10h\b'
+
+  - id: dos-asm-teletype-int10
+    desc: DOS source writes teletype characters via BIOS
+    crit: component
+    conf: 0.85
+    if:
+      type: text
+      regex: '(?i)\bmov\s+ah\s*,\s*0?eh\b[\s\S]{0,80}\bint\s+10h\b'
+
+  - id: dos-asm-text-video-segment
+    desc: DOS source addresses text video memory
+    crit: component
+    conf: 0.85
+    if:
+      type: text
+      regex: '(?i)\bmov\s+[a-z]{2}\s*,\s*0?b[08]00h\b'
+
+  # A word OUT to the CRTC index port (3D4h) writes a CRTC register: AL is the
+  # index and AH the value. A start-address register can scroll the text
+  # screen without INT 10h, but VGA demos use the same write for page flips,
+  # so the atom only names the port write.
+  - id: dos-asm-crtc-scroll
+    desc: DOS source writes CRTC index port 3D4h
+    crit: component
+    conf: 0.85
+    if:
+      type: text
+      regex: '(?i)\bmov\s+dx\s*,\s*0?3d4h?\b[\s\S]{0,200}\bout\s+dx\s*,\s*(ax|al)\b'
+
+composite_rules:
+  # The tick hook and screen work are the same timer routine in a takeover
+  # payload. Either a banner write or a scroll alone is a common screen idiom,
+  # so the composite requires the tick hook, the scroll, and one output path.
+  - id: dos-asm-timer-screen-takeover
+    desc: DOS source timer handler scrolls and writes the screen
+    crit: suspicious
+    conf: 0.92
+    all:
+      - id: micro-behaviors/os/msdos/interrupt/vector-hook::dos-asm-set-int08-vector
+      - id: dos-asm-screen-scroll-int10
+    any:
+      - id: dos-asm-teletype-int10
+      - id: dos-asm-text-video-segment
+    needs: 1
+
+  # INT 1Ch is the timer tick a resident payload runs on, and the CRTC
+  # scroll is the screen effect. The INT 08h composite above does not cover
+  # a payload that hooks the 1Ch tick instead.
+  - id: dos-asm-timer-crtc-takeover
+    desc: DOS source timer tick writes CRTC display start port
+    crit: suspicious
+    conf: 0.92
+    all:
+      - id: micro-behaviors/os/msdos/interrupt/vector-hook::dos-asm-set-int1c-vector
+      - id: dos-asm-crtc-scroll

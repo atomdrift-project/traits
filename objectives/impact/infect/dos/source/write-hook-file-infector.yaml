@@ -1,0 +1,62 @@
+# A resident DOS handler that intercepts INT 21h write (AH=40h) and, before the
+# write reaches the file, stores a jump or a far call into the outgoing buffer
+# or the DOS dispatcher. The SFT lookup identifies the handle's file. Listings
+# that reach the write service without these stores belong elsewhere.
+defaults:
+  platforms: [windows, unix]
+  for: [c, text, makefile]
+  attack: T1554
+
+traits:
+  # MOV AL,E9h then STOSB writes a near JMP opcode into memory. A resident
+  # infector places that jump at the start of a host's write buffer.
+  - id: dos-source-stored-near-jump
+    desc: DOS source stores a near JMP opcode
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\bmov\s+al\s*,\s*0?e9h\b[\s\S]{0,80}\bstosb\b'
+
+  # A direct `mov byte ptr [..],E9h` store writes the same opcode.
+  - id: dos-source-stored-near-jump-direct
+    desc: DOS source stores near JMP byte directly
+    crit: notable
+    conf: 0.88
+    if:
+      type: text
+      regex: '(?i)\bmov\s+byte\s+ptr\s+[^,\r\n]{1,24}\s*,\s*0?e9h\b'
+
+  # MOV AL,9Ah then STOSB writes an absolute FAR CALL opcode, which a
+  # resident handler uses to chain into the DOS dispatcher.
+  - id: dos-source-stored-far-call
+    desc: DOS source stores absolute far-call opcode
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: '(?i)\bmov\s+al\s*,\s*0?9ah\b[\s\S]{0,80}\bstosb\b'
+
+  # A direct `mov byte ptr [..],9Ah` store writes the same opcode.
+  - id: dos-source-stored-far-call-direct
+    desc: DOS source stores far-call byte directly
+    crit: notable
+    conf: 0.88
+    if:
+      type: text
+      regex: '(?i)\bmov\s+byte\s+ptr\s+[^,\r\n]{1,24}\s*,\s*0?9ah\b'
+
+composite_rules:
+  - id: dos-write-hook-file-infector-source
+    desc: DOS write hook stores a jump and reads the SFT
+    crit: hostile
+    conf: 0.95
+    all:
+      - id: micro-behaviors/fs/write/file/handle/int21::dos-asm-write-handle
+      - id: micro-behaviors/os/msdos/interrupt/service-call::int-2f-get-sft-source
+    any:
+      - id: dos-source-stored-near-jump
+      - id: dos-source-stored-near-jump-direct
+      - id: dos-source-stored-far-call
+      - id: dos-source-stored-far-call-direct
+    needs: 1

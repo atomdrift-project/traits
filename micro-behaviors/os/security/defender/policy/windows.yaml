@@ -60,7 +60,9 @@ traits:
     for: [powershell, javascript, batch, vbs, python]
     if:
       type: text
-      regex: '(?i)[''"](Add|Set)(-Mp|-)?[''"]\s*\+\s*[''"](-?Mp)?Preference[''"]'
+      # Two fragments ('Add-Mp' + 'Preference') or three
+      # ('Add' + '-Mp' + 'Preference').
+      regex: '(?i)[''"](Add|Set)(-Mp|-)?[''"]\s*\+\s*([''"]-?Mp[''"]\s*\+\s*)?[''"](-?Mp)?Preference[''"]'
 
   # Scripts write the DisableAntiSpyware policy through Set-ItemProperty or
   # reg.exe, where the literal-only and PE-only atoms above see nothing.
@@ -114,7 +116,15 @@ traits:
     for: [pe, dll, batch, vbs, pyc]
     if:
       type: text
-      regex: 'Set-MpPreference[\s"'']{0,6}.{0,50}-DisableRealtimeMonitoring.{0,6}(\$?true|1|[;)\]"'',-])'
+      # `)` and `,` are not terminators. Classifier prompts quote the cmdlet
+      # as (`Set-MpPreference -DisableRealtimeMonitoring`) or as a comma-
+      # separated example list; treating those as a bare-switch ending
+      # convicted coding-agent binaries that never emit the command.
+      # Quoted strings, `$true`, `true`, `1`, `;`, and a following `-Flag`
+      # still match. Only whitespace or `:` may sit between the flag and
+      # that terminator, so a later `-ExecutionPolicy` cannot complete a
+      # documentation mention.
+      regex: 'Set-MpPreference\s{0,6}.{0,50}-DisableRealtimeMonitoring[\s:=]{0,6}(\$?true|1|[;\]"''-])'
       case_insensitive: true
       exclude_comments: true
 
@@ -125,13 +135,12 @@ traits:
     for: [javascript, typescript, go, c]
     if:
       type: text
-      # Same spelling family as the PowerShell copy, except `)` is not a
-      # terminator. Auto-mode classifier prompts quote the cmdlet as
-      # (`Set-MpPreference -DisableRealtimeMonitoring`) without a $true/1
-      # value; treating that closing parenthesis as a bare-switch ending
-      # convicted coding-agent bundles that never emit the command.
-      # Quoted strings, argv commas, `$true`, `true`, and `1` still match.
-      regex: 'Set-MpPreference[\s"'']{0,6}.{0,50}-DisableRealtimeMonitoring.{0,6}(\$?true|1|[;\]"'',-])'
+      # Same spelling family as the PowerShell copy, except `)` and `,` are
+      # not terminators. Auto-mode classifier prompts quote the cmdlet as
+      # (`Set-MpPreference -DisableRealtimeMonitoring`) or as a comma-
+      # separated example list without a $true/1 value. Quoted strings,
+      # `$true`, `true`, and `1` still match.
+      regex: 'Set-MpPreference\s{0,6}.{0,50}-DisableRealtimeMonitoring[\s:=]{0,6}(\$?true|1|[;\]"''-])'
       case_insensitive: true
       exclude_comments: true
     unless:
@@ -142,23 +151,6 @@ traits:
       - id: metadata/package/testing/harness/fixture/declaration::js-declared-test-data
       - id: well-known/tool/development/toolchain/go-x-build::go-x-build-infra-context
 
-  - id: defender-smoke-test-path
-    desc: PowerShell smoke test script path
-    crit: notable
-    for: [powershell]
-    if:
-      type: path
-      basename: true
-      regex: '(?i)(^|.*[-_.])smoke([-_.].*)?\.ps1$'
-
-  - id: defender-smoke-binary-parameter
-    desc: PowerShell requires a binary path parameter
-    crit: notable
-    for: [powershell]
-    if:
-      type: text
-      regex: '(?i)\[Parameter\(Mandatory\s*=\s*\$true\)\]\s*\[string\]\$BinaryPath'
-
   - id: defender-reenable-realtime
     desc: Restores Windows Defender realtime monitoring
     crit: notable
@@ -166,6 +158,19 @@ traits:
     if:
       type: text
       regex: Set-MpPreference\s+.{0,80}-DisableRealtimeMonitoring\s+\$?false
+      case_insensitive: true
+
+  # A setup script that states its test-speed reason for the disable, as a
+  # comment about test runs slowed by scanning. Lowers the command's severity
+  # only; the disable line still reports at notable.
+  - id: defender-realtime-disable-test-rationale
+    desc: Test-speed reason for Defender realtime disable
+    crit: notable
+    conf: 0.95
+    for: [batch, powershell]
+    if:
+      type: text
+      regex: 'slows down tests|short[ -]lived test environment'
       case_insensitive: true
 
 composite_rules:
@@ -184,27 +189,43 @@ composite_rules:
       - id: defender-realtime-disable-text-binary
       - id: powershell-realtime-disable-command
     unless:
+      - id: metadata/format/security-corpus/labeled::inert-script-command-corpus
       - id: metadata/catalog/threat-pattern::python-command-guard-catalog
+      - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
+
+  # Test and provisioning contexts that downgrade the realtime-disable
+  # command. Grouped so the rule cites one benign role rather than seven.
+  # Smoke-test scripts are covered by the smoke-path composite paired with
+  # the notable command directly in the downgrade below.
+  - id: defender-realtime-disable-downgrade-context
+    desc: Test or provisioning context for the realtime-disable command
+    crit: exception
+    conf: 0.95
+    for: [pe, dll, batch, powershell, vbs, python, pyc]
+    any:
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-test-tree-context
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
+      - id: defender-realtime-disable-test-context
+      - id: well-known/app/development/a11ign-screenreader-worker::capture-worker-provisioning-script
+      - id: metadata/package/testing/security-tests/command::pytest-security-rule-test
+      - id: metadata/package/testing/harness/command-policy::python-shell-verdict-table
 
   - id: defender-disable-realtime
     desc: Defender realtime-disable command text
     crit: suspicious
     conf: 0.95
     for: [pe, dll, batch, powershell, vbs, python, pyc]
-    all:
-      - id: defender-disable-realtime-command
+    if:
+      id: defender-disable-realtime-command
     unless:
       - id: defender-realtime-disable-benign-context
       - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
+      - id: well-known/tool/detection/security-scanner-identity/agent-security::whatwillrun-fixture-member
     downgrade:
       any:
-        - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-test-tree-context
-        - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
-        - id: defender-realtime-disable-test-context
-        - id: defender-smoke-test-context
+        - id: defender-realtime-disable-downgrade-context
         - id: defender-smoke-test-realtime-disable
-        - id: well-known/app/development/a11ign-screenreader-worker::capture-worker-provisioning-script
-        - id: metadata/package/testing/security-tests/command::pytest-security-rule-test
+        - id: well-known/tool/detection/ai-agent/ai-rulez::ai-rulez-go-binary-module
 
   # A smoke-test script that runs the PowerShell realtime-disable command. The
   # smoke path is baseline, so it cannot sit in an exception; this composite
@@ -231,15 +252,6 @@ composite_rules:
       - id: micro-behaviors/os/security/command-policy/implementation-context/
       - id: micro-behaviors/os/security/command-policy/gate::native-command-guard-policy
 
-  - id: defender-smoke-test-context
-    desc: Smoke script manages Defender for a supplied binary
-    crit: exception
-    for: [powershell]
-    all:
-      - id: defender-smoke-test-path
-      - id: defender-smoke-binary-parameter
-      - id: powershell-realtime-disable-command
-
   # Build/test contexts where the realtime disable is a test artifact rather
   # than a live defense change; the alert stays, at lower criticality.
   - id: defender-realtime-disable-test-context
@@ -253,7 +265,9 @@ composite_rules:
       - id: metadata/package/testing/compiled::go-compiled-test-binary
       - id: well-known/tool/sysadmin/kubernetes/bootstrap::kubernetes-windows-gce-node-setup-defender-context
       - id: metadata/package/testing/security-tests/command::unittest-shell-analyzer-policy-cases
+      - id: metadata/package/testing/security-tests/command::unittest-command-verdict-cases
       - id: metadata/package/testing/security-tests/command::pytest-defender-realtime-policy-case
+      - id: defender-realtime-disable-test-rationale
 
   # These build-time contexts already downgrade the realtime command. Keep
   # their union separate from CI alone, which has other consumers.
@@ -285,7 +299,7 @@ composite_rules:
     conf: 0.98
     for: [python]
     all:
-      - id: metadata/build/recognized-contexts::ec2-user-data-powershell-context
+      - id: metadata/build/recognized-contexts/cloud::ec2-user-data-powershell-context
       - id: powershell-realtime-disable-command
       - id: defender-reenable-realtime
 

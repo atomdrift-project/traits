@@ -1,0 +1,1 @@
+printf 'printf true' | bash | bash

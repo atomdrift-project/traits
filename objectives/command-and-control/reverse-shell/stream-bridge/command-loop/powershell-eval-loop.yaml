@@ -1,0 +1,69 @@
+# The widely copied PowerShell reverse-shell one-liner: read a command from a
+# TCPClient stream, evaluate it with iex, and write the output back. It is
+# often embedded as a string in a JScript/VBS/HTA/CHM or batch carrier, so
+# the legs are text-level and the carriers are listed explicitly.
+defaults:
+  platforms: [windows, unix]
+  for: [powershell, batch, html, javascript, vbs, text, python, shell]
+  attack: T1059.001,T1095
+traits:
+
+  - id: powershell-stream-read-eval-write
+    desc: Stream input run by iex, echoed back
+    crit: suspicious
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?i)\.Read\(\$\w+[\s\S]{0,400}\b(iex|Invoke-Expression)\b[\s\S]{0,400}\.Write\('
+    unless:
+      - id: metadata/package/documentation/security-advisory::osv-advisory-report-structure
+
+      - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
+  - id: powershell-streamreader-eval-write
+    desc: StreamReader line run by iex, echoed back
+    crit: suspicious
+    conf: 0.95
+    if:
+      type: text
+      regex: '(?i)\.ReadLine\([\s\S]{0,400}\b(iex|Invoke-Expression)\b[\s\S]{0,400}\.Write(Line)?\('
+    unless:
+      - id: metadata/package/documentation/security-advisory::osv-advisory-report-structure
+composite_rules:
+
+  - id: powershell-stream-iex-loop
+    desc: Reads stream input, runs iex, writes output
+    crit: suspicious
+    conf: 0.95
+    any:
+      - id: powershell-stream-read-eval-write
+      - id: powershell-streamreader-eval-write
+      - id: micro-behaviors/process/interpreter/eval/powershell::powershell-loop-eval-result-roundtrip
+    unless:
+      - id: metadata/package/documentation/security-advisory::osv-advisory-report-structure
+
+      - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
+  - id: powershell-tcp-eval-reverse-shell
+    desc: PowerShell TCP stream command-eval reverse shell
+    crit: hostile
+    conf: 0.98
+    all:
+      - id: powershell-stream-iex-loop
+    any:
+      - id: micro-behaviors/communications/socket/tcp::powershell-tcpclient-stream
+      - id: micro-behaviors/communications/socket/tcp::tcpclient-getstream-any-carrier
+    unless:
+      - id: metadata/package/documentation/security-advisory::osv-advisory-report-structure
+      - id: well-known/tool/detection/ai-agent/defenseclaw::defenseclaw-fixture-context
+    # Authorized-test cheat sheets return this string for a listener the user
+    # names; they never open the socket or run the command.
+    # A pentest MCP server returns the same string from its payload generator
+    # and never runs it (dual-use), so its archive identity downgrades one step.
+    # A JavaScript toolbox's shell menu fills {LHOST}/{LPORT} templates the same
+    # way and opens no socket, so the same context downgrades it.
+    downgrade:
+      scope: archive
+      any:
+        - id: micro-behaviors/metaprogramming/generation/source::host-port-shell-menu-generator
+        - id: micro-behaviors/metaprogramming/generation/source::javascript-host-port-menu-generator
+        - id: well-known/dual-use/access-control/assessment/nobody-pentest-mcp::nobody-pentest-mcp-distribution
+        - id: well-known/dual-use/transfer/goshs::goshs-catcher-console

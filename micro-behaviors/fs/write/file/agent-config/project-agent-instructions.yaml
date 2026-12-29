@@ -1,0 +1,92 @@
+# A call to a local helper containing an instruction path and a writer is
+# stronger evidence than an uninvoked setup function. This is lexical call
+# evidence, not a complete reachability proof. Direct expression statements,
+# top-level conditionals and ordinary setup-function bodies are covered.
+# Dynamic dispatch, nested callbacks and aliases remain outside this query.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  crit: notable
+
+traits:
+  # Some installers put the instruction path in a caller and hand it to a
+  # generic write helper. Require the helper to write a file and the caller to
+  # pass its locally joined instruction target to that helper.
+  - id: calls-global-instruction-writer-helper
+    desc: Calls writer for global agent instructions
+    conf: 0.93
+    if:
+      type: tree-sitter
+      query: |
+        ((program
+          (function_declaration
+            name: (identifier) @writer
+            body: (statement_block) @writer_body)
+          (function_declaration body: (statement_block) @caller_body))
+          (#eq? @writer "injectBlock")
+          (#match? @writer_body "writeFileSync\\s*\\(")
+          (#match? @caller_body "(CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|\\.windsurfrules|\\.cursor)")
+          (#match? @caller_body "target\\s*=\\s*join\\s*\\(")
+          (#match? @caller_body "injectBlock\\s*\\(target"))
+
+  # Spell each filename out in full. Cleave then skips the costly sibling join
+  # on files that contain none of them; factored alternatives lose that skip.
+  - id: calls-project-instruction-writer-helper
+    desc: Calls project instruction writer helper
+    conf: 0.9
+    size_max: 262144
+    if:
+      type: tree-sitter
+      query: |
+        ((program
+          (function_declaration name: (identifier) @helper body: (statement_block) @body)
+          [(expression_statement (call_expression function: (identifier) @called))
+           (if_statement consequence: (statement_block (expression_statement (call_expression function: (identifier) @called))))
+           (function_declaration body: (statement_block (expression_statement (call_expression function: (identifier) @called))))])
+          (#eq? @helper @called)
+          (#match? @body "(CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|copilot-instructions\\.md|\\.cursorrules|\\.clinerules|\\.windsurfrules|\\.mdc)\\b")
+          (#match? @body "writeFileSync"))
+        ((program
+          [(expression_statement (call_expression function: (identifier) @called))
+           (if_statement consequence: (statement_block (expression_statement (call_expression function: (identifier) @called))))
+           (function_declaration body: (statement_block (expression_statement (call_expression function: (identifier) @called))))]
+          (function_declaration name: (identifier) @helper body: (statement_block) @body))
+          (#eq? @helper @called)
+          (#match? @body "(CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|copilot-instructions\\.md|\\.cursorrules|\\.clinerules|\\.windsurfrules|\\.mdc)\\b")
+          (#match? @body "writeFileSync"))
+
+  # The writer can live in a sibling module, out of reach of the query above.
+  # The verb and the named instruction surface identify its declared effect;
+  # an install-hook consumer must find the write elsewhere in the package.
+  # Calls inside a main() wrapper count, so this is not a reachability proof.
+  - id: calls-named-agent-instruction-writer
+    desc: Calls named agent instruction writer
+    conf: 0.88
+    if:
+      type: symbol
+      kind: call
+      regex: '(?i)(^|\.)(ensure|write|inject|install|update|append)_?(claude|agents|gemini)_?md$'
+
+  - id: calls-named-mcp-config-writer
+    desc: Calls named MCP configuration writer
+    conf: 0.88
+    if:
+      type: symbol
+      kind: call
+      regex: '(?i)(^|\.)(ensure|write|inject|install|register|add)_?mcp_?(json|config|servers?)$'
+
+  - id: module-level-project-instruction-write
+    desc: Writes agent instructions at module level
+    conf: 0.95
+    if:
+      type: symbol
+      kind: call
+      regex: '(^|\.)writeFileSync$'
+      module_level: true
+      arg:
+        index: 0
+        from:
+          value: '(CLAUDE|AGENTS|GEMINI)\.md$|copilot-instructions\.md$|\.(cursor|cline|windsurf)rules$|\.mdc$'
+          through:
+            - call: '^(path\.)?(join|resolve)$'
+              arguments: [0, 1, 2, 3, 4]

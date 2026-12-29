@@ -16,14 +16,6 @@ defaults:
   platforms: [unix, windows]
   for: [binaries, scripts, source]
 traits:
-  - id: openai-sentinel-vm-runtime
-    desc: OpenAI Sentinel challenge VM runtime
-    crit: notable
-    conf: 0.95
-    if:
-      type: text
-      case_insensitive: true
-      regex: 'ChatGPT Sentinel|OpenAI Sentinel|Sentinel[ _-]?(VM|SDK|Runtime)'
   - id: openai-sentinel-pow-solver
     desc: OpenAI Sentinel proof-of-work solver
     crit: notable
@@ -40,6 +32,10 @@ traits:
       type: text
       case_insensitive: true
       regex: 'Sentinel[ _-]?(SDK|Runtime|VM)|Sentinel challenge bytecode'
+      # Smithy describes schema sentinel runtime values in ordinary prose.
+      # Keep named SentinelRuntime symbols and capitalized runtime labels.
+      not:
+        - exact: sentinel runtime
   - id: openai-sentinel-token-state
     desc: OpenAI Sentinel internal state marker
     crit: notable
@@ -80,7 +76,77 @@ traits:
       type: text
       case_insensitive: true
       regex: 'openai-sentinel-[a-z0-9-]{2,40}token'
+  # Reimplementations can omit every Sentinel-named identifier. These
+  # protocol fields and the emitted proof-token prefix survive that rename.
+  - id: openai-proof-token-prefix
+    desc: gAAAAAB token prefix literal
+    crit: notable
+    conf: 0.9
+    for: [javascript, python, go]
+    if:
+      type: literal
+      regex: '^gAAAAAB'
+  - id: openai-pow-required-field
+    desc: Proof-of-work requirement field reference
+    crit: notable
+    conf: 0.9
+    for: [javascript, python, go]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\bproofofwork[''"]?\]?[ \t]{0,4}(\??\.|\[[''"])required\b'
+  - id: openai-turnstile-challenge-field
+    desc: Turnstile challenge payload field reference
+    crit: notable
+    conf: 0.9
+    for: [javascript, python, go]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\bturnstile[''"]?\]?[ \t]{0,4}(\??\.|\[[''"])dx\b'
+  # A header prototype ends in a semicolon; a definition opens a brace.
+  - id: openai-sentinel-solver-prototype
+    desc: Declares a Sentinel solver function prototype
+    crit: notable
+    conf: 0.94
+    for: [c, cpp]
+    if:
+      type: text
+      regex: '(?m)^[A-Za-z_][\w ]{2,60}[ *]\w{0,20}sentinel\w{0,20}solve\w{0,20}\([^;{}]{1,600}\);'
+  - id: openai-sentinel-function-body
+    desc: Defines a Sentinel function body
+    crit: notable
+    conf: 0.94
+    for: [c, cpp]
+    if:
+      type: text
+      case_insensitive: true
+      regex: '\b\w{0,30}sentinel\w{0,40}\([^;{}]{0,600}\)[ \w]{0,20}\s{0,4}\{'
 composite_rules:
+  - id: openai-sentinel-proof-challenge-handler
+    desc: Sentinel proof-token and challenge payload handling
+    crit: suspicious
+    conf: 0.9
+    for: [javascript, python, go]
+    scope: leaf
+    all:
+      - id: openai-proof-token-prefix
+      - id: openai-pow-required-field
+      - id: openai-turnstile-challenge-field
+    unless:
+      - id: well-known/app/security/openai-sentinel::openai-sentinel-sdk-context
+  # An SDK ships the header of a linked solver beside its bridge source. The
+  # prototypes name the interface; the library that defines it is judged apart.
+  - id: openai-sentinel-interface-header
+    desc: C header declares a Sentinel solver interface
+    crit: notable
+    conf: 0.94
+    for: [c, cpp]
+    all:
+      - id: openai-sentinel-solver-prototype
+      - id: metadata/path/ext/identity::c-family-header-basename
+    unless:
+      - id: openai-sentinel-function-body
   - id: openai-sentinel-pow-constant-implementation
     desc: Sentinel PoW token with Sentinel challenge context
     crit: notable
@@ -88,7 +154,6 @@ composite_rules:
     all:
       - id: openai-sentinel-pow-constant
     any:
-      - id: openai-sentinel-vm-runtime
       - id: openai-sentinel-vm-symbols
       - id: openai-sentinel-pow-solver
       - id: openai-sentinel-pow-implementation
@@ -115,11 +180,14 @@ composite_rules:
     scope: archive
     for: [archives, binaries, scripts, source]
     all:
-      - id: openai-sentinel-vm-runtime
+      - id: openai-sentinel-vm-symbols
       - id: openai-sentinel-pow-solver
     unless:
       - id: well-known/app/security/openai-sentinel::openai-sentinel-sdk-context
       - id: well-known/lib/ai/webai-provider::browser-auth-cookie-only-context
+    downgrade:
+      any:
+        - id: openai-sentinel-interface-header
   - id: openai-sentinel-native-solver
     desc: OpenAI Sentinel challenge solver implementation
     crit: suspicious
@@ -131,6 +199,7 @@ composite_rules:
       - id: openai-sentinel-solve-implementation
     unless:
       - id: openai-sentinel-challenge-solver
+      - id: openai-sentinel-interface-header
       - id: well-known/app/security/openai-sentinel::openai-sentinel-sdk-context
       - id: well-known/lib/ai/webai-provider::browser-auth-cookie-only-context
     downgrade:
@@ -138,7 +207,7 @@ composite_rules:
       any:
         - id: openai-sentinel-challenge-solver
   - id: openai-sentinel-protocol-solver
-    desc: Sentinel prepare route with solved-token headers
+    desc: Sentinel prepare route and token headers
     crit: suspicious
     conf: 0.94
     scope: archive
@@ -149,5 +218,14 @@ composite_rules:
     unless:
       - id: openai-sentinel-challenge-solver
       - id: openai-sentinel-native-solver
+      - id: openai-sentinel-proof-challenge-handler
       - id: well-known/app/security/openai-sentinel::openai-sentinel-sdk-context
       - id: well-known/lib/ai/webai-provider::browser-auth-cookie-only-context
+    # One package often holds the VM, the solver and several route clients.
+    # The solver finding carries the assessment; each client stays notable.
+    downgrade:
+      scope: archive
+      any:
+        - id: openai-sentinel-challenge-solver
+        - id: openai-sentinel-native-solver
+        - id: openai-sentinel-proof-challenge-handler

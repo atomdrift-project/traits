@@ -40,6 +40,7 @@ composite_rules:
     unless:
       - id: metadata/signature/verified/
       - id: metadata/installer/product/
+      - id: well-known/tool/reverse-engineering/frida::frida-tool-context-pe
       - id: well-known/dual-use/remote-admin/putty/
       # A binary statically importing 200+ APIs is not concealing its
       # imports: the legs co-occur in large runtimes (Rust panic path
@@ -59,6 +60,7 @@ composite_rules:
     unless:
       - id: metadata/signature/verified/
       - id: metadata/installer/product/
+      - id: well-known/tool/reverse-engineering/frida::frida-tool-context-pe
 
   # Same timestomping + debugger-check + file-write profile when imports are
   # concealed via an unsigned PEB/FNV-1a export resolver instead of IAT lookups.
@@ -74,9 +76,41 @@ composite_rules:
     unless:
       - id: metadata/signature/verified/
       - id: metadata/installer/product/
+      - id: well-known/tool/reverse-engineering/frida::frida-tool-context-pe
       - id: well-known/dual-use/remote-admin/putty/
       - id: metadata/binary/symbols/count::many-imports-200
 
+  # Unsigned PE that names a Program Files path, calls a file-write API, sets
+  # file times, and checks for a debugger. The write and time legs are
+  # file-scope co-occurrence, not proven data flow from the path into them.
+  # Obfuscation is required: an unsigned tool that retimes a Program Files file
+  # without it has a plain benign reading this composite does not exclude.
+  - id: unsigned-program-files-timestomp-dropper
+    scope: leaf
+    desc: Unsigned obfuscated PE with Program Files, write and timestamp API clues
+    crit: hostile
+    conf: 0.95
+    all:
+      - id: micro-behaviors/fs/file/timestamp::set-file-time
+      - id: micro-behaviors/fs/write/file/handle/call::write-file
+      - id: micro-behaviors/process/debug/detect::is-debugger-present-any
+      - id: micro-behaviors/fs/path/application/prefix::program-files-dir-path
+      - id: metadata/signature/absent::unsigned
+    any:
+      - id: objectives/anti-static/obfuscation/control-flow/dispatch::repeated-cmov-relative-branch-tables-x64
+      - id: micro-behaviors/data/control-flow/dispatch/indirect::repeated-stack-table-indirect-calls-x64
+    unless:
+      - id: metadata/signature/verified/
+      - id: metadata/installer/product/
+      - id: well-known/tool/reverse-engineering/frida::frida-tool-context-pe
+
+  # Cloning a reference file's timestamp requires reading it. Without
+  # GetFileTime the walk, copy, and SetFileTime legs are generic file-API
+  # co-occurrence: build tools such as Premake5 import SetFileTime with a
+  # directory walk, CopyFileW, and GetSystemDirectoryW without retiming
+  # anything. The scheduled-task leg uses only launcher and loader rules,
+  # because the other subtrees carry component fragments (a bare <Command>
+  # tag matches task-exec-action in Visual Studio project XML).
   - id: system-reference-timestomp-staging
     desc: Unsigned PE copies files and clones system directory timestamps
     crit: hostile
@@ -84,12 +118,14 @@ composite_rules:
     all:
       - id: metadata/signature/absent::unsigned-missing-signature-record
       - id: micro-behaviors/fs/file/timestamp::set-file-time-with-walk-and-self-path
+      - id: micro-behaviors/fs/file/timestamp::get-file-time-import
       - id: micro-behaviors/os/sysinfo/directories::windows-directory-api-strings
       - id: micro-behaviors/fs/file/copy/call::copy
     any:
       - id: objectives/evasion/anti-av/
       - id: objectives/evasion/security-bypass/codesign/
-      - id: objectives/persistence/login/scheduled-task/
+      - id: objectives/persistence/login/scheduled-task/launcher/
+      - id: objectives/persistence/login/scheduled-task/loader/
       - id: objectives/privilege-escalation/elevation-control/uac-bypass/
       - id: objectives/privilege-escalation/token-manipulation/
       - id: objectives/privilege-escalation/hijack-execution-flow/
@@ -99,8 +135,11 @@ composite_rules:
     unless:
       - id: metadata/signature/verified/
       - id: metadata/installer/product/
+      - id: well-known/tool/reverse-engineering/frida::frida-tool-context-pe
+      - id: metadata/installer/builder/nsis/
       - id: metadata/binary/symbols/count::many-imports-200
       # Rust std::fs + chrono statically link SetFileTime, CopyFileExW,
       # FindFirstFileExW, GetModuleFileNameW, GetSystemDirectoryW, and
       # GetWindowsDirectoryW for normal file I/O and local timezone lookup.
       - id: metadata/lang/compiler/systems::rust-src-path
+      - id: well-known/tool/development/toolchain/cygwin::cygwin-posix-runtime-library

@@ -10,13 +10,23 @@ defaults:
   mbc: B0018
 
 composite_rules:
+  # String extraction splits a compiled-in JSON config and drops the address,
+  # so the raw "user" field is a second way to see the same payout.
+  - id: native-monero-payout-address
+    desc: Native binary carries a Monero payout address
+    crit: component
+    conf: 0.9
+    any:
+      - id: micro-behaviors/data/format/crypto-address::hardcoded-monero-address
+      - id: micro-behaviors/communications/blockchain/wallet::monero-shaped-json-user-field
+
   - id: native-configured-monero-miner-deployer
-    desc: Native binary embeds XMRig options with hardcoded Monero wallet and known pool
+    desc: XMRig binary carries a Monero wallet and mining pool references
     crit: suspicious
     conf: 0.95
     all:
       - id: well-known/app/finance/xmrig::xmrig-product
-      - id: micro-behaviors/data/format/crypto-address::hardcoded-monero-address
+      - id: native-monero-payout-address
       - id: micro-behaviors/communications/url/host/domain-http/mining-pool::known-mining-pool-reference
     any:
       - id: metadata/lang/source/syntax/command/options::donation-level-option-text
@@ -57,7 +67,7 @@ composite_rules:
       - id: well-known/app/finance/xmrig::xmrig-default-config-wallet-placeholder
 
   - id: json-miner-config-embedded
-    desc: Embeds JSON miner pools and donate-level configuration without CLI flags
+    desc: Embedded JSON mining pool and donation settings
     crit: suspicious
     conf: 0.95
     for: [elf, pe, macho, python]
@@ -71,6 +81,19 @@ composite_rules:
       scope: package
       any:
         - id: metadata/package/testing/presence/corpus::hash-named-test-archive
+  - id: native-miner-config-spreader-toolkit
+    desc: Native miner configuration carried by multi-service remote-admin spreader
+    crit: hostile
+    conf: 0.98
+    attack: T1496,T1210,T1110.001
+    all:
+      - id: objectives/lateral-movement/brute-force/database::go-multi-service-remote-admin-toolkit
+    any:
+      - id: json-miner-config-embedded
+      - id: xmrig-configured-cli-flag-cluster
+    unless:
+      - id: well-known/app/finance/xmrig::xmrig-binary-markers
+
   - id: native-any-configured-miner-profile
     desc: Configured XMRig CLI flags, JSON miner config, or Stratum RPC client
     crit: component
@@ -80,6 +103,7 @@ composite_rules:
       - id: xmrig-configured-cli-flag-cluster
       - id: json-miner-config-embedded
       - id: micro-behaviors/communications/blockchain/stratum::in-process-stratum-rpc-client
+      - id: micro-behaviors/communications/blockchain/stratum::in-process-cryptonote-stratum-rpc-client
     unless:
       - id: well-known/app/finance/xmrig::xmrig-binary-markers
 
@@ -106,6 +130,23 @@ composite_rules:
       any:
         - id: well-known/dual-use/access-control/assessment/netget::netget-protocol-toolkit
 
+  # A PE that fetches or launches XMRig with an embedded pool array,
+  # background mode enabled, and a known mining pool is a background miner
+  # deployment. Stock XMRig binaries do not launch themselves through a
+  # child process, and benign documentation lacks the embedded config plus
+  # launch behavior together.
+  - id: native-background-pool-miner-launcher
+    desc: Native binary launches background XMRig with embedded pool config
+    crit: hostile
+    conf: 0.97
+    attack: T1496,T1105
+    all:
+      - id: well-known/app/finance/xmrig::xmrig-product
+      - id: micro-behaviors/data/config/syntax::json-pools-array-field
+      - id: micro-behaviors/communications/url/host/domain-http/mining-pool::known-mining-pool-reference
+      - id: micro-behaviors/process/daemonize/background::json-background-mode-enabled
+      - id: micro-behaviors/process/create/exec::child-process-execution
+
   - id: cross-platform-c2-controlled-miner-launcher
     desc: Native PE or Mach-O deploys miner config or Stratum client with C2
     crit: hostile
@@ -117,3 +158,16 @@ composite_rules:
     any:
       - id: objectives/command-and-control/beacon/http::cross-platform-http-beacon-profile
       - id: micro-behaviors/communications/url/host/oob-http::url-external-ip-port-binary
+
+  # Mining configuration alone can be legitimate. A scanner-filtered clipboard
+  # lure paired with a detached downloader establishes deceptive delivery.
+  - id: native-miner-config-clipboard-lure
+    desc: Mining configuration bundled with clipboard lure and detached downloader
+    crit: hostile
+    conf: 0.97
+    for: [elf]
+    platforms: [linux]
+    attack: T1496,T1204,T1105
+    all:
+      - id: json-miner-config-embedded
+      - id: objectives/execution/payload/dropper/embedded::native-node-lure-download-raw

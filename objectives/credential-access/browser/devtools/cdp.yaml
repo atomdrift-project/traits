@@ -33,6 +33,17 @@ traits:
       type: text
       substr: 'trustoken-profile-${Date.now()'
 
+  - id: python-cookie-domain-membership-filter
+    for: [python]
+    desc: Filters CDP cookies by domain membership
+    crit: notable
+    conf: 0.93
+    if:
+      type: text
+      exclude_comments: true
+      case_insensitive: true
+      regex: 'domain[^\n]{0,40}\bnot in\b[^\n]{0,40}[a-z_]*allow'
+
 # Chromium's remote debugging interface can expose browser session material
 # without opening the on-disk cookie database. These are technique-level
 # joins, independent of a malware family, language, or C2 address.
@@ -153,6 +164,41 @@ composite_rules:
     unless:
       - id: puppeteer-cookie-api-implementation
       - id: trustoken-isolated-login-cookie-import
+    downgrade:
+      any:
+        - id: go-fresh-profile-cookie-read-context
+        - id: python-domain-filtered-session-export
+
+  # A client can attach to a debug port that is already open, discover the page
+  # over loopback HTTP, and dump the whole cookie jar without launching anything
+  # in the same file. Session-export tools do this too, so the claim stays
+  # suspicious; the launch-flag composite below remains the hostile signal.
+  - id: python-cdp-attached-cookie-jar-read
+    desc: CDP discovery accompanies whole cookie-jar read
+    crit: suspicious
+    conf: 0.88
+    attack: T1539
+    # JavaScript is left out: launch-then-dump scripts there stay notable
+    # (see testdata/notable/generated/js-debug-launch-cookie-jar).
+    for: [python, ruby, powershell, go]
+    if:
+      id: micro-behaviors/communications/http/devtools/client::cdp-http-discovery-surface
+    any:
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
+    near_bytes: 4000
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+      - id: puppeteer-cookie-api-implementation
+      - id: trustoken-isolated-login-cookie-import
+      - id: chromium-cdp-http-cookie-jar-read
+    downgrade:
+      any:
+        # A mock CDP server in a non-executing test is protocol coverage.
+        - id: metadata/package/testing/harness/unit::go-test-without-process-launch
+        - id: go-fresh-profile-cookie-read-context
+        - id: python-domain-filtered-session-export
+        - id: well-known/app/utility/zju-lecture::isolated-browser-login-module
 
   # Script launching an installed user browser profile with remote debugging
   # enabled and invoking whole-jar CDP cookie retrieval (bypasses DPAPI and ABE).
@@ -184,6 +230,23 @@ composite_rules:
     all:
       - id: micro-behaviors/os/application/config::chromium-remote-debugging-port
       - id: micro-behaviors/fs/path/app-data/browser::chromium-profile-user-data-path-built
+    any:
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
+      - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
+
+  # Own-account session export helpers read the whole CDP jar, then discard
+  # every cookie outside an explicit domain allowlist and write the result
+  # to a mode-0600 secret file. That is deliberate session transport for the
+  # operator's own login, not an unfiltered browser-data harvest.
+  - id: python-domain-filtered-session-export
+    desc: Python exports allowlisted browser session to protected file
+    crit: exception
+    conf: 0.93
+    for: [python]
+    all:
+      - id: micro-behaviors/communications/http/devtools/client::cdp-http-discovery-surface
+      - id: python-cookie-domain-membership-filter
+      - id: micro-behaviors/fs/file/mode::python-owner-only-mode-text
     any:
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-network-get-all-cookies
       - id: micro-behaviors/communications/http/devtools/client::cdp-method-storage-get-cookies
@@ -245,8 +308,9 @@ composite_rules:
       # its own accounts, only for four AI provider domains, and returns them to
       # its caller. Interactive login uses a temporary profile, while the
       # installed profile paths serve the separate profile-database reader.
-      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
-      - id: well-known/dual-use/credentials/webaiprovider-browser-auth::webaiprovider-browser-auth-addon-context
+      - id: well-known/lib/ai/webai-provider::browser-auth-native-implementation-context
+      - id: well-known/dual-use/credentials/webaiprovider-browser-auth::webaiprovider-browser-auth
+      - id: well-known/lib/web/best-driver::best-driver
 
   # File-wide co-occurrence of debug-launch flags and a whole-jar CDP read
   # still shows the binary can drive a browser and take every cookie. That
@@ -269,7 +333,8 @@ composite_rules:
       - id: well-known/dual-use/transfer/omniget::omniget
       # webai-provider browser-auth launches a temporary profile for its own
       # interactive sign-in and filters the jar to the selected provider.
-      - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
+      - id: well-known/lib/ai/webai-provider::browser-auth-native-implementation-context
+      - id: well-known/lib/web/best-driver::best-driver
 
   # A native binary that resolves an installed browser executable, launches
   # it with remote-debugging flags into a profile it controls, finds the
@@ -296,6 +361,7 @@ composite_rules:
       - id: well-known/dual-use/transfer/omniget::omniget
       - id: well-known/lib/ai/webai-provider::browser-auth-implementation-context
       - id: well-known/dual-use/credentials/webaiprovider-browser-auth::webaiprovider-browser-auth
+      - id: well-known/lib/web/best-driver::best-driver
 
   # Internal browser-process CDP routines distinguish injection-oriented access
   # from ordinary user-directed remote debugging cookie reads.
@@ -323,3 +389,19 @@ composite_rules:
       - id: micro-behaviors/process/inject/remote-thread::create-remote-thread-source
       - id: micro-behaviors/process/inject/remote-thread::remote-thread-api-reference
     near_bytes: 1800
+
+  # Fresh browser profiles carry no installed sessions. Retain the API read
+  # at notable; separate installed-store or exfiltration evidence still fires.
+  # This context deliberately does not demote any hostile harvesting rule.
+  - id: go-fresh-profile-cookie-read-context
+    desc: Go browser launch uses a freshly allocated profile
+    crit: exception
+    for: [go]
+    # Both atoms must locate the same fmt.Sprintf call (11 bytes).
+    near_bytes: 11
+    all:
+      - id: micro-behaviors/os/application/config::go-temp-profile-browser-launch
+      - id: micro-behaviors/os/application/config::go-fresh-profile-format-argument
+    unless:
+      - id: micro-behaviors/fs/path/app-data/browser::chromium-profile-user-data-path
+      - id: micro-behaviors/fs/path/app-data/browser::chromium-profile-user-data-path-built

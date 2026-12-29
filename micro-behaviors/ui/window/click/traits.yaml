@@ -23,6 +23,25 @@ traits:
       arg:
         kind: string
         exact: click
+  # Calls on an indexed or looked-up element carry no dotted name, so the
+  # symbol matcher above does not see them.
+  - id: found-element-click-listener
+    desc: Registers click listener on a found element
+    crit: baseline
+    conf: 0.9
+    if:
+      type: text
+      regex: '[\])]\s*\??[.\[]["'']?addEventListener["'']?\]?\(\s*["''`]click["''`]'
+      exclude_comments: true
+  # $(document).on("click", ".some-button", ...)
+  - id: jquery-delegated-click-handler
+    desc: Handles clicks on a selector with jQuery
+    crit: baseline
+    conf: 0.9
+    if:
+      type: text
+      regex: '\)\s*\.on\(\s*["'']click[\w. ]{0,30}["'']\s*,\s*["''][^"''\n]{1,80}["'']\s*,'
+      exclude_comments: true
   - id: programmatic-button-creation
     desc: Creates a button element programmatically
     conf: 0.92
@@ -35,6 +54,32 @@ traits:
     if:
       type: text
       regex: '\b(document|window|document\.body)\.addEventListener\s*\(\s*["'']click["'']'
+  # A handler whose whole body is one call ignores what was clicked, so every
+  # click on the page runs it.
+  - id: click-callback-single-call
+    desc: Click callback only calls one function
+    crit: baseline
+    conf: 0.9
+    if:
+      type: text
+      regex: '["'']click["'']\s*,\s*function\s*\(\w{0,12}\)\s*\{\s*\w{1,40}\(\w{0,12}\);?\s*\}'
+      exclude_comments: true
+  - id: click-arrow-single-call
+    desc: Click arrow callback only calls one function
+    crit: baseline
+    conf: 0.9
+    if:
+      type: text
+      regex: '["'']click["'']\s*,\s*\(?\w{0,12}\)?\s*=>\s*\{?\s*\w{1,40}\(\w{0,12}\);?\s*[})]'
+      exclude_comments: true
+  - id: click-named-callback
+    desc: Click listener names its callback
+    crit: baseline
+    conf: 0.9
+    if:
+      type: text
+      regex: '["'']click["'']\s*,\s*[A-Za-z_$][\w$]{0,40}\s*[,)]'
+      exclude_comments: true
   # Popup UI sends the anchor's own href to the background so the popup
   # document does not navigate away. That is a tab open, not page hijacking.
   - id: popup-open-same-href
@@ -189,6 +234,28 @@ traits:
       # this shape for their own dropdown menus and saved-link lists;
       # page-wide click forwarding does not gate on containment.
       regex: 'closest\s*\(\s*["'']a\[href\]["'']\s*\)[\s\S]{0,220}(closest\s*\(\s*["'']#|\.contains\s*\()'
+
+  # Chrome Web Store's own detail page: a content script scoped to that origin
+  # hands an "Add to Chrome" click to the host's install flow. It is an
+  # install-route hook, not page-wide click hijacking.
+  - id: web-store-origin-guard
+    desc: Click handler scoped to Chrome Web Store
+    crit: notable
+    conf: 0.9
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: 'location\.origin\s*===?\s*[^\n]{0,40}chromewebstore\.google\.com'
+
+  - id: store-install-intent-message
+    desc: Sends storeInstall intent message
+    crit: notable
+    conf: 0.9
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\b(k|action|type)\s*:\s*["'']storeInstall["'']'
+
 composite_rules:
   - id: paired-cancel-and-stop-propagation
     desc: Cancels event and stops propagation
@@ -197,6 +264,17 @@ composite_rules:
     any:
       - id: paired-prevent-and-stop
       - id: paired-stop-and-prevent
+  # A handler that cancels a click while inspecting the clicked button's text
+  # is the shape of a click-hijack; a separate page-wide click recorder and a
+  # separate local validation guard are not. Keep the two close together.
+  - id: clicked-button-cancel-handler
+    desc: Cancel handler inspects clicked button text
+    crit: notable
+    conf: 0.92
+    near_bytes: 512
+    all:
+      - id: paired-cancel-and-stop-propagation
+      - id: clicked-button-text-match
   - id: cancel-event-then-navigate
     desc: Cancels DOM event then navigates
     conf: 0.92
@@ -216,6 +294,17 @@ composite_rules:
       - id: magnet-url-predicate-call
       - id: anchor-download-scheme-selector
       - id: micro-behaviors/fs/path/extension::download-extension-target-check
+  - id: any-click-runs-function
+    desc: Any click on the page runs one function
+    crit: notable
+    conf: 0.92
+    near_bytes: 160
+    all:
+      - id: browser-global-click-listener
+    any:
+      - id: click-callback-single-call
+      - id: click-arrow-single-call
+      - id: click-named-callback
   - id: anchor-click-scoped-to-origin
     desc: Anchor click handling checks link origin
     crit: notable
@@ -260,3 +349,12 @@ composite_rules:
       - id: clicked-anchor-url-read
       - id: micro-behaviors/communications/ipc/message::cancelled-event-url-runtime-message
       - id: magnet-url-predicate-call
+
+  - id: web-store-install-route-context
+    desc: Chrome Web Store install click routed to host
+    crit: exception
+    conf: 0.95
+    for: [javascript, typescript]
+    all:
+      - id: web-store-origin-guard
+      - id: store-install-intent-message

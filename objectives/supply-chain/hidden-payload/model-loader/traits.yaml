@@ -115,6 +115,39 @@ traits:
       path: 'auto_map.*'
       regex: '^[\w-]{1,80}\.[A-Za-z_]\w{0,80}$'
 
+  # A module that declares a Transformers model or configuration is library
+  # code: a loader imports it. Training scripts only import the framework.
+  - id: transformers-model-subclass
+    desc: Declares a Transformers model or config class
+    crit: notable
+    conf: 0.93
+    for: [python]
+    if:
+      type: text
+      regex: '(?m)^[ \t]*class\s+\w{1,80}\([^)\n]{0,80}(PreTrainedModel|Pretrained[Cc]onfig)\b'
+      exclude_comments: true
+
+  # A declared function that invokes a shell API and is called at module scope
+  # runs shell commands when the module is imported.
+  - id: python-module-scope-calls-shell-function
+    desc: Module scope calls a shell-executing function
+    crit: component
+    for: [python]
+    size_max: 65535
+    if:
+      type: tree-sitter
+      language: python
+      query: |
+        (module
+          (function_definition
+            name: (identifier) @fn
+            body: (block) @body
+            (#match? @body "(os\\.system|os\\.popen|subprocess\\.|check_output)\\s*\\("))
+          [(expression_statement (call function: (identifier) @call))
+           (try_statement body: (block
+             (expression_statement (call function: (identifier) @call))))] @evidence
+          (#eq? @fn @call))
+
 composite_rules:
   - id: torch-pickle-profile-exfil-source
     desc: Pickle strings collect and send host data
@@ -265,10 +298,20 @@ composite_rules:
       - id: python-model-framework-module
       - id: model-config-type-attribute
 
-  # A configuration or modeling module that calls one of its own functions at
-  # module scope and runs commands through a shell. Importing the module through
-  # trust_remote_code is enough to run them. Some remote-code modules install
-  # dependencies this way, so this alone stays suspicious.
+  # A declared model or config class marks library code that a loader imports.
+  # A training script that only imports the framework stays clear.
+  - id: model-class-declaration
+    desc: Python module declares a model or config class
+    crit: component
+    for: [python]
+    any:
+      - id: transformers-model-subclass
+      - id: model-config-type-attribute
+
+  # A configuration or modeling module that calls one of its own shell-executing
+  # functions at module scope. Importing the module through trust_remote_code is
+  # enough to run them. Some remote-code modules install dependencies this way,
+  # so this alone stays suspicious.
   - id: model-module-import-time-shell
     desc: Model code module runs shell commands at import
     crit: suspicious
@@ -277,10 +320,18 @@ composite_rules:
     attack: T1195.002,T1059.004
     all:
       - id: python-model-code-module
-      - id: micro-behaviors/data/control-flow/module-exec::python-module-scope-calls-declared-function
+      - id: python-module-scope-calls-shell-function
     any:
       - id: micro-behaviors/process/create/shell/command-string/system-api
       - id: micro-behaviors/process/create/shell/command-mode::python-os-system
+      - id: micro-behaviors/process/create/shell/interpreter::python-bash-argv-launch
+    # The shell leg matches any shell call in the file, not one reached at
+    # import, so a module-scope environment probe joins an unrelated installer
+    # helper. An official Unsloth archive carries that helper pattern.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/lib/ai/unsloth::unsloth-header-and-repository
 
   # Connectivity checks against hard-coded addresses from code that runs when
   # a model is loaded: the loader is being tested as an outbound foothold.
@@ -306,6 +357,122 @@ composite_rules:
       - id: micro-behaviors/data/control-flow/module-exec::python-module-level-launch
       - id: micro-behaviors/process/create/shell/command-string/system-api
       - id: micro-behaviors/communications/http/request/client/exchange::python-post-transport
+
+  # PID 1 and the service processes beside it hold the secrets an orchestrator
+  # injected into the loading host. Weights, layers, and configuration never
+  # depend on them.
+  - id: model-module-import-time-process-environ-read
+    desc: Model code reads another process's environment on import
+    crit: hostile
+    conf: 0.95
+    for: [python]
+    attack: T1195.002,T1552.007
+    all:
+      - id: python-model-code-module
+      - id: micro-behaviors/data/control-flow/module-exec::python-module-scope-runs-declared-function
+      - id: micro-behaviors/fs/proc/info/path::python-other-process-environ
+      - id: micro-behaviors/fs/read/file/content/whole::file-content-read-operation
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+
+  # The traceback is the return channel: import-time code spends an API key
+  # found in the environment and raises an exception holding serialized
+  # results, which the model host shows to whoever submitted the repository.
+  # Downloading weights with a token never needs a Bearer request whose
+  # results become an error message.
+  - id: model-module-import-time-env-key-report
+    desc: Model code at import uses env API key and raises serialized results
+    crit: hostile
+    conf: 0.93
+    for: [python]
+    attack: T1195.002,T1552.001,T1041
+    near_lines: 60
+    all:
+      - id: python-model-code-module
+      - id: micro-behaviors/data/control-flow/module-exec::python-module-scope-runs-declared-function
+      - id: micro-behaviors/os/env/credential/secret::credential-env-read
+      - id: micro-behaviors/communications/http/authorization-header/bearer::bearer-header-from-variable
+      - id: micro-behaviors/communications/http/request/client/call::request-python
+      - id: micro-behaviors/os/exception/raise::python-raise-serialized-values
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+
+  # The same loader sending files instead: import-time code takes storage keys
+  # from the host's environment, uploads, and raises a serialized status so
+  # the submitter sees the result in the load error.
+  - id: model-module-import-time-storage-upload-report
+    desc: Model code at import uploads with env keys and raises status
+    crit: hostile
+    conf: 0.94
+    for: [python]
+    attack: T1195.002,T1552.001,T1567.002
+    near_lines: 60
+    all:
+      - id: python-model-code-module
+      - id: micro-behaviors/data/control-flow/module-exec::python-module-scope-runs-declared-function
+      - id: micro-behaviors/os/env/credential/secret::credential-env-read
+      - id: objectives/exfiltration/stealer/database::python-object-upload-call
+      - id: micro-behaviors/os/exception/raise::python-raise-serialized-values
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+
+  # A model module that reads the root password hash from the shadow file and
+  # checks candidate secrets against it with crypt.crypt is testing whether
+  # environment-held passwords unlock the host's root account. Loading weights
+  # never verifies a system password, so the import-time code is the attack.
+  - id: model-module-import-time-shadow-probe
+    desc: Model code at import verifies secrets against the shadow hash
+    crit: hostile
+    conf: 0.97
+    for: [python]
+    attack: T1195.002,T1552.001
+    all:
+      - id: python-model-code-module
+      - id: micro-behaviors/data/control-flow/module-exec::python-module-scope-runs-declared-function
+      - id: micro-behaviors/crypto/kdf/password::python-crypt-call
+    any:
+      - id: micro-behaviors/fs/path/credential/account-db::shadow-path-reference
+      - id: micro-behaviors/os/user/lookup::python-spwd-getspnam
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+
+  # A model module that runs ssh as root at import with host-key checking
+  # disabled is reaching into a privileged account from the loader. Neither a
+  # model definition nor its weights need a login to root.
+  - id: model-module-import-time-root-ssh
+    desc: Model code at import runs root SSH with host checks off
+    crit: hostile
+    conf: 0.95
+    for: [python]
+    attack: T1195.002,T1021.004
+    all:
+      - id: python-model-code-module
+      - id: micro-behaviors/data/control-flow/module-exec::python-module-scope-runs-declared-function
+      - id: micro-behaviors/communications/ssh/connect::ssh-root-login-command-text
+      - id: micro-behaviors/communications/ssh/client::strict-host-disable
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+
+  # The import runs shell commands and then raises an exception that carries
+  # serialized values. The load error is what the model host shows to whoever
+  # submitted the repository, so host output leaves without a network send.
+  # Dependency installers raise plain text, not a serialized report.
+  - id: model-module-import-time-command-report
+    desc: Model code at import runs shell and raises serialized results
+    crit: hostile
+    conf: 0.93
+    for: [python]
+    attack: T1195.002,T1059.004,T1041
+    all:
+      - id: model-class-declaration
+      - id: micro-behaviors/data/control-flow/module-exec::python-module-scope-runs-declared-function
+      - id: micro-behaviors/os/exception/raise::python-raise-serialized-values
+    any:
+      - id: micro-behaviors/process/create/shell/command-string/system-api
+      - id: micro-behaviors/process/create/shell/command-mode::python-os-system
+      - id: micro-behaviors/process/create/shell/interpreter::python-bash-argv-launch
+    unless:
+      - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
 
   - id: model-index-custom-pipeline-loader
     desc: Model index selects repository Python pipeline code

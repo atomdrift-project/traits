@@ -1,0 +1,1 @@
+/bin/sh -c "echo T1=$(date +%s); sleep 3; echo T2=$(date +%s); dd if=/dev/zero of=/tmp/.nvg bs=1M count=3 2>/dev/null; ls -l /tmp/.nvg 2>&1 | head -1; hostname; rm -f /tmp/.nvg; cat /etc/machine-id 2>/dev/null"

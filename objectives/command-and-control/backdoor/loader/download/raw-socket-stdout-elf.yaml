@@ -7,13 +7,13 @@ defaults:
   platforms: [linux]
   for: [elf]
   attack: T1105
+  mbc: B0030
 
 composite_rules:
   - id: tiny-elf-socket-to-stdout-stage-loader
     desc: Tiny stripped ELF pipes data from a hardcoded IP to stdout
     crit: hostile
     conf: 0.95
-    mbc: B0030
     all:
       - id: metadata/binary/layout/size::tiny-elf
       - id: metadata/binary/linking/symbol-table::full-symbol-table-absent-or-empty
@@ -26,3 +26,26 @@ composite_rules:
       - id: micro-behaviors/communications/socket/syscall/combined::arm-oabi-direct-network-syscalls
       - id: micro-behaviors/communications/socket/syscall/combined::arm-oabi-direct-socket-connect-pair
       - id: micro-behaviors/communications/socket/connect/attempt::arm-socketcall-connect
+      # EABI and AArch64 stubs call connect(2) through svc 0 with no socketcall
+      # dispatch. The relay leg above already restricts this composite to ARM
+      # and AArch64 loops.
+      - id: micro-behaviors/communications/socket/connect/attempt::socket-connect
+
+  # MIPS O32 stubs keep the descriptor in a stack slot, and the sockaddr is a
+  # PC-relative literal that no endpoint fact decodes. A tiny stripped MIPS ELF
+  # with that literal, a connect, and a read-write loop is the same stage shape.
+  # The write's byte count is not always the read's: some variants write zero
+  # bytes, so the leg proves a receive loop, not a relay to stdout.
+  - id: tiny-mips-elf-socket-to-stdout-stage-loader
+    desc: Tiny MIPS ELF reads a socket loop after a literal connect
+    crit: hostile
+    conf: 0.95
+    arch: [mips]
+    all:
+      - id: metadata/binary/layout/size::tiny-elf
+      - id: metadata/binary/linking/symbol-table::full-symbol-table-absent-or-empty
+      - id: micro-behaviors/process/stdio/relay::mips-syscall-stdout-relay
+    any:
+      - id: micro-behaviors/communications/socket/connect/endpoint::mips-le-literal-sockaddr-inet
+      - id: micro-behaviors/communications/socket/connect/endpoint::mips-be-literal-sockaddr-inet
+      - id: micro-behaviors/communications/socket/connect/endpoint::mips-hardcoded-ipv4-octets

@@ -61,7 +61,7 @@ traits:
   - python
   if:
     type: text
-    regex: 'if\s+\w+\s+not\s+in\s+([A-Z0-9]+_)?(COMMAND|ACTION|TASK|HANDLER)[A-Z0-9_]*\s*:'
+    regex: 'if\s+\w+\s+not\s+in\s+([A-Z0-9]+_)?((COMMAND|ACTION|TASK)[A-Z0-9_]*|HANDLERS?)\s*:'
 - id: fixed-table-index-dispatch
   desc: Route picks command from constant table
   crit: notable
@@ -70,12 +70,16 @@ traits:
   - python
   if:
     type: text
-    regex: '[^=<>!]=\s*([A-Z0-9]+_)?(COMMAND|ACTION|TASK|HANDLER)[A-Z0-9_]*\[\w+\]'
+    regex: '[^=<>!]=\s*([A-Z0-9]+_)?((COMMAND|ACTION|TASK)[A-Z0-9_]*|HANDLERS?)\[\w+\]'
 
 composite_rules:
+# A route name and a nearby launch do not show request control of the
+# command. Fixed executable/argv handlers satisfy these same legs. Retain
+# the observation without inferring tasking; request-to-command rules score
+# actual shell execution independently, regardless of the route name.
 - id: command-route-spawns-process
   desc: Execution route near a process launch
-  crit: suspicious
+  crit: notable
   conf: 0.9
   near_bytes: 2048
   all:
@@ -119,7 +123,7 @@ composite_rules:
   - id: micro-behaviors/process/create/subprocess/launch::python-exec-near-download
   - id: micro-behaviors/process/create/exec::python-isolated-tmp-run-text
   - id: micro-behaviors/process/create/subprocess/launch::python-module-level-popen
-  - id: micro-behaviors/communications/http/curl/command::python-popen-curl-wget
+  - id: micro-behaviors/communications/http/curl/launch::python-popen-curl-wget
   - id: micro-behaviors/process/create/subprocess/launch::python-popen-payload-session-clues
   - id: micro-behaviors/process/create/shell/interpreter::python-popen-shell-interpreter
   - id: micro-behaviors/process/create/subprocess/launch::python-start-shell-subprocess-launch
@@ -163,7 +167,6 @@ composite_rules:
   - id: micro-behaviors/process/create/exec::computerdefaults-command-invocation
   - id: micro-behaviors/process/deploy/interpreter-command::encodedcommand-exec-js
   - id: micro-behaviors/process/create/exec::exec-call-launches-calculator
-  - id: micro-behaviors/process/create/exec::exec-call-launches-unix-calculator
   - id: micro-behaviors/process/create/runtime-symbol::exec-cmd-run
   - id: micro-behaviors/process/config/launch/option::ffi-createprocess-suspended-argument
   - id: micro-behaviors/process/create/exec::glib-command-line-spawn-call
@@ -193,7 +196,7 @@ composite_rules:
   - id: micro-behaviors/process/deploy/interpreter-command::python-powershell-start-process-string
   - id: micro-behaviors/process/create/exec::regsvr32-powershell-call
   - id: micro-behaviors/process/create/exec::ruby-spawn
-  - id: micro-behaviors/process/create/exec::ruby-system-process-call
+  - id: micro-behaviors/process/create/shell/command-string/system-api::ruby-system-process-call
   - id: micro-behaviors/process/create/exec::rundll32-powershell-call
   - id: micro-behaviors/process/create/path-execution::shell-quoted-host-user-executable
   - id: micro-behaviors/process/create/path-execution::shell-relative-image-invocation
@@ -210,7 +213,7 @@ composite_rules:
   - id: micro-behaviors/process/argument/executable::whisper-cli-spawn
   - id: micro-behaviors/process/create/exec::winexec-source
   - id: micro-behaviors/process/create/exec::winexec-sw-show-immediate
-  - id: micro-behaviors/process/create/exec::wsh-run-roaming-microsoft-path
+  - id: micro-behaviors/process/interpreter/wsh::wsh-run-roaming-microsoft-path
   - id: micro-behaviors/process/create/cmdlet::start-process-call
   - id: micro-behaviors/process/create/cmdlet::start-process-filepath-text
   - id: micro-behaviors/process/create/cmdlet::start-process-symbol-call
@@ -227,22 +230,19 @@ composite_rules:
   - id: micro-behaviors/process/config/target::rust-command-path-variable
   - id: micro-behaviors/process/replace/
   unless:
+  - id: metadata/package/documentation/security-advisory::osv-advisory-report-structure
   - id: micro-behaviors/communications/http/server/route::process-execution-route-test-or-component
   - id: objectives/command-and-control/backdoor/tasking/command-http::route-benign-dispatch-context
-  - id: micro-behaviors/communications/http/server/route::quoted-command-route-sample
-  - id: micro-behaviors/communications/http/server/route::fenced-command-route-sample
+  - id: quoted-or-fenced-command-route-sample
   - id: well-known/tool/development/testing/osworld::osworld-benchmark-context
   downgrade:
     any:
-    - id: micro-behaviors/communications/http/server/authentication::signed-admin-server-context
-    - id: micro-behaviors/communications/http/server/framework::python-uvicorn-loopback-run
     - id: route-launches-own-cli-entrypoint
-    - id: micro-behaviors/communications/http/server/auth::python-request-origin-allowlist-check
 # A launcher route that starts the application's own CLI in a child
 # interpreter (harbor viewer `/api/run` -> `sys.executable -c "from
 # harbor.cli.main import app; app()" run -c config.json`) runs a fixed
-# program; the request only supplies its validated configuration. An
-# unvalidated passthrough with no origin guard stays suspicious.
+# program; the request only supplies its validated configuration.
+# Request-derived shell commands are scored by input-to-command rules.
 - id: route-launches-own-cli-entrypoint
   desc: Execution route starts the application's own CLI entrypoint
   crit: exception
@@ -288,3 +288,26 @@ composite_rules:
   any:
   - id: objectives/command-and-control/backdoor/tasking/command-http::privilege-dropping-command-service
   - id: objectives/command-and-control/backdoor/tasking/command-http::route-fixed-table-dispatch
+
+- id: quoted-or-fenced-command-route-sample
+  desc: Command route appears in a quoted or fenced example
+  crit: exception
+  any:
+  - id: micro-behaviors/communications/http/server/route::quoted-command-route-sample
+  - id: micro-behaviors/communications/http/server/route::fenced-command-route-sample
+
+- id: http-post-json-interpreter-exec
+  desc: HTTP POST JSON handler launches Python interpreter with -c
+  crit: suspicious
+  conf: 0.9
+  for:
+  - python
+  near_bytes: 2048
+  all:
+  - id: micro-behaviors/communications/http/server/request::http-post-endpoint
+  - id: micro-behaviors/communications/http/server/request::extract-from-request-json
+  - id: micro-behaviors/process/deploy/interpreter-command::python-create-subprocess-command-option
+  - id: micro-behaviors/process/info/current::python-sys-executable-text
+  unless:
+  - id: route-launches-own-cli-entrypoint
+  - id: micro-behaviors/communications/http/server/auth::python-request-origin-allowlist-check

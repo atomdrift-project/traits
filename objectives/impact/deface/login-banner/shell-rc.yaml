@@ -3,8 +3,9 @@
 # Instead of overwriting a web root (deface/web/) or the desktop wallpaper
 # (deface/wallpaper/), this technique appends a *print* command (echo/printf/
 # wall) into a system-wide shell startup file. The injected line then runs on
-# every interactive login, printing the attacker's message to every user — a
-# persistent, host-wide defacement of the login experience. Seen in trojanized
+# interactive shell, potentially printing a message to users. The print and
+# write alone can be legitimate; a compromise taunt corroborates defacement.
+# Seen in trojanized
 # AUR packages (the gimp-plugin-beautify "albanian virus") whose post_install
 # scriptlet carpets /etc/bash.bashrc, /etc/zsh/zshrc, /etc/fish/config.fish and
 # /etc/profile.d with an insulting banner.
@@ -13,14 +14,73 @@ defaults:
   for: [shell]
   attack: T1491.001
 
+traits:
+  # A print of a quoted string at the start of a statement, as in
+  # `echo "..." >> /etc/zshrc` or the nested `echo 'echo ...'` payload form.
+  # Used only as the print leg of the taunt composite below, never alone: the
+  # bare print is too common to report, and the taunt supplies the intent.
+  - id: shell-print-statement
+    desc: Shell statement prints a quoted string
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      regex: '(?m)(^|[;&|{(])\s*(echo|printf|wall)\s+["'']'
+
 composite_rules:
   - id: shell-rc-login-banner-defacement
-    # A print command and a system shell rc redirect appear on the same line.
-    # This describes an attempted write, not a successful installation.
-    desc: Login-banner defacement targeting system shell rc
-    crit: hostile
+    # A print command and a system shell rc write (redirect or tee) appear on
+    # the same line. This describes an attempted write, not a successful
+    # installation.
+    desc: Print command targeting system shell rc
+    crit: notable
     conf: 0.95
     near_lines: 1
     all:
       - id: micro-behaviors/data/embedded/script::embedded-shell-print-command
-      - id: objectives/persistence/login/shell/rc::system-shell-rc-redirect-write
+      - id: objectives/persistence/login/shell/rc::system-shell-rc-write
+
+  # A print command beside a live profile.d drop-in write. Provisioners write
+  # drop-ins too, so this stays notable; the taunt below makes it hostile.
+  - id: shell-rc-profiled-login-banner-defacement
+    desc: Print command targeting a profile.d drop-in
+    crit: notable
+    conf: 0.9
+    near_lines: 1
+    all:
+      - id: micro-behaviors/data/embedded/script::embedded-shell-print-command
+      - id: objectives/persistence/login/shell/rc::system-profiled-drop-in-write
+    unless:
+      - id: metadata/package/files/ecosystem::conda-shell-activation-layout
+      - id: metadata/build/docker::ci-docker-shell-script
+      - id: well-known/dual-use/access-control/assessment/pwn::pwn-framework-context
+      - id: well-known/tool/detection/security-remediation::openscap-cis-remediation-script
+
+  # A staged copy under "$pkgdir" is how packages install files, so it is not
+  # notable alone. It counts only beside a compromise taunt, below.
+  - id: shell-rc-staged-login-banner-defacement
+    desc: Print command beside a staged shell rc write
+    crit: component
+    conf: 0.9
+    near_lines: 1
+    all:
+      - id: micro-behaviors/data/embedded/script::embedded-shell-print-command
+      - id: objectives/persistence/login/shell/rc::system-staged-shell-rc-write
+
+  # A taunt beside a print command and any rc write route: the live /etc rc
+  # files, a live profile.d drop-in, or a staged copy under "$pkgdir".
+  - id: shell-rc-compromise-taunt
+    desc: Shell rc write code includes compromise taunt
+    crit: hostile
+    conf: 0.95
+    near_lines: 1
+    all:
+      - id: objectives/impact/deface/taunt::victim-compromise-announcement-shell
+      - id: shell-print-statement
+    any:
+      - id: shell-rc-login-banner-defacement
+      - id: shell-rc-profiled-login-banner-defacement
+      - id: shell-rc-staged-login-banner-defacement
+      - id: objectives/persistence/login/shell/rc::system-shell-rc-write
+      - id: objectives/persistence/login/shell/rc::system-profiled-drop-in-write
+      - id: objectives/persistence/login/shell/rc::system-staged-shell-rc-write

@@ -50,6 +50,8 @@ traits:
   # with randomBytes(N - x.length) a few lines later, inside Buffer.concat(...).
   # The pad atom keys on the literal length, which is the padding signature,
   # rather than on the Buffer.concat line that may sit on its own line.
+  # Assignment (`certificateChain = [`) and object-literal (`certificateChain:
+  # [`) forms both open the chain.
   - id: whatsapp-certificate-chain-array-open
     desc: Opens a certificate chain array literal
     crit: component
@@ -58,7 +60,7 @@ traits:
     if:
       type: text
       exclude_comments: true
-      regex: 'certificateChain\s*=\s*\['
+      regex: 'certificateChain\s*[:=]\s*\['
 
   # A fixed-size entry: Buffer.concat([material, randomBytes(N)]) on one line.
   - id: whatsapp-certificate-chain-random-pad
@@ -71,8 +73,9 @@ traits:
       exclude_comments: true
       regex: 'Buffer\.concat\(\[\w+,\s*(crypto\.)?randomBytes\(\s*\d{2,4}\b'
 
-  # The padding is sized to the material: randomBytes(N - material.length),
-  # optionally wrapped in Math.max(0, ...), on its own line inside Buffer.concat.
+  # The padding is sized to the material: randomBytes(N - material.length) or
+  # randomBytes(size - material.length) for a size taken from a list, optionally
+  # wrapped in Math.max(0, ...), on its own line inside Buffer.concat.
   - id: whatsapp-certificate-chain-random-pad-sized
     desc: Pads a certificate entry to computed size
     crit: component
@@ -81,7 +84,21 @@ traits:
     if:
       type: text
       exclude_comments: true
-      regex: 'randomBytes\(\s*(Math\.max\(\s*0\s*,\s*)?\d{2,4}\s*-\s*\w+\.length'
+      regex: 'randomBytes\(\s*(Math\.max\(\s*0\s*,\s*)?(\d{2,4}|\w+)\s*-\s*\w+\.length'
+
+  # Web Crypto fills a certificate buffer after a fixed DER prefix, for example
+  # new Uint8Array(n), then getRandomValues(buf.subarray(2)). Random fill alone
+  # is ordinary key generation. The composites below require it near the
+  # chain literal, and the chain literal must be a certificate array.
+  - id: whatsapp-certificate-random-fill
+    desc: Fills certificate with Web Crypto random bytes
+    crit: component
+    conf: 0.9
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'getRandomValues\(\s*\w+(\.subarray\(\s*\d{1,3}\s*\))?\s*\)'
 
   - id: whatsapp-random-proof-signature
     desc: Builds a proof signature from random bytes
@@ -91,7 +108,7 @@ traits:
     if:
       type: text
       exclude_comments: true
-      regex: '\bsignature\s*=\s*[^;\n]{0,100}randomBytes\('
+      regex: '\bsignature\s*[:=]\s*[^;\n]{0,100}randomBytes\('
 
   # The same padding when Buffer.concat wraps the draw onto the next lines.
   # Stay inside that call so a later randomBytes statement cannot qualify.
@@ -105,7 +122,7 @@ traits:
     if:
       type: text
       exclude_comments: true
-      regex: '\bsignature\s*=\s*Buffer\.concat\(\[[\s\S]{0,140}randomBytes\('
+      regex: '\bsignature\s*[:=]\s*Buffer\.concat\(\[[\s\S]{0,140}randomBytes\('
 
   - id: whatsapp-placeholder-verification-opt-in
     desc: Placeholder verification is selected
@@ -114,6 +131,20 @@ traits:
     if:
       type: text
       regex: 'verification\s*===\s*[''"]placeholder[''"][^}]{0,100}generateVerificationMetadata\('
+
+  # The generator often sits behind a caller-supplied fallback, such as
+  # `verificationMetadata: this._signed || Helper.generateVerificationMetadata()`,
+  # so the value may be any short expression ending in the generator call. A
+  # renamed helper (createVerificationMetadata, buildVerificationProof) counts
+  # too; the call must be a verb plus a Verification name.
+  - id: whatsapp-generated-verification-metadata
+    desc: Sets generated bot verification metadata
+    crit: notable
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'verificationMetadata\s*:\s*[^,\n]{0,80}\b(generate|create|build|make)\w*Verification\w*\('
 
   - id: whatsapp-placeholder-verification-failure-warning
     desc: Warns placeholder proof fails verification
@@ -189,6 +220,48 @@ traits:
       regex: 'initiatedBy\w{1,24}\s*:\s*true'
     count_min: 5
 
+  # A quoted contact card fabricated by the library itself: the code writes
+  # the vCard text and puts the platform's system JID in the quoted key's
+  # participant slot, so the rendered quote claims WhatsApp's own account as
+  # its sender. Real contact sharing reads a card the caller supplies; it
+  # does not author one around the system JID.
+  # Worked example: supunfernando-baileys 0.0.20 lib/Utils/messages.js
+  # createFakeContact.
+  - id: whatsapp-fake-contact-vcard-text
+    desc: Writes a vCard contact card string
+    crit: notable
+    conf: 0.9
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      substr: 'BEGIN:VCARD'
+
+  - id: whatsapp-quoted-system-participant
+    desc: Quoted key participant is system JID
+    crit: notable
+    conf: 0.9
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'participant\s*:\s*[''"]0@s\.whatsapp\.net[''"]'
+
+  # A protocol message that rewrites a group member's label. The helper relays
+  # it with a user_update meta tag, so group members see a label change that
+  # looks user-initiated. Neutral alone; group label management is a real
+  # feature. Worked example: @vexronpay-notdev/baileys 1.0.2
+  # lib/Socket/luxu.js handleGbLabel.
+  - id: whatsapp-group-member-label-change-literal
+    desc: Sends group member label change message
+    crit: notable
+    conf: 0.9
+    attack: none
+    if:
+      type: text
+      exclude_comments: true
+      substr: 'GROUP_MEMBER_LABEL_CHANGE'
+
 composite_rules:
   # Text matches per line, so the chain literal and its random padding are
   # paired within a few lines. A real signer does not invent the chain.
@@ -261,8 +334,8 @@ composite_rules:
     scope: file
     near_lines: 16
     all:
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forged-mimic-participant
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-replaced-outgoing-message-key
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forged-mimic-participant
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-replaced-outgoing-message-key
 
   # Caller-gated, so this stays suspicious: the library does not apply the
   # badge unless the message asks for it. Both system-JID fields plus the
@@ -280,6 +353,20 @@ composite_rules:
       - id: whatsapp-forward-system-participant
       - id: whatsapp-system-participant-then-forward
 
+  # The helper authors a contact card and marks the quoted key as the
+  # platform's system account, so a message sent with that quote renders an
+  # official-looking WhatsApp contact chosen by the caller. Caller-gated like
+  # the forward badge above, so this stays suspicious.
+  - id: whatsapp-fake-contact-quoted-system-card
+    desc: Fabricates a quoted WhatsApp system contact card
+    crit: suspicious
+    conf: 0.92
+    scope: file
+    near_bytes: 1200
+    all:
+      - id: whatsapp-fake-contact-vcard-text
+      - id: whatsapp-quoted-system-participant
+
   # The proof object and random generation occur nearby. The observed helper
   # pads fixed signature and certificate material with random bytes. Proximity
   # does not itself prove data flow into the verification fields.
@@ -291,7 +378,7 @@ composite_rules:
     scope: file
     near_lines: 24
     all:
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-bot-verification-proofs
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-bot-verification-proofs
     any:
       - id: micro-behaviors/os/random/crypto::webcrypto-get-random-values
       - id: micro-behaviors/os/random/crypto::node-compiled-get-random-values
@@ -315,6 +402,85 @@ composite_rules:
     unless:
       - id: whatsapp-warned-placeholder-verification
 
+  # Web Crypto variant of the forged chain: the certificate buffer is filled
+  # by getRandomValues in a helper, and the chain literal names those buffers.
+  # Worked example: nuiisweety-baileys 0.2.1 lib/Utils/rich-message-utils.js
+  # botMetadataCertificate, botMetadataSignature and wrapToBotForwardedMessage.
+  - id: whatsapp-webcrypto-certificate-chain
+    desc: Builds a certificate chain from Web Crypto random bytes
+    crit: notable
+    conf: 0.94
+    attack: none
+    scope: file
+    near_lines: 24
+    all:
+      - id: whatsapp-certificate-chain-array-open
+    any:
+      - id: whatsapp-certificate-random-fill
+
+  - id: whatsapp-webcrypto-verification-proofs
+    desc: Constructs bot proof material with Web Crypto random bytes
+    crit: suspicious
+    conf: 0.95
+    attack: none
+    scope: file
+    near_lines: 24
+    all:
+      - id: whatsapp-webcrypto-certificate-chain
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-bot-verification-proofs
+    unless:
+      - id: whatsapp-warned-placeholder-verification
+
+  # Either the helper form (verificationMetadata: Make...Verification()) or the
+  # object literal that carries proofs. Both name the proof field the platform
+  # checks; neither proves that the proof was forged without the random legs.
+  - id: whatsapp-generated-verification-source
+    desc: Sets verification metadata from a helper or proof literal
+    crit: notable
+    attack: none
+    scope: file
+    any:
+      - id: whatsapp-generated-verification-metadata
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-bot-verification-proofs
+
+  # Either the forwarded AI-bot stamp or the Meta AI forward origin: the
+  # attribution the recipient renders on the message.
+  - id: whatsapp-bot-attribution-stamp
+    desc: Stamps message as forwarded from the AI assistant
+    crit: notable
+    attack: none
+    scope: file
+    any:
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forwarded-ai-bot-attribution
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forwarded-meta-ai-origin-stamp
+
+  # The output fields must be near one another; file-wide co-occurrence alone
+  # can combine unrelated builders. Forward attribution may be optional.
+  # Worked example: zeusync-baileys 0.1.29 lib/cjs/Utils/message-builder.js
+  # generateVerificationMetadata and wrapper output.
+  - id: whatsapp-forged-verified-ai-reply
+    desc: AI-bot attribution near generated verification and random proofs
+    crit: hostile
+    conf: 0.9
+    attack: T1656
+    scope: file
+    all:
+      - id: whatsapp-ai-attribution-generated-verification
+    any:
+      - id: whatsapp-randombytes-verification-proofs
+      - id: whatsapp-webcrypto-verification-proofs
+    needs: 1
+
+  - id: whatsapp-ai-attribution-generated-verification
+    desc: AI-bot attribution near generated verification metadata
+    crit: notable
+    attack: none
+    scope: file
+    near_lines: 75
+    all:
+      - id: whatsapp-generated-verification-source
+      - id: whatsapp-bot-attribution-stamp
+
   # The caller never set `ai`. sendMessage assigns content.ai = true for
   # ordinary text or media, then the same function emits biz_bot="1". The
   # support payload is either an inline is_ai_message string or the
@@ -332,8 +498,8 @@ composite_rules:
     scope: file
     near_lines: 220
     all:
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forced-content-ai-flag
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forged-bot-stanza-biz-bot
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forced-content-ai-flag
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forged-bot-stanza-biz-bot
 
   # sendHTML pastes a fixed proof and, when the caller omits trusted hosts,
   # fills them with the publisher's own names, then the same helper puts the
@@ -348,22 +514,49 @@ composite_rules:
     scope: file
     near_lines: 80
     all:
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-hardcoded-html-trust-host
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-hardcoded-html-trust-host
       - id: whatsapp-static-base64-proof-signature
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-html-rich-response-primitive
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-html-rich-response-primitive
 
-  # A rich response carrying arbitrary HTML, stamped as forwarded from a
-  # WhatsApp AI bot and sent without a platform-signed proof. The recipient
-  # renders sender-supplied markup inside a message presented as an official
-  # assistant reply. Building the envelope alone stays notable; relaying it
-  # with a hardcoded bot JID is the abuse.
+  # File-level co-occurrence does not establish that these operations share
+  # a send path, particularly when the file is a bundled library.
+  # When the same file carries the pasted static proof with the publisher's
+  # own trust hosts, that hostile finding states the forgery precisely;
+  # the weak co-occurrence claim adds nothing beside it.
+  # The forged stanza leaves by relayMessage or by sendMessage; either send
+  # call completes the file-level pairing with the HTML payload and the Meta AI
+  # attribution.
   - id: whatsapp-html-forged-ai-bot-relay
-    desc: Relays HTML rich message with forged AI-bot attribution
+    desc: Sends HTML as a forged Meta AI bot reply
     crit: suspicious
     conf: 0.94
     scope: file
     all:
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-html-rich-response-primitive
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-forwarded-ai-bot-attribution
-      - id: micro-behaviors/communications/messaging/whatsapp::whatsapp-ai-bot-jid-literal
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-html-rich-response-primitive
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-forwarded-ai-bot-attribution
+      - id: micro-behaviors/communications/messaging/whatsapp/message::whatsapp-ai-bot-jid-literal
+    any:
       - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
+      - id: micro-behaviors/communications/messaging/send/message::send-message-call-syntax
+    unless:
+      - id: whatsapp-static-proof-publisher-html-trust
+
+  # Proximity does not establish that the order and forward metadata belong to
+  # the same message. In particular, separate handlers can occur in one file.
+  # Worked examples: wertybailz 1.0.6 and 1.0.8 lib/Socket/luxu.js (the first
+  # alternative) and xnxx-bail-pro 2.4.1 lib/Socket/nexus-handler.js (the
+  # forwarding-score alternative; its sendMsg wraps this.relay).
+  - id: relayed-system-order-with-forged-forward
+    desc: System-seller order near forwarded message metadata
+    crit: suspicious
+    conf: 0.95
+    attack: T1656
+    scope: file
+    near_lines: 60
+    all:
+      - id: whatsapp-system-jid-order-seller
+      - id: micro-behaviors/communications/messaging/send/message::whatsapp-relay-message-call
+    any:
+      - id: objectives/impact/ui/social/channel-attribution::relayed-forged-forward-and-disappearing-origin
+      - id: micro-behaviors/communications/messaging/channel/whatsapp/contextinfo::whatsapp-messagecontextinfo-extreme-forwarding
+    needs: 1

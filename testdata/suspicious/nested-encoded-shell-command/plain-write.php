@@ -1,0 +1,1 @@
+<?php system(base64_decode("ZWNobyAndGhlIHdvcmtlciBwcm9jZXNzIGhhcyBiZWVuIHN0YXJ0ZWQgYW5kIGl0cyBzdGF0dXMgaXMgcmVjb3JkZWQgaW4gdGhpcyBmaWxlIGZvciB0aGUgb3BlcmF0b3InID4gL29wdC93b3JrZXIvc3RhdHVzLnR4dA==")); ?>

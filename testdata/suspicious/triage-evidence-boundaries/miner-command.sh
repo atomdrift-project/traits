@@ -1,0 +1,37 @@
+#!/bin/sh
+printf '%s\n' 'nohup ./x -s ntp ./xc'
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding
+# fixture padding

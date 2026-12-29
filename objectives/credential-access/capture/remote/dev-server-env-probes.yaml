@@ -6,27 +6,37 @@
 # disclosure. The WebSocket form of the Vite raw query lives in
 # acquisition/vite-websocket.yaml.
 defaults:
-  for: [javascript, typescript]
+  for: [javascript, typescript, python, go, php, ruby]
   platforms: [linux, macos, windows]
   crit: notable
 
 traits:
-  - id: vite-env-raw-query-path
+  - id: vite-env-import-raw-query-path
     desc: Vite dotenv route with a raw-query bypass
     if:
       type: literal
-      regex: '^/\.env\?(raw\?\?|import&raw|\.svg\?\.wasm\?init)$'
+      exclude_docstrings: true
+      regex: '^/\.env(\.local)?\?(raw\?\?|import&(raw|\?inline=1\.wasm\?init))$'
+
+  - id: vite-env-svg-raw-query-path
+    desc: Vite dotenv route with an SVG-query bypass
+    if:
+      type: literal
+      exclude_docstrings: true
+      regex: '^/\.env(\.local)?\?\.svg\?(import|\.wasm\?init)$'
 
   - id: vite-env-dotdir-path
     desc: Vite dotenv route with dot-segment bypass
     if:
       type: literal
+      exclude_docstrings: true
       regex: '^/\.env(/\.|::\$DATA\?raw)$'
 
   - id: spring-actuator-env-path
     desc: Spring actuator environment route
     if:
       type: literal
+      exclude_docstrings: true
       exact: /actuator/env
 
   # Vite and Nuxt config files and compose files served through the same
@@ -36,6 +46,7 @@ traits:
     crit: component
     if:
       type: literal
+      exclude_docstrings: true
       regex: '^/(vite|nuxt)\.config\.(ts|js)\?raw$'
 
   - id: docker-compose-raw-query-path
@@ -43,6 +54,7 @@ traits:
     crit: component
     if:
       type: literal
+      exclude_docstrings: true
       exact: /docker-compose.yml?raw
 
   # Same raw-query bypass against other secret-bearing project files the
@@ -52,6 +64,7 @@ traits:
     crit: component
     if:
       type: literal
+      exclude_docstrings: true
       exact: /ecosystem.config.js?raw
 
   - id: wrangler-toml-raw-query-path
@@ -59,6 +72,7 @@ traits:
     crit: component
     if:
       type: literal
+      exclude_docstrings: true
       exact: /wrangler.toml?raw
 
   - id: server-source-raw-query-path
@@ -66,15 +80,23 @@ traits:
     crit: component
     if:
       type: literal
-      exact: /server.ts?raw
+      exclude_docstrings: true
+      regex: '^/(server|src/(hooks\.server|routes/[\w/+-]{0,48}[.+]server))\.(ts|js)\?raw$'
 
 composite_rules:
+  - id: vite-env-raw-query-path
+    desc: Vite dotenv route with a raw-query bypass
+    any:
+      - id: vite-env-import-raw-query-path
+      - id: vite-env-svg-raw-query-path
+
   - id: vite-env-file-bypass-probe
     desc: HTTP client requests a Vite dotenv bypass route
     crit: suspicious
+    conf: 0.92
     attack: T1190,T1552.001
     all:
-      - id: micro-behaviors/communications/http/request/client/call::js-fetch-call
+      - id: micro-behaviors/communications/http/client/exchange::outbound-http-request-source
     any:
       - id: vite-env-raw-query-path
       - id: vite-env-dotdir-path
@@ -82,9 +104,10 @@ composite_rules:
   - id: vite-config-raw-query-probe
     desc: HTTP client requests a dev-server config file in raw form
     crit: suspicious
+    conf: 0.92
     attack: T1190,T1552.001
     all:
-      - id: micro-behaviors/communications/http/request/client/call::js-fetch-call
+      - id: micro-behaviors/communications/http/client/exchange::outbound-http-request-source
     any:
       - id: vite-config-raw-query-path
       - id: docker-compose-raw-query-path
@@ -97,9 +120,27 @@ composite_rules:
   # info elsewhere in the same file, is not a probe.
   - id: spring-actuator-env-probe
     desc: HTTP client requests the Spring actuator env route
+    for: [javascript, typescript]
     crit: suspicious
+    conf: 0.92
     attack: T1190,T1552.001
     near_bytes: 512
     all:
-      - id: spring-actuator-env-path
+      - id: micro-behaviors/communications/http/request/route::spring-env-fetch-argument
       - id: micro-behaviors/communications/http/request/client/call::js-fetch-call
+
+  # Table-driven scanners list the route in a labelled probe table and fetch it
+  # from a shared loop far away, beyond the window above. The labelled table
+  # (five or more "NAME (/path)", "/path" rows) replaces the proximity.
+  - id: spring-actuator-env-probe-table
+    desc: Labelled HTTP probe table includes the Spring actuator env route
+    crit: suspicious
+    conf: 0.92
+    attack: T1190,T1552.001
+    all:
+      - id: spring-actuator-env-path
+      - id: objectives/credential-access/files/secret-sweep::node-labeled-exposure-probe-entry
+      - id: micro-behaviors/communications/http/client/exchange::outbound-http-request-source
+    # One finding per behavior: the adjacent-fetch form above already says it.
+    unless:
+      - id: spring-actuator-env-probe

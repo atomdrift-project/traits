@@ -26,7 +26,10 @@ traits:
   if:
     type: text
     exclude_comments: true
-    regex: 'base64\s+--decode\s*\|\s*sh\b'
+    # The optional group exposes a documentation placeholder to `not`.
+    regex: '(echo\s+<\w{1,20}>\s*\|\s*)?base64\s+--decode\s*\|\s*sh\b'
+    not:
+    - regex: '^echo\s+<\w'
   downgrade:
     scope: parent
     all:
@@ -84,7 +87,7 @@ traits:
   downgrade:
     scope: archive
     all:
-      - id: well-known/tool/detection/security-scanner-identity::spellwarden-scanner-context
+      - id: well-known/tool/detection/security-scanner-identity/agent-security::spellwarden-scanner-context
       - type: path
         regex: '(^|[\\/])(tests?|fixtures)[\\/]'
   unless:
@@ -148,6 +151,7 @@ traits:
     type: text
     regex: '\|\s*base64\s+(-d|--decode)\s*\|\s*base64\s+(-d|--decode)\s*\|\s*sh\b'
   unless:
+  - id: metadata/package/testing/corpus/security-command-examples::shell-security-command-examples
   - id: runtime-base64-transport-context
   - id: metadata/path/ext/source::rust-source-extension
   - id: well-known/app/ai/agent-runtime/feral-ai/
@@ -196,6 +200,32 @@ composite_rules:
     any:
     - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-scanner-context
     - id: well-known/tool/detection/cleave::cleave-traits-package-identity
+    # purrmit's Go suites embed a decode-to-shell literal as detector input;
+    # the carved shell leaf does not inherit the Go file's test-source unless.
+    - id: well-known/tool/detection/ai-agent/purrmit::go-test-fixture-context
+# Redirect-form transport: the same program encodes its own cleartext
+# script, then decodes an interpolation of that value into the staged
+# file it runs (a scheduler command held in an env var, a Dockerfile
+# entrypoint carried past RUN quoting). A static blob staged and run
+# still scores: nothing there encodes anything. Grouped as one context so
+# the consumer below spends one suppressor on all of these forms.
+- id: redirect-base64-transport-context
+  desc: Base64 transport decoded into a staged file, from several transport forms
+  crit: exception
+  for:
+  - shell
+  - github-actions
+  - javascript
+  - typescript
+  - python
+  any:
+  - id: micro-behaviors/data/decode/command::redirect-base64-transport
+  - id: micro-behaviors/data/decode/command::shell-file-base64-transport
+  # The script text is encoded at run time from a value the same program holds
+  # in clear text, then decoded on the far side of the shell.
+  - id: micro-behaviors/data/encode/base64/transport::base64-shell-transport-context
+  - id: micro-behaviors/data/encode/base64/transport::shell-argument-script-transport
+
 - id: base64-decode-redirect-exec
   desc: Decoded blob staged to disk then run
   crit: suspicious
@@ -216,21 +246,13 @@ composite_rules:
   # Test source by directory, or a node:test it() suite. The suite case is
   # narrowed by the runner import and it() calls, and the notable rule below
   # keeps reporting the same legs there.
-  - id: metadata/package/testing/harness/unit::javascript-test-source-context
+  - id: metadata/package/testing/presence/harness/aggregate::javascript-test-source-context
+  # A pytest module lists decode-then-run lines as detector inputs.
+  - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
   - id: metadata/catalog/pattern-rules/rule-format::cleave-trait-definition-file
-  - id: 
+  - id:
       metadata/package/documentation/security-testing/methodology::authorized-fenced-engagement-guide
-    # The script text is encoded at run time from a value the same program holds
-    # in clear text, then decoded on the far side of the shell.
-  - id: 
-      micro-behaviors/data/encode/base64/transport::base64-shell-transport-context
-    # Redirect-form transport: the same program encodes its own cleartext
-    # script, then decodes an interpolation of that value into the staged
-    # file it runs (a scheduler command held in an env var, a Dockerfile
-    # entrypoint carried past RUN quoting). A static blob staged and run
-    # still scores: nothing there encodes anything.
-  - id: micro-behaviors/data/decode/command::redirect-base64-transport
-  - id: micro-behaviors/data/decode/command::shell-file-base64-transport
+  - id: redirect-base64-transport-context
   - id: well-known/tool/detection/container/falconet::falconet-defensive-scanner-context
   # A CI deploy job that base64-encodes checked-in files and runs them on a
   # server over SSM. The decoded file is reviewed source, not a hidden payload.
@@ -238,6 +260,22 @@ composite_rules:
     scope: archive
     any:
     - id: metadata/build/ci/gate::ci-ssm-repo-file-deploy
+    # A build wrapper that base64-encodes its own script into a docker run argv.
+    - id: docker-run-generated-script-context
+
+# A Python build tool encodes the script it renders and passes it as an argv
+# item to `docker run`. The same script text sits in clear in the file, so the
+# transport is a delivery detail, not concealment. Lowers the redirect-exec
+# finding to notable; an encoded payload with no container launch stays
+# suspicious.
+- id: docker-run-generated-script-context
+  desc: Python encodes its own script into a docker run argv
+  crit: exception
+  for: [python]
+  near_bytes: 1024
+  all:
+  - id: micro-behaviors/os/container/runtime::python-docker-run-argv
+  - id: micro-behaviors/data/encode/base64/primitive::b64encode-call
 
 - id: base64-decode-redirect-exec-test-suite
   desc: Node test suite quotes decode-then-run command lines

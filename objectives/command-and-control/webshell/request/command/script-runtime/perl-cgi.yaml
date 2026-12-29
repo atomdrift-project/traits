@@ -4,6 +4,64 @@ defaults:
   mbc: B0030
   attack: T1505.003
 traits:
+  # A request reference elsewhere in a CGI is insufficient: bind the input
+  # to open's command argument. Perl flow facts follow local assignments and
+  # interpolation; quoted examples and POD have no call-site provenance.
+  - id: perl-pipe-query-origin
+    desc: CGI query supplies a Perl command pipe
+    crit: notable
+    conf: 0.97
+    if:
+      type: symbol
+      kind: call
+      exact: open
+      arg:
+        index: 1
+        regex: '\|\s*$'
+        from:
+          member: '^ENV\.QUERY_STRING$'
+  - id: perl-pipe-param-origin
+    desc: Named param supplies a Perl command pipe
+    crit: notable
+    conf: 0.97
+    if:
+      type: symbol
+      kind: call
+      exact: open
+      arg:
+        index: 1
+        regex: '\|\s*$'
+        from:
+          call: '(^|\.)param$'
+          # A named form field is the submitted command. Looping over param()
+          # also feeds CGI scripts that only inspect or normalize a selector
+          # field before building a fixed command line.
+          literal: '^.{1,64}$'
+  # A direct param() assignment is request input when the same scalar is
+  # interpolated into the open pipe. Binding the two statements keeps selector
+  # loops that only normalize a value out of this leg.
+  - id: perl-pipe-param-variable-origin
+    desc: Param assignment supplies a Perl command pipe
+    crit: notable
+    conf: 0.96
+    if:
+      type: tree-sitter
+      query: |
+        ((_
+           (expression_statement (assignment_expression
+             left: [(variable_declaration variable: (scalar) @bound) (scalar) @bound]
+             right: [
+               (method_call_expression method: (method) @method)
+               (function_call_expression function: (function) @method)
+               (ambiguous_function_call_expression function: (function) @method)]))
+           (expression_statement
+             (_ (function_call_expression
+                  function: (function) @open
+                  arguments: (list_expression _ (interpolated_string_literal (string_content (scalar) @run)))))))
+         (#eq? @open "open")
+         (#eq? @method "param")
+         (#eq? @bound @run))
+
   - id: execute-frame
     desc: Execute action iframe
     crit: suspicious
@@ -58,10 +116,19 @@ traits:
       - id: metadata/package/testing/presence/harness/directory::perl-test-file
     if:
       type: text
-      regex: '(qx\s*[/{(]|\x60|\bsystem\s*\(|\bexec\s*\()[^;\n]{0,24}\bparam\s*\('
+      # Backticks only run a call wrapped in @{[ ]}; a bare backtick before
+      # `param(` is Markdown inline code.
+      regex: '(qx\s*[/{(]|\x60[^\x60;\n]{0,16}@\{|\bsystem\s*\(|\bexec\s*\()[^;\n]{0,24}\bparam\s*\('
       # `$q->param(...)` quoted in a comment is documentation, not a sink.
       exclude_comments: true
 composite_rules:
+  - id: perl-pipe-cgi-param-origin
+    desc: CGI parameter supplies a Perl command pipe
+    crit: notable
+    conf: 0.97
+    all:
+      - id: perl-pipe-param-origin
+      - id: metadata/import/package/library-reference::perl-use-cgi
   - id: perl-cgi-system-cmd-field
     desc: CGI script starts interactive bash
     crit: hostile
@@ -89,11 +156,45 @@ composite_rules:
     conf: 0.97
     near_lines: 70
     all:
-      - id: micro-behaviors/process/create/shell/command-mode::perl-open-interpolated-pipe
+      - id: micro-behaviors/process/create/shell/pipe::perl-open-interpolated-pipe
+    any:
+      - id: perl-pipe-query-origin
+      - id: perl-pipe-cgi-param-origin
+      - id: perl-pipe-param-variable-origin
+    unless:
+      - id: metadata/package/testing/presence/harness/directory::perl-test-file
+  # Hand-decoded query text is interpolated into a pipe through a request hash
+  # element. Without a flow fact, this pairs the three legs in one window; the
+  # fixed-scalar admin form ("ps $args|") never has the hash element.
+  - id: perl-cgi-decoded-query-pipe
+    desc: Perl CGI decodes query input into a command pipe
+    crit: hostile
+    conf: 0.95
+    near_lines: 70
+    all:
+      - id: micro-behaviors/process/create/shell/pipe::perl-open-hash-element-pipe
+      - id: micro-behaviors/communications/http/request/cgi::query-string-server-var
+    any:
+      - id: micro-behaviors/communications/http/request/cgi::url-decode
+      - id: micro-behaviors/data/decode/url::perl-percent-decode-substitution
+    unless:
+      - id: metadata/package/testing/presence/harness/directory::perl-test-file
+
+  # Keep the weaker co-occurrence visible without asserting request-to-shell
+  # flow: admin CGIs also run fixed commands with interpolated arguments.
+  - id: perl-cgi-interpolated-pipe-clues
+    desc: CGI input clues near an interpolated command pipe
+    crit: suspicious
+    conf: 0.9
+    near_lines: 70
+    all:
+      - id: micro-behaviors/process/create/shell/pipe::perl-open-interpolated-pipe
     any:
       - id: micro-behaviors/ui/controls/input::html-command-named-input
       - id: micro-behaviors/communications/http/request/cgi::query-string-server-var
     unless:
+      - id: perl-cgi-pipe-command
+      - id: perl-cgi-decoded-query-pipe
       - id: metadata/package/testing/presence/harness/directory::perl-test-file
       - id: well-known/app/system/w3m::w3mman2html-cgi
     downgrade:
@@ -115,7 +216,7 @@ composite_rules:
     crit: hostile
     conf: 0.97
     all:
-      - id: micro-behaviors/process/create/shell/command-mode::perl-appended-pipe-command-output
+      - id: micro-behaviors/process/create/shell/pipe::perl-appended-pipe-command-output
       - id: micro-behaviors/communications/http/header/content-type::perl-cgi-html-content-type
       - id: micro-behaviors/ui/controls/input::html-command-interface-input
     any:

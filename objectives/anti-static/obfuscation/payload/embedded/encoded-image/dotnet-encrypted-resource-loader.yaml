@@ -20,10 +20,11 @@ composite_rules:
   # an entry-point launch of the decrypted assembly. Commercial protectors
   # share the shape, so this alone stays suspicious.
   - id: aes-resource-entrypoint-loader
-    desc: AES-decrypted resource run via entry point
+    desc: Resource, entry point and nearby decrypt/load calls
     crit: suspicious
     conf: 0.85
     all:
+      - id: objectives/anti-static/obfuscation/obfuscator/managed::managed-decrypt-load-call-cluster
       - id: metadata/binary/resource/entropy::clr-resource-size-and-entropy
       - id: micro-behaviors/crypto/symmetric/aes/initialize::dotnet-aes-create-import
       - id: micro-behaviors/crypto/decrypt/initialize::dotnet-create-decryptor-text
@@ -31,7 +32,8 @@ composite_rules:
 
   # Crypter stub hiding its reflective member names as short hex strings
   # (hex-letter-fragment-strings) while pulling an opaque managed resource
-  # and loading or invoking it as code.
+  # and loading it as code. InvokeMember alone is not a load: config binders
+  # and property mappers call it on ordinary resource-backed UI libraries.
   - id: hex-named-resource-assembly-loader
     desc: Resource loader with hex-encoded member names
     crit: hostile
@@ -41,9 +43,26 @@ composite_rules:
       - id: micro-behaviors/data/decode/hex::cil-substring-radix16-byte-decode
       - id: micro-behaviors/data/embedded/resource::dotnet-cil-resourcemanager-get-call
       - id: metadata/binary/resource/entropy::clr-resource-high-entropy
-    any:
       - id: micro-behaviors/process/interpreter/runtime/clr::managed-assembly-load-api
-      - id: micro-behaviors/metaprogramming/reflection/invoke::invoke-member-token
+    unless:
+      - id: well-known/lib/format/fastreport::fastreport-managed-library
+      - id: well-known/lib/format/stimulsoft::stimulsoft-managed-library
+
+  # Crypter stub inside a copied forms application: Base64 text in a resource is
+  # decrypted with an MD5-derived AES key, loaded through the AppDomain, and its
+  # members are called by name so nothing refers to the payload directly.
+  - id: callbyname-decrypted-resource-appdomain-loader
+    desc: Decrypts resource text, loads it, and calls members by name
+    crit: hostile
+    conf: 0.95
+    all:
+      - id: metadata/signature/absent::unsigned-missing-signature-record
+      - id: micro-behaviors/data/embedded/resource::dotnet-cil-resourcemanager-get-call
+      - id: micro-behaviors/data/decode/base64/call::dotnet-base64-decode-call
+      - id: micro-behaviors/crypto/decrypt/initialize::dotnet-rijndael-decryptor
+      - id: micro-behaviors/crypto/hash/digest/md5::dotnet-md5-cryptoprovider-reference
+      - id: micro-behaviors/metaprogramming/reflection/inspect/class/assembly::managed-appdomain-load-call
+      - id: micro-behaviors/metaprogramming/reflection/inspect/member::vb-callbyname-token
 
   - id: vb-late-binding-dispatch
     desc: VB late-binding dispatch helper reference
@@ -85,10 +104,16 @@ composite_rules:
       - id: metadata/binary/resource/entropy::clr-resource-high-entropy
       - id: micro-behaviors/crypto/decrypt/initialize::dotnet-create-decryptor-text
       - id: managed-assembly-load-reference
-    # Commercial protectors can use the same APIs in library DLLs.
+    # Commercial protectors can use the same APIs in library DLLs. .NET
+    # Reactor also supplies SuppressIldasm, its encrypted managed resources,
+    # CreateDecryptor and Assembly.Load references at runtime for ordinary
+    # protected applications, so keep the clues but demote them for Reactor.
     unless:
       - id: metadata/build/bundler/asset::costura-bundle-multiple-embedded-pe
       - id: metadata/binary/header/characteristics::pe-dll-characteristics
+    downgrade:
+      any:
+        - id: objectives/anti-static/obfuscation/obfuscator/managed::dotnet-reactor-obfuscator
 
   # Stolen-certificate shape: a .NET Reactor + SuppressIldasm protected WinForms
   # shell whose Authenticode digest no longer matches the image (overlay padded

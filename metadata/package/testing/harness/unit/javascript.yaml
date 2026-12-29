@@ -22,6 +22,14 @@ traits:
       type: import
       exact: vite-plus/test
 
+  - id: playwright-test-import
+    desc: Imports the Playwright test runner
+    crit: notable
+    conf: 0.95
+    if:
+      type: import
+      exact: '@playwright/test'
+
   - id: bun-test-import
     desc: Imports the Bun test runner
     crit: notable
@@ -47,6 +55,21 @@ traits:
       type: import
       exact: "node:test"
 
+  # Generated harness text often loads the runner with a dynamic import.
+  - id: node-test-mock-dynamic-import
+    desc: Dynamically imports the node:test mock API
+    crit: notable
+    if:
+      type: text
+      regex: '\{\s*mock\s*\}\s*=\s*await\s+import\(\s*[''"]node:test[''"]\s*\)'
+
+  - id: node-test-mock-module-exports
+    desc: Replaces module exports with mock.module
+    crit: notable
+    if:
+      type: text
+      regex: '\bmock\.module\([^;]{1,120}\bnamedExports\s*:\s*\{'
+
   - id: node-common-must-call
     desc: Calls Node test callback wrapper
     crit: notable
@@ -54,6 +77,17 @@ traits:
       type: symbol
       kind: call
       exact: common.mustCall
+
+  # Runner globals need no import, so a spec may name no runner at all. The
+  # assertion must start a statement, as in a spec file.
+  - id: expect-matcher-statement
+    desc: Statement asserts with expect() matcher
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?m)^\s*expect\([^;\n]{1,120}\)\.(not\.)?to[A-Z]\w{1,30}\('
 
 composite_rules:
   # Notable so exception composites can build on it; they may not cite
@@ -69,13 +103,6 @@ composite_rules:
       - id: metadata/package/testing/scripted::jest-word
       - id: metadata/package/testing/scripted::jest-global-call
 
-  - id: vite-ssr-vitest-unit-test
-    desc: Vite SSR Vitest unit test
-    crit: notable
-    all:
-      - id: metadata/package/testing/presence/scripted::vite-ssr-vitest-import
-      - id: metadata/package/testing/presence/scripted::vite-ssr-test-case
-
   # Vitest suites declare cases with `it(` or with `test(`; both are unit tests
   # once the runner is imported.
   - id: javascript-vitest-unit-test-context
@@ -88,6 +115,66 @@ composite_rules:
       - id: metadata/package/testing/presence/scripted::it-call
       - id: metadata/package/testing/presence/scripted::node-test-call
       - id: metadata/package/testing/presence/scripted::compiled-vitest-case-call
+
+  # Jest suites mock modules with jest.mock and declare cases with `describe`
+  # and `it(`. Payload strings in such a spec are assertion inputs.
+  - id: javascript-jest-unit-test-context
+    desc: Jest JavaScript unit test context
+    crit: exception
+    conf: 0.95
+    all:
+      - id: jest-test-api
+    any:
+      - id: metadata/package/testing/presence/scripted::it-call
+      - id: metadata/package/testing/presence/scripted::node-test-call
+
+  # Specs that use the runner's globals: `it(` or `test(`/`test.each()` cases
+  # with expect() assertions.
+  - id: javascript-global-runner-unit-test-context
+    desc: JavaScript spec using runner globals
+    crit: exception
+    conf: 0.9
+    all:
+      - id: expect-matcher-statement
+    any:
+      - id: metadata/package/testing/presence/scripted::it-call
+      - id: metadata/package/testing/presence/scripted::node-test-call
+
+  # Jest or node:test suites that feed a URL to code under test and assert the
+  # outcome. One reference covers both runners, so a consumer's unless list
+  # stays under its suppression cap.
+  - id: javascript-jest-or-node-test-unit-test-context
+    desc: Jest, node:test or runner-global JavaScript unit test
+    crit: exception
+    conf: 0.95
+    any:
+      - id: javascript-jest-unit-test-context
+      - id: javascript-node-test-unit-test-context
+      - id: javascript-global-runner-unit-test-context
+
+  # Playwright specs declare end-to-end cases with a statement-level `test(`
+  # once the runner is imported. The spec drives a page with payloads to check
+  # that they stay escaped; it does not deliver them to a live target.
+  - id: javascript-playwright-unit-test-context
+    desc: Playwright JavaScript test context
+    crit: exception
+    conf: 0.95
+    all:
+      - id: playwright-test-import
+    any:
+      - id: metadata/package/testing/presence/scripted::it-call
+      - id: metadata/package/testing/presence/scripted::node-test-call
+
+  # One reference for the Playwright, Vitest, Jest, and node:test contexts, so a
+  # consumer's unless list counts one entry for all four runners.
+  - id: javascript-runner-unit-test-context
+    desc: Playwright, Vitest, Jest or node:test JavaScript test context
+    crit: exception
+    conf: 0.95
+    any:
+      - id: javascript-playwright-unit-test-context
+      - id: javascript-vitest-unit-test-context
+      - id: javascript-jest-or-node-test-unit-test-context
 
   - id: javascript-vite-plus-unit-test-context
     desc: Vite Plus JavaScript unit test context
@@ -108,6 +195,16 @@ composite_rules:
       - id: metadata/package/testing/presence/scripted::it-call
       - id: metadata/package/testing/presence/scripted::node-test-call
 
+  - id: javascript-node-module-mock-context
+    desc: Node.js test runner module mock context
+    crit: exception
+    conf: 0.95
+    all:
+      - id: node-test-mock-module-exports
+    any:
+      - id: node-test-runner-import
+      - id: node-test-mock-dynamic-import
+
   - id: javascript-node-test-unit-test-context
     desc: Node.js test runner unit test context
     crit: notable
@@ -127,22 +224,27 @@ composite_rules:
       - id: node-test-runner-import
       - id: metadata/package/testing/presence/scripted::it-call
 
-  # One suppressor for script test sources: a test directory, or a JavaScript
-  # suite built on a runner. Lets a rule spend one unless: entry on both shapes.
-  # Scoped to shell and JavaScript, the types a consumer scans. Shell keeps the
-  # directory leg it had, since test-directory-component covers scripts.
-  - id: javascript-test-source-context
-    desc: Test source by directory or Node runner
-    for: [shell, javascript, typescript]
-    crit: baseline
+  # Jest suites take their globals from @jest/globals and declare cases with a
+  # statement-level test() or it(). The import names the runner, so the pair
+  # is the same unit-test shape as the Vitest and node:test contexts above.
+  # Stricter than javascript-jest-unit-test-context, which also accepts Jest
+  # API spellings without the import. Credential and egress rules use this one.
+  - id: javascript-jest-globals-unit-test-context
+    desc: Jest globals import unit test context
+    crit: exception
+    conf: 0.95
+    all:
+      - id: jest-globals-import
     any:
-      - id: metadata/path/dir/name::test-directory-component
-      - id: javascript-node-test-it-unit-test-context
+      - id: metadata/package/testing/presence/scripted::it-call
+      - id: metadata/package/testing/presence/scripted::node-test-call
 
-  - id: javascript-test-source-or-sql-vector-list
-    desc: Test source or SQL injection vector list
-    for: [shell, javascript, typescript]
-    crit: baseline
+  # Bun, Vitest and node:test suites each pair a runner import with a case call.
+  # Consumers that suppress all three cite this one composite.
+  - id: javascript-bun-vitest-or-node-unit-test-context
+    desc: Bun, Vitest or node:test JavaScript unit test context
+    crit: exception
     any:
-      - id: javascript-test-source-context
-      - id: metadata/format/wordlist::sql-injection-vector-list
+      - id: javascript-bun-test-unit-test-context
+      - id: javascript-vitest-unit-test-context
+      - id: javascript-node-test-unit-test-context

@@ -30,7 +30,6 @@ traits:
         - id: well-known/tool/detection/defensive-scanner-context::published-defensive-scanner-context
         - id: well-known/tool/detection/agent/skillspector::skillspector-regression-corpus
         - id: well-known/dual-use/access-control/assessment/payload-corpus::payloadsallthethings-release-member
-        - id: metadata/path/dir/name::test-directory-component
   - id: embedded-php-request-command
     desc: Embedded PHP request-command payload
     crit: suspicious
@@ -52,11 +51,11 @@ traits:
         - id: metadata/format/security-corpus/payload::attack-test-or-docstring-source
         # Security skill guides quote a PHP request-command payload as a worked
         # example; the corpus template identifies them.
-        - id: well-known/app/system/anthropic-cybersecurity-skills::cybersecurity-skill-documentation
-        - id: metadata/package/testing/harness/unit::rust-test-source-file
+        - id: well-known/app/system/anthropic-cybersecurity-skills/
     unless:
-      - id: metadata/package/testing/corpus/labeled::guard-command-test-row
+      - id: metadata/package/testing/harness/quoted-webshell::java-php-detector-test-context
       - id: metadata/format/security-corpus/embedded-command
+      - id: embedded-php-test-or-corpus-context
     if:
       type: text
       regex: (?is)<\?php.{0,80}\b(system|exec|passthru|eval)\b.{0,60}\$_(GET|POST|SERVER)\s*\[
@@ -69,6 +68,62 @@ traits:
       type: literal
       kind: string
       regex: '^([/A-Za-z0-9._-]+/){2,}[A-Za-z0-9._-]+\.php$'
+
+  # Write redirects that themselves carry PHP source. The payload is echoed
+  # or heredoc'd straight into the redirect, so the destination receives the
+  # shell regardless of its name; a plain output redirect elsewhere in the
+  # script proves nothing about the payload's fate.
+  - id: shell-echo-printf-php-payload-write
+    desc: echo or printf writes PHP source
+    crit: notable
+    conf: 0.95
+    platforms: [unix, windows]
+    for: [shell]
+    if:
+      type: tree-sitter
+      query: |
+        ((redirected_statement
+          body: (command
+            name: (command_name) @writer
+            argument: (_) @payload)
+          redirect: (file_redirect [">" ">>"] destination: (_) @destination)) @write
+         (#match? @writer "^(echo|printf)$")
+         (#match? @payload "<\\?php")
+         (#not-match? @destination "^[\"']?/dev/(null[\"']?$|tcp/|udp/)"))
+  # `test || echo ... > file` attaches the redirect to the whole list, so the
+  # syntax query above misses it. Bind the closing PHP tag to the redirect.
+  - id: shell-inline-php-payload-redirect
+    desc: Redirects closed PHP source into file
+    crit: notable
+    conf: 0.95
+    platforms: [unix, windows]
+    for: [shell]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(echo|printf)\s[^\r\n>]{0,24}<\?[^\r\n]{0,200}\?>["'']\s*>>?\s*["'']?(\$|\S{1,99}\.ph)'
+  - id: shell-cat-heredoc-php-payload-write
+    desc: cat heredoc body writes PHP source
+    crit: notable
+    conf: 0.95
+    platforms: [unix, windows]
+    for: [shell]
+    if:
+      type: text
+      # cat [> file] <<MARK then a body line opening with the PHP tag.
+      regex: '(?im)\bcat\b[^\r\n|;&]{0,160}<<-?[ \t]*[''"]?\w+[^\r\n]{0,40}\r?\n[ \t]{0,40}<\?php'
+  # A staged variable landing on a .php path: the name is the deployment
+  # evidence when the payload text sits in an assignment elsewhere.
+  - id: shell-variable-into-php-file-write
+    desc: Writes variable into PHP file path
+    crit: notable
+    conf: 0.9
+    platforms: [unix, windows]
+    for: [shell]
+    if:
+      type: text
+      case_insensitive: true
+      regex: '(echo|printf)\b[^>\r\n]{0,160}\$\{?\w[^>\r\n]{0,60}>>?\s*["'']?[^\n;&]{0,160}\.php\b'
 
   - id: shellcraft-open-file-syscall
     desc: Shellcode open-file syscall
@@ -121,6 +176,9 @@ composite_rules:
     any:
       - id: embedded-php-validation-context
       - id: embedded-php-documentation-context
+      - id: embedded-php-attack-corpus-context
+      # A Go file-inclusion wordlist lists a PHP shell among its probes.
+      - id: metadata/format/security-corpus/payload::go-lfi-payload-list
       - id: well-known/tool/detection/web/websec-validator::websec-validator-probe-context
       # Rule-tester form placeholders quote a PHP command as example text.
       - id: metadata/package/documentation/security-catalog::php-command-form-placeholder-example
@@ -199,34 +257,57 @@ composite_rules:
     near_bytes: 4096
 
   - id: shell-php-webshell-drop
+    unless:
+      - id: well-known/tool/detection/spoor::spoor-container-plant-fixture
+      - id: metadata/package/testing/presence/attack-simulation::shell-guarded-intrusion-fixture
     desc: Shell script drops an embedded PHP webshell
     crit: hostile
     conf: 0.99
     platforms: [windows, unix]
     for: [shell]
-    # Eval and test trees lower the finding rather than hide it: a path alone
-    # cannot vouch for a dropper, and unless: allows one path-only trait.
-    downgrade:
-      any:
-        - id: metadata/package/testing/presence/path::eval-or-fixture-directory-path
-        - id: metadata/path/dir/name::test-directory-component
+    # Writing a live request evaluator remains dangerous in an eval tree.
+    # Directory names cannot establish that the shell payload stays inert.
+    # The write itself must carry PHP source — the payload echoed or
+    # heredoc'd into the redirect, or a variable written to a .php path.
+    # A PHP probe quoted beside an unrelated output redirect (a WAF or
+    # injection corpus writing its results) is request data, not a drop.
     all:
       - id: embedded-php-request-command
-      - id: micro-behaviors/fs/write/file/redirect::shell-echo-file-write
+    any:
+      - id: shell-echo-printf-php-payload-write
+      - id: shell-inline-php-payload-redirect
+      - id: shell-cat-heredoc-php-payload-write
+      - id: shell-variable-into-php-file-write
+
+  # An attack payload collection quotes PHP request commands as data. A file
+  # that also invokes curl is a request driver, not a corpus.
+  - id: embedded-php-attack-corpus-context
+    desc: Attack payload collection quotes a PHP request command without invoking curl
+    crit: exception
+    for: [scripts, source, text, javascript]
+    all:
+      - id: metadata/format/security-corpus/payload::attack-payload-corpus
+    unless:
+      - id: micro-behaviors/communications/http/curl/command::curl-command-call
 
   # Test, corpus, and catalog files that quote the PHP command as inert data.
   # One grouped exception keeps the parent's suppressor count low.
   - id: embedded-php-test-or-corpus-context
-    for: [source, python, javascript]
+    for: [source, python, javascript, lua]
     desc: Test, corpus, or security-catalog file quotes a PHP request command
     crit: exception
     any:
+      - id: metadata/package/testing/corpus/labeled::guard-command-test-row
+      - id: metadata/package/testing/corpus/lua-waf/
       - id: metadata/package/testing/corpus/labeled::inert-security-input-module
-      - id: metadata/package/testing/security-tests/scanner/cases::rust-php-taint-parser-tests
-      - id: metadata/catalog/pattern-rules/source-table::js-security-rule-catalog-context
-      - id: metadata/catalog/pattern-rules/source-table::js-exploit-playbook-catalog-context
-      - id: metadata/catalog/pattern-rules/source-table::js-waf-rule-documentation-catalog
+      # Rust and Node unit tests quote PHP webshell strings as fixtures.
+      - id: metadata/package/testing/harness/quoted-webshell/
+      # Rule catalogs, exploit playbooks, and WAF docs quoting attack samples.
+      - id: metadata/catalog/pattern-rules/source-table::js-quoted-catalog-context
+      # Short WAF rule-doc modules quote the PHP request command as examples.
+      - id: metadata/catalog/pattern-rules/rule-docs::js-waf-rule-summary-doc-catalog
       - id: metadata/format/threat-intelligence::sqlite-article-corpus
+      - id: metadata/package/testing/security-tests/declaration::python-vuln-clean-fixture-selftest
 
   - id: embedded-php-documentation-context
     desc: Documentation contains PHP command examples
@@ -260,3 +341,25 @@ composite_rules:
     any:
       - id: objectives/command-and-control/webshell/embedded::embedded-php-request-command
       - id: micro-behaviors/data/embedded/script::embedded-php-request-command-fragment
+
+  # A structured exploit-action configuration that carries a PHP request shell
+  # and uploads it through a multipart request is a deployment recipe, not an
+  # inert signature. Action files (JSON/YAML) name the payload inline instead
+  # of being PHP themselves.
+  - id: structured-action-php-webshell-upload
+    desc: Structured action config uploads an embedded PHP webshell
+    crit: hostile
+    conf: 0.99
+    platforms: [unix, windows]
+    for: [json, yaml]
+    attack: T1505.003,T1190
+    near_bytes: 4096
+    all:
+      - id: objectives/command-and-control/webshell/request/command/superglobal::php-request-shell-execution
+      - id: micro-behaviors/communications/http/request/multipart::multipart-server-script-filename
+    any:
+      - id: micro-behaviors/communications/http/form::upload-php-url-member
+      - id: micro-behaviors/communications/http/form::upload-encoded-php-url-member
+    needs: 1
+    unless:
+      - id: well-known/tool/detection/defensive-scanner-context::published-defensive-scanner-context

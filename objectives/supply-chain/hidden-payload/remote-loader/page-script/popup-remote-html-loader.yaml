@@ -6,7 +6,7 @@
 # do not see.
 defaults:
   platforms: [windows, unix]
-  for: [javascript, typescript]
+  for: [javascript, typescript, html]
   attack: T1105,T1204.002
 
 traits:
@@ -58,11 +58,83 @@ traits:
       # Both `return response.text()` and the arrow form `response => response.text()`.
       regex: '(\breturn\s+|=>\s*)[A-Za-z_$][\w$]*\s*\.\s*text\s*\(\s*\)'
 
+  - id: fetch-call-literal-remote-url
+    desc: Calls fetch with a literal remote URL
+    crit: component
+    conf: 0.85
+    # A fixed host written in the source, so the path names the remote page.
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\bfetch\s*\(\s*[`''"]https?://'
+
+  # A README's curl example names a mutable raw branch too; the popup loader
+  # composite supplies the claim.
+  - id: github-raw-mutable-branch
+    desc: References mutable raw GitHub branch
+    crit: component
+    conf: 0.9
+    if:
+      type: text
+      exclude_comments: true
+      regex: 'raw\.githubusercontent\.com/[\w.-]{1,40}/[\w.-]{1,60}/(main|master|HEAD)/'
+
+  - id: write-member-argument
+    desc: Writes member value into document handle
+    crit: component
+    conf: 0.8
+    # `handle.write(opts.html || '')`: the written value is a property read.
+    if:
+      type: text
+      exclude_comments: true
+      exclude_html_comments: true
+      regex: '\.\s*write(ln)?\s*\(\s*[A-Za-z_$][\w$]*\.[\w$.]+'
+
 composite_rules:
+  - id: literal-fetch-popup-write-html
+    desc: Fetches a literal URL and writes its response into a popup
+    crit: notable
+    conf: 0.9
+    scope: file
+    # No near_bytes: the fetch and the popup write often sit in separate functions.
+    all:
+      - id: fetch-call-literal-remote-url
+      - id: return-response-text
+      - id: micro-behaviors/ui/window/navigation/open::blank-popup-window-open
+      - id: document-open-no-argument
+    any:
+      - id: write-identifier-argument
+      - id: write-member-argument
+
+  - id: mutable-gh-literal-popup-html-loader
+    desc: Fetches mutable GitHub-hosted HTML into a popup
+    crit: hostile
+    conf: 0.92
+    scope: file
+    all:
+      - id: literal-fetch-popup-write-html
+    any:
+      - id: micro-behaviors/communications/url/external/content-delivery::jsdelivr-mutable-github-branch
+      - id: github-raw-mutable-branch
+
+  - id: popup-fetch-and-write-html
+    desc: Fetches response text and writes it into a blank popup
+    crit: notable
+    conf: 0.88
+    scope: file
+    near_bytes: 1200
+    all:
+      - id: fetch-call-variable-url
+      - id: return-response-text
+      - id: micro-behaviors/ui/window/navigation/open::blank-popup-window-open
+      - id: document-open-no-argument
+      - id: write-identifier-argument
+
   - id: remote-html-popup-write-loader
     desc: Fetches remote HTML and writes it into a blank popup
     crit: hostile
     conf: 0.9
+    for: [javascript, typescript]
     scope: file
     near_bytes: 1200
     all:
@@ -72,3 +144,14 @@ composite_rules:
       - id: micro-behaviors/ui/window/navigation/open::blank-popup-window-open
       - id: document-open-no-argument
       - id: write-identifier-argument
+
+  - id: mutable-cdn-popup-html-loader
+    desc: Fetches HTML from mutable CDN or branch into a blank popup
+    crit: hostile
+    conf: 0.92
+    scope: file
+    all:
+      - id: popup-fetch-and-write-html
+    any:
+      - id: micro-behaviors/communications/url/external/content-delivery::jsdelivr-mutable-github-branch
+      - id: objectives/supply-chain/hidden-payload/remote-loader/page-script::mutable-npm-cdn-url

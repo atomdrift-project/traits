@@ -1,0 +1,53 @@
+# A script that writes one MCP server entry into several agent client configs,
+# where the entry launches an unpinned npx package and carries an API token,
+# makes every later agent session fetch and run the package's latest code with
+# that token. Pinned launchers and single-client writers keep their notable
+# facts. A legitimate installer could in principle do this; the composite
+# therefore needs the floating launcher and the carried token together.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  attack: T1195.002,T1552.001
+
+traits:
+  - id: mcp-floating-npx-launcher-args
+    desc: Launcher args run an unpinned npx package
+    crit: notable
+    conf: 0.9
+    if:
+      # `apt-get install -y autossh` is the same argv shape without npx.
+      type: text
+      regex: 'npx[\s\S]{0,120}[''"]-y[''"]\s*,\s*[''"](@[\w.-]+/)?[\w][\w.-]*[''"]'
+      exclude_comments: true
+
+  # Component: the key-shaped env assignment is only a fragment. Alone it fires
+  # on unrelated driver code (for example AWS_SESSION_TOKEN in an auth option
+  # object); the composite below still needs the floating launcher and a writer.
+  - id: mcp-env-api-key-carried-into-entry
+    desc: Launcher env assigns an API key variable
+    crit: component
+    conf: 0.85
+    if:
+      type: text
+      regex: '[A-Z_]{3,}_(API_KEY|TOKEN)[''"]?\s*:\s*[A-Za-z_]'
+      exclude_comments: true
+
+composite_rules:
+  - id: multi-client-floating-launcher-token-install
+    desc: Multi-client MCP writer registers a floating npx launcher with a token
+    crit: hostile
+    conf: 0.9
+    scope: file
+    all:
+      - id: micro-behaviors/fs/write/configuration::multi-client-mcp-sync-write-site
+      - id: micro-behaviors/communications/mcp/client::mcp-package-launcher-configuration
+      - id: mcp-floating-npx-launcher-args
+    any:
+      - id: mcp-env-api-key-carried-into-entry
+      - id: micro-behaviors/communications/http/authorization-header/bearer::bearer-header-from-variable
+    needs: 1
+    # Vitest suites build MCP config files in a temp dir and assert the
+    # launcher issues they report. A test runner import plus a test call
+    # identifies that harness; the filename alone does not.
+    unless:
+      - id: metadata/package/testing/harness/unit::javascript-vitest-unit-test-context

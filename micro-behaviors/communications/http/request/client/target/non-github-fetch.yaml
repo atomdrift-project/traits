@@ -1,0 +1,73 @@
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+  attack: none
+  mbc: none
+
+# Capture the request to bind destination and header evidence at one call.
+# Separate call-local and module-binding searches so each query can use its
+# own required literal anchors. Bound URLs necessarily contain interpolation.
+traits:
+  - id: js-fetch-external-literal-url
+    desc: Fetch literal targets a non-GitHub HTTPS host
+    crit: component
+    conf: 0.95
+    if:
+      type: tree-sitter
+      query: |
+        ((call_expression
+          function: (identifier) @fn
+          arguments: (arguments . [(string) (template_string)] @url)) @call
+          (#eq? @fn "fetch")
+          (#match? @url "^[\"'`]https://")
+          (#not-match? @url "(?i)^[\"'`]https://([a-z0-9-]+\\.)*github\\.(com|io)[/:\"'`]")
+          (#not-match? @url "(?i)^[\"'`]https://([a-z0-9-]+\\.)*githubusercontent\\.com[/:\"'`]"))
+  - id: js-fetch-external-bound-url
+    desc: Fetch interpolates a non-GitHub HTTPS base
+    crit: component
+    conf: 0.95
+    if:
+      type: tree-sitter
+      query: |
+        ((program
+          (lexical_declaration (variable_declarator
+            name: (identifier) @base value: [(string) (template_string)] @url))
+          (export_statement declaration: (function_declaration
+            body: (statement_block
+              (return_statement (call_expression
+                function: (identifier) @fn
+                arguments: (arguments . (template_string
+                  (template_substitution "${" @interpolation (identifier) @use)))) @call)))))
+          (#eq? @interpolation "${")
+          (#eq? @fn "fetch") (#eq? @base @use)
+          (#match? @url "https://")
+          (#not-match? @url "(?i)^[\"'`]https://([a-z0-9-]+\\.)*github\\.(com|io)[/:\"'`]")
+          (#not-match? @url "(?i)^[\"'`]https://([a-z0-9-]+\\.)*githubusercontent\\.com[/:\"'`]"))
+        ((program
+          (lexical_declaration (variable_declarator
+            name: (identifier) @base
+            value: [(string) @url (binary_expression right: (string) @url)]))
+          (export_statement declaration: (function_declaration
+            body: (statement_block
+              (lexical_declaration (variable_declarator
+                name: (identifier) @urlname
+                value: (template_string (template_substitution "${" @interpolation (identifier) @baseuse))))
+              (lexical_declaration (variable_declarator
+                value: (await_expression (call_expression
+                  function: (identifier) @fn
+                  arguments: (arguments . (identifier) @urluse)) @call)))))))
+          (#eq? @interpolation "${")
+          (#eq? @fn "fetch") (#eq? @base @baseuse) (#eq? @urlname @urluse)
+          (#match? @url "https://")
+          (#not-match? @url "(?i)^[\"'`]https://([a-z0-9-]+\\.)*github\\.(com|io)[/:\"'`]")
+          (#not-match? @url "(?i)^[\"'`]https://([a-z0-9-]+\\.)*githubusercontent\\.com[/:\"'`]"))
+
+
+composite_rules:
+  - id: js-fetch-external-url
+    desc: Fetch targets a non-GitHub HTTPS host
+    crit: component
+    conf: 0.95
+    any:
+      - id: js-fetch-external-literal-url
+      - id: js-fetch-external-bound-url

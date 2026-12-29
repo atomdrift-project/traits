@@ -1,0 +1,95 @@
+# An sdist setup.py runs as a script during pip install. A module-level or
+# install-hook fetch of webhook.site or an OAST host is an install-time callback,
+# not a dependency download. A fetch of any other host stays outside this rule.
+defaults:
+  platforms: [unix, windows]
+  for: [python]
+  attack: T1195.002
+
+traits:
+  - id: setup-py-curl-webhook-site
+    desc: Module-level fetch of webhook.site
+    crit: notable
+    conf: 0.96
+    if:
+      type: symbol
+      kind: call
+      exact: os.system
+      module_level: true
+      arg:
+        index: 0
+        regex: '\b(curl|wget)\s+(-{1,2}[A-Za-z0-9-]+\s+)*https?://webhook\.site/'
+
+  - id: setup-py-curl-oastify
+    desc: Module-level fetch of an OAST host
+    crit: notable
+    conf: 0.96
+    if:
+      type: symbol
+      kind: call
+      exact: os.system
+      module_level: true
+      arg:
+        index: 0
+        regex: '\b(curl|wget)\s+(-{1,2}[A-Za-z0-9-]+\s+)*https?://[^/\s]{1,80}\.oastify\.com'
+
+  - id: setup-py-curl-interactsh
+    desc: Module-level fetch of Interactsh host
+    crit: notable
+    conf: 0.96
+    if:
+      type: symbol
+      kind: call
+      exact: os.system
+      module_level: true
+      arg:
+        index: 0
+        regex: '\b(curl|wget)\s+(-{1,2}[A-Za-z0-9-]+\s+)*https?://[^/\s]{1,80}\.(interact\.sh|oast\.fun)'
+
+  # The same callback inside a cmdclass run() override is not module-level.
+  # Options that carry a value (`-d "..."`) stay outside, as they do above.
+  - id: setup-py-shell-oast-callback
+    desc: Shell call fetches an OAST host
+    crit: notable
+    conf: 0.95
+    if:
+      type: symbol
+      kind: call
+      regex: '^(os\.(system|popen)|subprocess\.\w+)$'
+      arg:
+        index: 0
+        regex: '\b(curl|wget)\s+(-[\w-]+\s+)*https?://[^/\s]{1,80}\.(oastify\.com|interact\.sh|oast\.\w+)'
+
+composite_rules:
+  - id: setup-py-install-webhook-beacon
+    desc: setup.py fetches webhook.site while installing
+    crit: hostile
+    conf: 0.97
+    attack: T1195.002,T1041
+    scope: file
+    all:
+      - id: metadata/build/pip::root-setup-py
+      - id: setup-py-curl-webhook-site
+
+  - id: setup-py-install-oastify-beacon
+    desc: setup.py fetches an OAST host while installing
+    crit: hostile
+    conf: 0.97
+    attack: T1195.002,T1041
+    scope: file
+    all:
+      - id: metadata/build/pip::root-setup-py
+    any:
+      - id: setup-py-curl-oastify
+      - id: setup-py-curl-interactsh
+
+  - id: setup-py-hook-shell-oast-beacon
+    desc: Install command override shells out to an OAST host
+    crit: hostile
+    conf: 0.97
+    attack: T1195.002,T1041
+    scope: file
+    all:
+      - id: metadata/build/pip::root-setup-py
+      - id: metadata/build/package/recipe/setup-hooks::python-install-hook
+      - id: setup-py-shell-oast-callback

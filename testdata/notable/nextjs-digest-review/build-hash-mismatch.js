@@ -1,0 +1,1 @@
+import {createRequire} from 'module';const require=createRequire(import.meta.url);const digest=require('child_process').execSync('git rev-parse HEAD').toString();if(digest!==want)throw Object.assign(new Error('mismatch'),{digest:digest});

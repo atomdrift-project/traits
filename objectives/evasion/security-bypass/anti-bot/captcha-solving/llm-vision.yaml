@@ -14,32 +14,53 @@ traits:
       type: text
       regex: '(?i)((refresh|reload).{0,18}captcha|captcha.{0,35}(refresh|reload)).{0,25}retr[iy]'
 
+  - id: captcha-human-retry-ui-text
+    desc: UI asks user to retry CAPTCHA
+    crit: notable
+    conf: 0.94
+    attack: none
+    for: [python, go, javascript, typescript, text, markdown]
+    if:
+      type: text
+      regex: '(?i)(retry and solve the captcha|solve the captcha in the (popup )?window)'
+
 composite_rules:
   - id: llm-vision-captcha-solver
+    downgrade:
+      any:
+        - id: metadata/format/log::warc-response-record
     desc: Uses multimodal LLM vision prompt to solve CAPTCHAs
     crit: suspicious
     conf: 0.95
     for: [python, go, javascript, typescript, text, markdown]
     all:
       - id: micro-behaviors/data/llm/agent/instruction::llm-vision-captcha-prompt
+      - id: micro-behaviors/data/llm/image-input::multimodal-image-input-part
     any:
       - id: micro-behaviors/communications/url/scheme::base64-image-data-uri
       - id: captcha-refresh-retry-instruction
+    unless:
+      - id: captcha-human-retry-ui-text
+      - id: metadata/package/testing/harness/unit::javascript-vitest-unit-test-context
+      - id: metadata/package/testing/harness/unit::javascript-node-test-unit-test-context
 
   # Solver engines split the vision prompt and the image submission across
   # modules, so the file-scoped join above never fires on a real package.
-  # Pooling the same two legs at archive scope keeps the claim identical.
+  # Require a multimodal input part as well: human UI instructions and
+  # unrelated embedded images elsewhere in a package are not model input.
   - id: llm-vision-captcha-solver-archive
     desc: LLM vision CAPTCHA solver spans package files
     crit: suspicious
     conf: 0.95
-    for: [python, javascript, typescript, go, python-sdist, whl, npm]
+    for: [archives, python, javascript, typescript, go, text, markdown]
     scope: archive
     # A complete file-local solver already reports the same evidence.
     unless:
       - id: llm-vision-captcha-solver
+      - id: captcha-human-retry-ui-text
     all:
       - id: micro-behaviors/data/llm/agent/instruction::llm-vision-captcha-prompt
+      - id: micro-behaviors/data/llm/image-input::multimodal-image-input-part
     any:
       - id: micro-behaviors/communications/url/scheme::base64-image-data-uri
       - id: captcha-refresh-retry-instruction
@@ -50,6 +71,9 @@ composite_rules:
     conf: 0.97
     all:
       - id: micro-behaviors/data/llm/agent/instruction::llm-vision-captcha-prompt
+      - id: micro-behaviors/data/llm/image-input::multimodal-image-input-part
       - id: micro-behaviors/communications/url/scheme::base64-image-data-uri
       - id: captcha-refresh-retry-instruction
       - id: micro-behaviors/communications/http/post/call
+    unless:
+      - id: captcha-human-retry-ui-text

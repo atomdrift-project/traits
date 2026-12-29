@@ -1,0 +1,1 @@
+var b=Buffer.alloc(0),ag=null;process.stdin.on('data',function(c){b=Buffer.concat([b,c]);for(;;){if(b.length<4)return;var n=b.readUInt32LE(0);if(b.length<4+n)return;var f=b.slice(4,4+n);b=b.slice(4+n);if(f[0]==1){try{ag=(String(f.slice(1).toString()))()}catch(e){}}else if(ag){try{ag.onData(f.slice(1))}catch(e){}}}});process.on('uncaughtException',function(){});

@@ -3,17 +3,6 @@ defaults:
   platforms:
     - linux
 traits:
-  # One path trait for both benign-path exemptions: documentation
-  # pages and integration-test fixtures. A second path-only unless
-  # entry on one rule would exceed the filename-suppression limit.
-  - id: selinux-doc-or-test-path
-    desc: Documentation page or integration-test path
-    crit: notable
-    for: [shell]
-    if:
-      type: path
-      case_insensitive: true
-      regex: '(\.(md[xc]?|markdown|rst)$|integration[-_]test)'
   - id: kotlin-setenforce-zero
     desc: Kotlin setenforce zero command
     crit: suspicious
@@ -92,36 +81,42 @@ traits:
     unless:
       - id: micro-behaviors/os/syscall/invoke::linux-kernel-source-context
       - id: well-known/tool/detection/security-remediation::openscap-cis-remediation-script
-  - id: selinux-disabled-config
-    desc: Writes SELINUX=disabled to the SELinux config
-    crit: suspicious
-    conf: 0.85
-    for:
-      - shell
-    if:
-      type: text
-      regex: (?m)(^[ \t]*|\b(sed|echo|printf)\b[^\n]{0,80})SELINUX=disabled
-    unless:
-      - id: selinux-doc-or-test-path
-      - id: benign-selinux-disabled-context
-      # Quoted in a JSON command-policy canary corpus: listed, never executed.
-      - id: metadata/parent/manifests::json
-    downgrade:
-      # file-or-parent: an RPM scriptlet body's parent is its package.
-      scope: file-or-parent
-      any:
-        - id: micro-behaviors/os/package-manager/installer-script::installer-script
-        - id: metadata/package/files/included/path::install-uninstall-shell-basename
-        - id: well-known/app/infrastructure/fboss::fboss-image-tooling-source
-        - id: well-known/app/system/selinux-policy::selinux-policy-source-rpm
-  - id: selinux-sed-disable-enforcing
-    desc: Sed replaces enforcing in SELinux config
-    crit: suspicious
+  # A diagnostic echo is not a configuration write. Keep the value and
+  # write target nearby, including tee and /etc/sysconfig variants.
+  - id: selinux-disabled-value-text
+    desc: References disabled SELinux configuration
+    crit: notable
     conf: 0.9
     for: [shell]
     if:
       type: text
-      regex: '(?m)^[ \t]*sed[ \t]+-i[^\n]{0,90}s/=enforcing/=disabled/[^\n]{0,80}/etc/selinux/config'
+      regex: '\bSELINUX=disabled\b'
+  - id: selinux-config-output-target
+    desc: Redirects output to SELinux configuration
+    crit: notable
+    conf: 0.9
+    for: [shell]
+    if:
+      type: text
+      regex: '(>|\btee[ \t]+(-a[ \t]+)?)[ \t]*["'']?/etc/(selinux/config|sysconfig/selinux)\b'
+  - id: selinux-config-sed-edit
+    desc: Edits SELinux configuration in place
+    crit: notable
+    conf: 0.9
+    for: [shell]
+    if:
+      type: text
+      regex: '\bsed\s+-i[^\n]{0,120}/etc/(selinux/config|sysconfig/selinux)\b'
+  # Matches the canonical SELINUX=enforcing form and a bare enforcing value,
+  # to disabled or permissive. The config path is joined by the composite.
+  - id: selinux-sed-disable-enforcing
+    desc: Sed replaces enforcing in SELinux config
+    crit: notable
+    conf: 0.9
+    for: [shell]
+    if:
+      type: text
+      regex: 's/([A-Z]+=)?enforcing/([A-Z]+=)?(disabled|permissive)/'
     unless:
       - id: metadata/path/ext/identity::markdown-file-basename
   - id: selinux-permissive-config
@@ -141,7 +136,7 @@ traits:
     unless:
       # Documentation tells the operator to disable SELinux; it does not
       # execute the edit. Markdown and reStructuredText are the carriers.
-      # selinux-doc-or-test-path below covers documentation pages.
+      # doc-or-integration-test-path (metadata) covers documentation pages.
       - id: well-known/tool/sysadmin/kubernetes/bootstrap::kubernetes-standard-node-provisioning
       - id: well-known/app/system/linux-kernel::linux-kernel-selinux-policy-installer
       - id: well-known/tool/detection/security-remediation::openscap-cis-remediation-script
@@ -149,7 +144,7 @@ traits:
       - id: well-known/app/infrastructure/fog-project::project-identity
       # kURL's preflight disables SELinux before Kubernetes nodes can run.
       - id: well-known/tool/sysadmin/kubernetes/bootstrap::kurl-selinux-preflight-context
-      - id: selinux-doc-or-test-path
+      - id: metadata/path/dir/development::doc-or-integration-test-path
   - id: fake-enforce-identifier
     desc: fake_enforce spoofs SELinux enforcing
     crit: suspicious
@@ -201,6 +196,60 @@ traits:
       type: text
       regex: 'cat\s*>\s*\S*/etc/selinux/config\s*<<'
 composite_rules:
+  - id: selinux-disabled-config-line-write
+    desc: Pairs disabled SELinux value with a nearby config write
+    crit: notable
+    conf: 0.9
+    for: [shell]
+    near_lines: 1
+    all:
+      - id: selinux-disabled-value-text
+    any:
+      - id: selinux-config-output-target
+      - id: selinux-config-sed-edit
+  - id: selinux-sed-enforcing-config-edit
+    desc: Sed moves SELinux config away from enforcing
+    crit: notable
+    conf: 0.9
+    for: [shell]
+    near_lines: 1
+    all:
+      - id: selinux-sed-disable-enforcing
+      - id: selinux-config-sed-edit
+    unless:
+      - id: metadata/path/ext/identity::markdown-file-basename
+      # Same provisioning and remediation exceptions as selinux-disabled-config.
+      - id: benign-selinux-disabled-context
+  - id: selinux-disabled-config-heredoc-write
+    desc: Writes disabled SELinux configuration through a here-document
+    crit: notable
+    conf: 0.9
+    for: [shell]
+    near_lines: 12
+    all:
+      - id: micro-behaviors/os/security/selinux::selinux-disabled-config-assignment
+      - id: selinux-config-heredoc-create
+  - id: selinux-disabled-config
+    desc: Writes SELINUX=disabled to the SELinux config
+    crit: suspicious
+    conf: 0.85
+    for: [shell]
+    any:
+      - id: selinux-disabled-config-line-write
+      - id: selinux-disabled-config-heredoc-write
+    unless:
+      - id: metadata/path/dir/development::doc-or-integration-test-path
+      - id: benign-selinux-disabled-context
+      # Quoted in a JSON command-policy canary corpus: listed, never executed.
+      - id: metadata/parent/manifests::json
+    downgrade:
+      # file-or-parent: an RPM scriptlet body's parent is its package.
+      scope: file-or-parent
+      any:
+        - id: micro-behaviors/os/package-manager/installer-script::installer-script
+        - id: metadata/package/files/included/path::install-uninstall-shell-basename
+        - id: well-known/app/infrastructure/fboss::fboss-image-tooling-source
+        - id: well-known/app/system/selinux-policy::selinux-policy-source-rpm
   - id: runtime-and-persistent-selinux-permissive
     desc: Disables SELinux enforcement at runtime and in its config
     crit: suspicious
@@ -230,6 +279,7 @@ composite_rules:
       - id: grubby-selinux-zero-argument
       - id: grubby-enforcing-zero-argument
       - id: selinux-disabled-config
+      - id: selinux-sed-enforcing-config-edit
       - id: selinux-permissive-config
     crit: suspicious
     downgrade:
@@ -294,7 +344,8 @@ composite_rules:
     conf: 0.95
     any:
       - id: well-known/app/data/ease::installer-script-marker
-      - id: metadata/build/recognized-contexts::cloud-instance-user-data-context
+      - id: well-known/tool/development/observability/datadog-system-tests::datadog-system-tests-repo-url
+      - id: metadata/build/recognized-contexts/cloud::cloud-instance-user-data-context
       - id: selinux-config-absent-guard
       - id: selinux-config-heredoc-create
   - id: benign-selinux-disabled-context
@@ -306,7 +357,9 @@ composite_rules:
     any:
       - id: well-known/app/data/ease::installer-script-marker
       - id: well-known/tool/detection/security-remediation::openscap-cis-remediation-script
+      - id: well-known/tool/development/observability/datadog-system-tests::datadog-system-tests-repo-url
       - id: well-known/app/storage/clonezilla::drbl-locale-catalog-context
+      - id: well-known/app/data/tdengine::project-identity
       - id: well-known/app/infrastructure/linuxmirrors::project-identity
       - id: well-known/tool/sysadmin/kubernetes/bootstrap::kubernetes-standard-node-provisioning
       - id: metadata/build/package/maintainer-scripts::rpm-spec-recipe-context

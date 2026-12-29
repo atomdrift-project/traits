@@ -1,0 +1,158 @@
+defaults:
+  platforms:
+  - windows
+  - unix
+  for:
+  - python
+  attack: T1027
+  mbc: B0032
+traits:
+- id: reverse-slice-operator
+  desc: Reverse-slice operator [::-1]
+  crit: component
+  conf: 0.6
+  if:
+    type: text
+    # `sorted(x)[::-1][0]` picks the last element; it decodes nothing.
+    regex: \[::\s*-\s*1\]([^\[]|$)
+- id: reverse-slice-then-exec
+  unless:
+    - id: metadata/package/testing/presence/harness/aggregate::verified-python-test-file
+    - id: metadata/package/testing/harness/exit-guard::python-double-exit-static-harness
+    - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
+  # Bind the path to this member while reading package identity across files.
+  downgrade:
+    scope: archive
+    all:
+      - id: well-known/tool/detection/code-analysis/disclude::static-fixture-package-without-interpreter
+      - type: path
+        regex: '(^|[\\/])tests[\\/]fixtures[\\/]'
+  desc: Reverse-slice feeding exec/eval
+  crit: suspicious
+  conf: 0.95
+  if:
+    type: text
+    regex: \[::\s*-\s*1\][^\n=]{0,80}(exec|eval)\s*\(
+# `b85decode(s[::-1])` / `b64decode(s)[::-1]`: the reversal sits in the
+# decoder's own argument or on its output, within one statement.
+- id: decoder-adjacent-reverse-slice
+  desc: Decoder reverses its argument or output
+  crit: component
+  conf: 0.9
+  if:
+    type: text
+    regex: ((85|32|64)decode|unhexlify|fromhex)\s*\([^\n;)]{0,16}\[::\s*-\s*1\]
+  unless:
+  - id: micro-behaviors/metaprogramming/generation/source::python-execution-template-generator
+- id: reverse-slice-into-decoder
+  desc: Reversed value passed straight to a decoder
+  crit: component
+  conf: 0.9
+  if:
+    type: text
+    regex: \[::\s*-\s*1\][^\n;=]{0,16}((85|32|64)decode|unhexlify|fromhex)\s*\(
+  unless:
+  - id: micro-behaviors/metaprogramming/generation/source::python-execution-template-generator
+- id: python-b64decode-reversed-arg
+  for:
+  - python
+  - html
+  - javascript
+  # Bind the path to this member while reading package identity across files.
+  downgrade:
+    scope: archive
+    all:
+      - id: well-known/tool/detection/code-analysis/disclude::static-fixture-package-without-interpreter
+      - type: path
+        regex: '(^|[\\/])tests[\\/]fixtures[\\/]'
+  desc: Base64-decodes a reversed argument
+  crit: suspicious
+  conf: 0.94
+  if:
+    type: text
+    regex: b64decode\(\s*[^)\n]{0,40}\[::-1\]
+  unless:
+  - id: metadata/package/testing/harness/exit-guard::python-double-exit-static-harness
+  - id: micro-behaviors/metaprogramming/generation/source::python-execution-template-generator
+  - id: yt-dlp-reversed-base64-json-data
+  - id: yt-dlp-reversed-base64-page-value
+  - id: metadata/package/testing/security-tests/scanner/fixture::deobfuscator-raises-unpacking-error
+- id: extractor-reverse-base64-decode
+  desc: Decodes a reversed Base64 extractor value
+  crit: notable
+  conf: 0.95
+  if:
+    type: text
+    regex: base64\.b64decode\(\s*[A-Za-z_]\w*\[::-1\]\s*\)
+- id: extractor-reversed-b64-text-decode
+  desc: Decodes reversed Base64 bytes to text
+  crit: notable
+  conf: 0.9
+  if:
+    type: text
+    regex: b64decode\([^)\n]{0,40}\[::-1\]\)\.decode\(
+composite_rules:
+- id: python-reverse-decode-aggregator
+  # Bind the path to this member while reading package identity across files.
+  downgrade:
+    scope: archive
+    all:
+      - type: path
+        regex: '(^|[\\/])(tests[\\/]fixtures|oletools)[\\/]'
+    any:
+      - id: well-known/tool/detection/code-analysis/disclude::static-fixture-package-without-interpreter
+      - id: well-known/tool/detection/oletools::oletools-analysis-package
+  desc: Python reverse-then-decode obfuscation (any form)
+  crit: suspicious
+  conf: 0.94
+  any:
+  - id: reverse-slice-then-decode
+  - id: reverse-slice-then-exec
+  unless:
+  - id: metadata/package/testing/harness/exit-guard::python-double-exit-static-harness
+  - id: yt-dlp-reversed-base64-json-data
+# Adjacency lives in the two regexes, not in near_bytes: text evidence on one
+# line does not carry distinct offsets, so a 16-byte window let an unused
+# `r=lambda x:x[::-1]` and a `d=base64.b85decode` alias 357 bytes apart on a
+# minified one-liner count as "immediately before".
+- id: reverse-slice-then-decode
+  # Bind the path to this member while reading package identity across files.
+  # oletools analysis code decodes reversed VBA payloads by design.
+  downgrade:
+    scope: archive
+    all:
+      - type: path
+        regex: '(^|[\\/])(tests[\\/]fixtures|oletools)[\\/]'
+    any:
+      - id: well-known/tool/detection/code-analysis/disclude::static-fixture-package-without-interpreter
+      - id: well-known/tool/detection/oletools::oletools-analysis-package
+  desc: Reverse-slice immediately before encoded-data decode
+  crit: suspicious
+  conf: 0.92
+  any:
+  - id: decoder-adjacent-reverse-slice
+  - id: reverse-slice-into-decoder
+  unless:
+  - id: metadata/package/testing/harness/exit-guard::python-double-exit-static-harness
+  - id: micro-behaviors/metaprogramming/generation/source::configured-assessment-plugin
+  - id: yt-dlp-reversed-base64-json-data
+  - id: yt-dlp-reversed-base64-page-value
+  - id: metadata/package/testing/security-tests/scanner/fixture::deobfuscator-raises-unpacking-error
+# yt-dlp biqle/chirbit/daftsex unscramble a page-supplied host or audio URL
+# into a string; nothing is executed.
+- id: yt-dlp-reversed-base64-page-value
+  desc: Extractor unscrambles a reversed page value
+  crit: exception
+  conf: 0.97
+  all:
+  - id: extractor-reversed-b64-text-decode
+  - id: well-known/tool/media/youtube-dl::youtube-dl-extractor-module
+- id: yt-dlp-reversed-base64-json-data
+  desc: Reversed Base64 data is immediately parsed as extractor JSON
+  crit: exception
+  conf: 0.98
+  all:
+  - id: extractor-reverse-base64-decode
+  - id: micro-behaviors/data/parse/json/call::extractor-return-json-parse
+  - id: well-known/tool/media/youtube-dl::youtube-dl-extractor-module
+  near_lines: 4

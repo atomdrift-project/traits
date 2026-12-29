@@ -8,10 +8,8 @@ defaults:
   mbc: B0030
   attack: T1505.003
 composite_rules:
-# Benign contexts for a tiny request-fed PHP shell: catalogued payloads,
-# documentation carriers, harness fixtures, and scanner templates carry
-# the same spelling inert. Grouped so the parent rule stays within its
-# suppression entry cap; each member keeps its own evidence and scope.
+# Catalogues, documentation, and harnesses carry inert PHP shell spellings.
+# Each directory member must independently supply the same benign evidence.
 - id: php-tiny-benign-file-context
   desc: Catalogued, documented, or fixture PHP webshell spelling
   crit: exception
@@ -42,7 +40,24 @@ composite_rules:
   - id: metadata/package/documentation/security-catalog::php-command-form-placeholder-example
   # PHP run-tests fixtures quote a tiny request shell so the runner can
   # assert a security module drops the upload or the call.
-  - id: metadata/package/testing/harness/phpt::phpt-run-tests-fixture
+  - id: metadata/package/testing/harness/phpt/fixture/
+  # Semgrep descendants are precisely the five alternatives of rule-pack-fixture
+  # (and a subset aggregator), so the directory preserves the same evidence.
+  - id: well-known/tool/detection/code-analysis/semgrep/
+  # A labeled vulnerable sample fixture declares its attack classes on purpose.
+  - id: metadata/package/testing/security-tests/declaration::labeled-vulnerability-sample-context
+  # Decoded probe snippets carried inside a CFM Lua WAF test file.
+  - id: cfm-lua-waf-test-decoded-layer
+# A decoded PHP probe inside chrismfz/cfm's Lua WAF test suite; requires
+# CFM module path, `_test.lua` parent basename, and decoded Lua layer origin so
+# standalone Lua test fixtures outside CFM still downgrade to suspicious.
+- id: cfm-lua-waf-test-decoded-layer
+  desc: Decoded PHP probe in CFM Lua WAF test
+  crit: exception
+  all:
+  - id: well-known/app/security/cfm::cfm-module-path
+  - id: metadata/lang/source/origin::tiny-decoded-source-layer
+  - id: metadata/lang/source/lua-carrier/
 # Search responses, embedded views, and scanner tests quote the decoded
 # pattern as inert example text. Grouped so the parent rule stays within
 # its suppression entry cap.
@@ -52,6 +67,7 @@ composite_rules:
   # Union of the members' scopes: search JSON, embedded PHP views,
   # Java scanner tests, and vigil archive members.
   for:
+  - lua
   - json
   - php
   - javascript
@@ -62,6 +78,8 @@ composite_rules:
   - text
   - markdown
   any:
+  - id: metadata/package/testing/corpus/lua-waf::lua-waf-detector-test-context
+  - id: metadata/package/testing/corpus/lua-waf::lua-waf-corpus-generator-context
   # Search responses quote Base64 probes as third-party exploit source.
   # Keep the decoded pattern visible without claiming a deployed shell.
   - id: metadata/catalog/exploit::json-exploit-search-results
@@ -70,28 +88,63 @@ composite_rules:
   - id: well-known/tool/detection/web/vigil::archive-member-path
   # Teler's encoded probes remain visible at lower severity.
   - id: well-known/tool/detection/web/teler::teler-cves-json-shape
+# Keep parent-language guards on the required system-call evidence.
+- id: php-tiny-unquoted-system-call
+  desc: PHP system call outside Lua, Python, or Go quoted content
+  crit: component
+  all:
+  - id: micro-behaviors/process/create/shell/command-string/system-api::php-system-call
+  unless:
+  # PHP quoted in Lua is data; host execution is evaluated separately.
+  - id: metadata/parent/scripts::lua
+  - id: well-known/tool/detection/ai-agent/0security::agent-prompt-content-context
+  # The python parent tether is baseline, not notable, so it cannot join
+  # the exception composite above; it stays a direct exemption.
+  - id: metadata/parent/scripts::python
+  # Corpus generators quote decoded request probes as inert test records.
+  - id: metadata/package/testing/corpus/http-requests::waf-request-corpus-context
+  # Quoted PHP in Go is inert source text, including tests that exec PHP.
+  - id: metadata/parent/source::go
+- id: php-tiny-corpus-or-regression-context
+  desc: WAF request corpus or declared security regression seed
+  crit: exception
+  any:
+  - id: metadata/package/testing/corpus/http-requests::waf-request-corpus-context
+  - id: metadata/package/testing/presence/detector::declared-security-regression-seed
 - id: php-tiny-system-request-webshell
   desc: Tiny PHP request-fed system-call pattern
   crit: hostile
   conf: 0.96
   size_max: 512
   all:
-  - id: micro-behaviors/process/create/shell/command-string/system-api::php-system-call
+  - id: php-tiny-unquoted-system-call
   - id: php-system-request-source
   unless:
-  # The python parent tether is baseline, not notable, so it cannot join
-  # the exception composite above; it stays a direct exemption.
-  - id: metadata/parent/scripts::python
-  # Quoted PHP in Go is inert source text, including tests that exec PHP.
-  - id: metadata/parent/source::go
   - id: php-tiny-benign-file-context
-  - id: metadata/package/testing/corpus/lua-waf/
+  # Dashboard HAR fixtures quote the one-line shell as recorded UI data.
+  - id: metadata/package/testing/corpus/http-requests::js-aggregated-har-event-fixture
+  # Short WAF rule-doc modules quote the one-line shell as request examples.
+  - id: metadata/catalog/pattern-rules/rule-docs::js-waf-rule-summary-doc-catalog
   downgrade:
     scope: file-or-parent
     any:
     - id: php-tiny-quoted-pattern-context
     - id: php-go-decoded-payload-context
+    # The URL-encoded probe of a WAF or injection harness decodes to this
+    # one-line shell; it stays visible at the lower severity.
+    - id: metadata/lang/source/origin::url-encoding-chain-layer
     - id: well-known/dual-use/access-control/assessment/payload-corpus::scanner-template-payload-context
+    - id: metadata/package/testing/corpus/labeled::lua-waf-test-file-basename
+    - id: php-tiny-corpus-or-regression-context
+- id: php-nul-padded-request-webshell
+  desc: NUL-padded PHP file passes request input to a system command
+  crit: hostile
+  conf: 0.96
+  size_min: 4096
+  all:
+  - id: php-request-shell-execution
+  - id: php-system-request-source
+  - id: metadata/text-distribution::nul-dominated-content
 - id: php-tiny-embedded-layer-context
   desc: PHP view carved from JavaScript or decoded from a base64 layer
   # A PHP view carved from JavaScript is embedded content; carrier rules
@@ -141,7 +194,10 @@ composite_rules:
   - id: micro-behaviors/metaprogramming/generation/source::configured-payload-generator
   - id: metadata/package/documentation/security-exercise::fenced-pentest-methodology-documentation
   - id: metadata/lang/source/origin::markdown-decoded-php-snippet
-  - id: metadata/package/testing/harness/phpt::phpt-run-tests-fixture
+  - id: metadata/package/testing/harness/phpt/fixture/
+  # Unit tests in Rust/Node carriers quote PHP webshell fixtures as strings.
+  - id: metadata/package/testing/harness/quoted-webshell/
+  - id: metadata/package/testing/presence/detector::declared-security-regression-seed
 - id: php-tiny-request-command-webshell
   desc: Tiny PHP file runs request input as command
   # The alternate command-sink forms for $_REQUEST: a
@@ -179,7 +235,7 @@ composite_rules:
   - id: micro-behaviors/metaprogramming/generation/source::parameterized-shell-command-builder
   - id: metadata/package/testing/presence/harness/filename::go-test-file
   - id: metadata/package/documentation/security-exercise::fenced-pentest-methodology-documentation
-  - id: metadata/package/testing/harness/phpt::phpt-run-tests-fixture
+  - id: metadata/package/testing/harness/phpt/fixture/
   downgrade:
     scope: parent
     any:

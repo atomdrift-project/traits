@@ -1,0 +1,129 @@
+# Code that reads a saved time, subtracts it from the clock and compares the
+# difference with hours or days: it acts once, then stays quiet for a while.
+# Update reminders and caches do this as well as rate-limited redirects.
+defaults:
+  platforms: [unix, windows]
+  for: [javascript, typescript]
+
+traits:
+  # A time difference compared with a large constant: milliseconds from
+  # about 17 minutes up, a product of unit factors, or whole days written in
+  # seconds. Text, not tree-sitter: the nested binary_expression query was a
+  # rule-perf outlier on large bundles.
+  - id: js-difference-over-large-constant
+    desc: Compares a difference with large constant
+    crit: component
+    conf: 0.7
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[\w$)\]]\s*-\s*[^;<>=&]{1,60}?[<>]=?\s*([0-9_]{7,12}|[0-9.]{1,4}e[5-8])\b'
+
+  - id: js-difference-over-unit-product
+    desc: Compares a difference with unit product
+    crit: component
+    conf: 0.7
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[\w$)\]]\s*-\s*[^;<>=&]{1,60}?[<>]=?\s*[0-9.]+(e\d)?( ?\* ?[0-9.]+(e\d)?){2,4}\b'
+
+  - id: js-difference-over-scaled-exponent
+    desc: Compares a difference with scaled exponent
+    crit: component
+    conf: 0.7
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[\w$)\]]\s*-\s*[^;<>=&]{1,60}?[<>]=?\s*(\d+ ?\* ?[0-9.]+e[5-8]|[0-9.]+e[5-8] ?\* ?\d+)\b'
+
+  - id: js-difference-over-days-in-seconds
+    desc: Compares a difference with days in seconds
+    crit: component
+    conf: 0.7
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[\w$)\]]\s*-\s*[^;<>=&]{1,60}?[<>]=?\s*(432|864|1728|2592|3456|4320|5184|6048)00\b'
+
+  - id: js-difference-divided-into-days
+    desc: Divides a difference into days
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      exclude_comments: true
+      regex: '-\s*[^;/]{1,60}\)\s*/\s*(864e5|86400000|86400|36e5|3600000)\b'
+
+  - id: js-difference-divided-into-hours-or-minutes
+    desc: Divides a difference into hours or minutes
+    crit: component
+    conf: 0.8
+    if:
+      type: text
+      exclude_comments: true
+      regex: '-\s*[^;/]{1,60}\)\s*/\s*(60000|60e3|6e4|3\.6e6)\b'
+
+  - id: js-difference-over-hour-multiple
+    desc: Compares difference to hour multiple
+    crit: component
+    conf: 0.7
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[\w$)\]]\s*-\s*[^;<>=&]{1,40}?[<>]=?\s*\d{1,4}\s*\*\s*(3600000|36e5|3\.6e6)\b'
+
+  - id: js-difference-over-minute-multiple
+    desc: Compares difference to minute multiple
+    crit: component
+    conf: 0.7
+    if:
+      type: text
+      exclude_comments: true
+      regex: '[\w$)\]]\s*-\s*[^;<>=&]{1,40}?[<>]=?\s*\d{1,5}\s*\*\s*(60000|60e3|6e4)\b'
+
+  - id: js-clock-read-call
+    desc: Reads the current time
+    crit: component
+    conf: 0.7
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\bDate\.now\(\)|\b(\w{1,40}|new Date(\(\))?\)?)\.(getTime|valueOf)\(\)'
+
+  - id: js-stores-expiry-hours-ahead
+    desc: Stores a time hours ahead
+    crit: notable
+    conf: 0.85
+    if:
+      type: text
+      exclude_comments: true
+      regex: '\b(setItem|set)\([^;]{1,80}Date\.now\(\)\s*\+\s*(\d{7,}|\d{1,4}e\d|\d+\s*\*\s*\d)'
+
+composite_rules:
+  - id: js-difference-in-hours
+    desc: Measures elapsed duration in time units
+    crit: component
+    any:
+      - id: js-difference-over-large-constant
+      - id: js-difference-over-unit-product
+      - id: js-difference-over-scaled-exponent
+      - id: js-difference-over-days-in-seconds
+      - id: js-difference-divided-into-days
+      - id: js-difference-divided-into-hours-or-minutes
+      - id: js-difference-over-hour-multiple
+      - id: js-difference-over-minute-multiple
+
+  - id: js-stored-stamp-hours-gate
+    desc: Checks elapsed duration since stored time
+    crit: notable
+    conf: 0.85
+    near_lines: 12
+    # Minified bundles hold unrelated libraries on one line.
+    near_bytes: 1500
+    all:
+      - id: js-difference-in-hours
+      - id: js-clock-read-call
+    any:
+      - id: micro-behaviors/data/db/read/key-value::dom-storage-getitem
+      - id: micro-behaviors/data/db/read/key-value::chrome-storage-local-get

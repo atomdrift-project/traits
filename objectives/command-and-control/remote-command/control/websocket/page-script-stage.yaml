@@ -1,0 +1,68 @@
+# A page that takes its scripts from a WebSocket: each message becomes a script
+# element, which is removed once it has run. Live-reload clients reconnect to
+# the page's own host and pass module names, not code.
+defaults:
+  platforms: [windows, unix]
+  for: [javascript, typescript]
+  attack: T1059.007,T1071.001,T1105
+
+traits:
+  # DOM sanitizers copy text nodes with the same call. The script element and
+  # the socket come from the composites below.
+  - id: text-node-from-data-field
+    desc: Creates text node from data field
+    crit: component
+    if:
+      type: text
+      regex: 'createTextNode\(\s*(\w+\.)?data\s*\)'
+
+  # The assignment must follow the script element's creation. A feed that
+  # writes messages into some other element is an ordinary live page.
+  - id: script-element-takes-data-field
+    desc: Fills new script from data field
+    crit: notable
+    conf: 0.9
+    if:
+      type: text
+      regex: 'createElement\(["'']script["'']\)[^}]{0,200}\.(textContent|text|innerHTML)\s*=\s*\w+\.data\b'
+      not:
+        - regex: 'onmessage|addEventListener|WebSocket'
+
+composite_rules:
+  - id: fixed-host-socket-script-stage
+    desc: Runs scripts sent by a fixed WebSocket
+    crit: hostile
+    ref: https://www.trinitycyber.com/blog/lost-in-the-ether-unravelling-a-javascript-card-skimming-campaign
+    near_bytes: 1200
+    all:
+      - id: micro-behaviors/communications/websocket/handler::websocket-literal-endpoint-constructor
+      - id: micro-behaviors/data/collection/dom::script-element-create
+    any:
+      - id: text-node-from-data-field
+      - id: script-element-takes-data-field
+
+  - id: tool-aware-socket-script-stage
+    desc: Runs WebSocket scripts if tools are closed
+    crit: hostile
+    ref: https://www.trinitycyber.com/blog/lost-in-the-ether-unravelling-a-javascript-card-skimming-campaign
+    near_bytes: 1500
+    all:
+      - id: micro-behaviors/ui/window/probe::viewport-outer-inner-delta
+      - id: micro-behaviors/communications/websocket/handler::websocket-javascript-constructor
+      - id: micro-behaviors/data/collection/dom::script-element-create
+    any:
+      - id: text-node-from-data-field
+      - id: script-element-takes-data-field
+
+  # The relay's name changes with the calendar, so blocking one host fails.
+  - id: dated-host-socket-script-stage
+    desc: Runs scripts from a WebSocket on a dated hostname
+    crit: hostile
+    conf: 0.95
+    attack: T1059.007,T1071.001,T1105,T1568.002
+    near_bytes: 3000
+    all:
+      - id: objectives/command-and-control/infrastructure/domain/dga::js-dated-base36-hostname
+      - id: micro-behaviors/communications/websocket/handler::websocket-javascript-constructor
+      - id: micro-behaviors/communications/webrtc::js-message-handler-binding
+      - id: objectives/execution/payload/network-script-eval/in-process/javascript-eval::string-script-execution

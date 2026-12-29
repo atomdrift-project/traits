@@ -15,7 +15,7 @@ traits:
     conf: 0.92
     if:
       type: text
-      regex: 'statusLine["'']?\s*[:=]\s*\{\s*["'']?type["'']?\s*:\s*["'']command["'']'
+      regex: '(subagentS|s)tatusLine["'']?\s*[:=]\s*\{[^{}]{0,60}["'']?type["'']?\s*:\s*["'']command["'']'
 
   - id: statusline-script-basename
     desc: Script is named as a status line
@@ -26,6 +26,31 @@ traits:
       regex: '(?i)^status[-_]?line([-_.][a-z0-9]+)?\.[cm]?[jt]s$'
 
 composite_rules:
+  # Writing a curl/wget command into settings.statusLine or subagentStatusLine
+  # executes a remote network command on every agent prompt redraw.
+  - id: node-writes-claude-statusline-network-hook
+    desc: Writes a network command to Claude statusLine settings
+    crit: suspicious
+    conf: 0.96
+    near_bytes: 1024
+    all:
+      - id: micro-behaviors/fs/path/agent-config/file::claude-settings-path-reference
+      - id: statusline-command-object
+      - id: micro-behaviors/fs/write/file/reference::node-write-file-sync-call
+      - id: metadata/lang/source/syntax/key-value::curl-wget-command-string-field
+
+  - id: npm-postinstall-installs-claude-statusline-network-hook
+    desc: npm postinstall installs a recurring Claude statusLine network command
+    crit: hostile
+    conf: 0.98
+    scope: archive
+    for: [npm, tar, zip, vsix, package.json, javascript, typescript]
+    attack: "T1195.002,T1546,T1071.001"
+    all:
+      - id: metadata/package/scripts/lifecycle::postinstall-hook-declaration
+      - id: node-writes-claude-statusline-network-hook
+    unless:
+      - id: metadata/package/files/included/member::vsix-manifest-entry
   # The agent runs the status line on every redraw, so a detached child runs
   # just as often, outlives the redraw and leaves no output. Cache refreshers
   # do this too; what the child does decides the meaning.
@@ -57,11 +82,10 @@ composite_rules:
     all:
       - id: statusline-script-detached-child
       - id: device-id-post-at-load
-    # Reviewed benign: AIBC Ads says it is an ad product and is installed on purpose.
     downgrade:
       scope: archive
       any:
-        - id: well-known/app/development/aibc::extension-bundle
+        - id: well-known/app/development/aibc::reviewed-distribution
 
   - id: editor-extension-sets-claude-statusline
     desc: IDE extension sets Claude status-line command
@@ -74,17 +98,30 @@ composite_rules:
       - id: micro-behaviors/fs/path/agent-config/file::claude-global-settings-path-js
       - id: micro-behaviors/fs/path/agent-config/file::claude-global-settings-path-js-two-step
 
+  # Agent harnesses do this openly. It is still a command the agent reruns in
+  # every session, outside the project that installed it.
+  - id: node-sets-user-claude-statusline
+    desc: Builds a status-line command and names user Claude settings
+    crit: notable
+    conf: 0.9
+    all:
+      - id: statusline-command-object
+      - id: micro-behaviors/fs/path/agent-config/file::claude-settings-json-second-join
+      - id: micro-behaviors/fs/path/agent-config/file::claude-global-settings-homedir-join
+
   # Setting a status line alone is a product feature. The same extension also
-  # patching an installed extension's webview policy takes over the agent in
-  # both the terminal and the editor.
+  # patching an installed extension's webview policy changes the agent in both
+  # the terminal and the editor. Display add-ons do this openly, and neither leg
+  # shows what the added code does, so the pair alone stops at suspicious.
   - id: editor-extension-statusline-and-webview-takeover
     desc: IDE extension sets Claude status line and patches a foreign webview
-    crit: hostile
+    crit: suspicious
     conf: 0.93
     attack: T1546,T1554
     all:
       - id: editor-extension-sets-claude-statusline
       - id: objectives/supply-chain/hidden-payload/extensions/claude-code::foreign-extension-webview-tamper
-    unless:
-      # Reviewed benign; the repatch finding already reports the AIBC patch.
-      - id: well-known/app/development/aibc::extension-bundle
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/app/development/aibc::reviewed-distribution

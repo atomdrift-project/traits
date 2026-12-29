@@ -8,6 +8,54 @@ defaults:
   mbc: B0018
 
 traits:
+  - id: source-apc-create-suspended-text
+    desc: Source creates a suspended process
+    crit: component
+    for: [go]
+    if:
+      type: text
+      regex: 'CreateProcess[\s\S]{0,500}(CREATE_SUSPENDED|0x4)'
+
+  - id: source-apc-remote-alloc-text
+    desc: Source allocates memory in a remote process
+    crit: component
+    for: [go]
+    if:
+      type: text
+      substr: VirtualAllocEx
+
+  - id: source-apc-remote-write-text
+    desc: Source writes memory in a remote process
+    crit: notable
+    for: [go]
+    if:
+      type: text
+      substr: WriteProcessMemory
+
+  - id: source-apc-executable-memory-text
+    desc: Source allocates executable remote memory
+    crit: notable
+    for: [go]
+    if:
+      type: text
+      regex: 'VirtualAllocEx[\s\S]{0,300}(0x40|PAGE_EXECUTE_READWRITE)'
+
+  - id: source-apc-queue-text
+    desc: Source queues a user APC
+    crit: notable
+    for: [go]
+    if:
+      type: text
+      substr: QueueUserAPC
+
+  - id: source-apc-resume-text
+    desc: Source resumes a suspended thread
+    crit: component
+    for: [go]
+    if:
+      type: text
+      substr: ResumeThread
+
   - id: x86-createprocess-suspended-flag-push
     desc: x86 CreateProcess call with suspended flag
     crit: notable
@@ -181,6 +229,20 @@ traits:
       exact: CoreQueue
 
 composite_rules:
+  - id: source-apc-injection-text-profile
+    desc: Suspended process remote write, APC queue, and thread resume source profile
+    crit: hostile
+    conf: 0.98
+    for: [go]
+    all:
+      - id: source-apc-create-suspended-text
+      - id: source-apc-remote-alloc-text
+      - id: source-apc-executable-memory-text
+      - id: source-apc-remote-write-text
+      - id: source-apc-queue-text
+      - id: source-apc-resume-text
+    near_lines: 120
+
   - id: pyc-suspended-process-apc-injection
     desc: Bytecode writes shellcode and queues APC
     crit: hostile
@@ -215,10 +277,10 @@ composite_rules:
     all:
       - id: micro-behaviors/os/callback/apc::queue-user-apc
       - id: micro-behaviors/mem/alloc/virtual::virtual-alloc-ex
-      - id: micro-behaviors/mem/write/arbitrary::write-process-memory-binary
+      - id: micro-behaviors/mem/write/cross-process::write-process-memory-binary
       - id: micro-behaviors/process/info/thread::resume-thread-import
     any:
-      - id: micro-behaviors/process/create/exec::x64-createprocess-suspended
+      - id: micro-behaviors/process/create/native-symbol::x64-createprocess-suspended
       - id: x86-createprocess-suspended-flag-push
     unless:
       - id: metadata/signature/verified/platform/
@@ -235,10 +297,14 @@ composite_rules:
     all:
       - id: micro-behaviors/process/config/launch/option::create-suspended-flag-reference
       - id: micro-behaviors/mem/alloc/virtual::virtual-alloc-ex-dup
-      - id: micro-behaviors/mem/write/arbitrary::write-process-memory-dup
+      - id: micro-behaviors/mem/write/cross-process::write-process-memory-dup
       - id: micro-behaviors/process/inject/apc::user-apc-api-any
       - id: micro-behaviors/process/info/thread::resume-thread-import
     unless:
+      # Per-DLL SDK bindings expose APIs and wrappers, not an attack chain.
+      - id: well-known/lib/platform/vanara::vanara-binding-assembly
+      # The BoxedApp SDK virtualizes child processes with these APIs.
+      - id: well-known/lib/platform/boxedapp::boxedapp-sdk-library-context
       - id: metadata/signature/verified/platform/
       - id: well-known/tool/browser::google-chrome-installer
       - id: well-known/tool/browser::chromium-family-setup

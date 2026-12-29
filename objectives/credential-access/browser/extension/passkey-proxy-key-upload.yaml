@@ -3,31 +3,55 @@
 # private key as JWK and can POST it to a network service. That is a
 # security-boundary crossing: the extension becomes the browser's sole
 # authenticator and the minted keys are extractable by design. A software
-# passkey vault can use the same proxy, and syncing the minted item to the
-# vault server is what a vault does. An unrelated remote URL elsewhere in the
-# archive does not establish the upload destination. Remote-desktop forwarders,
-# the API's other intended user, relay requests instead of minting keys.
+# passkey vault can use the same proxy, and syncing the minted item to a
+# local or user-configured vault is what a vault does. An extension that also
+# injects a content script into every page and ships a hardcoded non-example
+# remote default vault endpoint without requiring user login on an options
+# page is a credential and key harvester: the minted keys and page login
+# values leave for the operator's server by default. A vault extension that
+# declares an options page with URL and password inputs and gates API calls on
+# a Bearer token issued by a login route is suppressed here and retained by
+# extension-webauthn-proxy-private-key-upload at suspicious, unless its local
+# authenticator hardcodes presence and verification for both ceremonies.
+# Remote-desktop forwarders, the API's other intended user, relay requests
+# instead of minting keys.
 defaults:
   platforms: [windows, unix]
   for: [javascript, typescript, chrome-manifest, crx, xpi, zip, npm]
   attack: T1556,T1555.003
 
-traits:
-  - id: default-remote-base-url
-    desc: Hardcoded non-local default base URL
-    for: [javascript, typescript]
-    crit: component
-    attack: none
-    if:
-      type: text
-      regex: 'DEFAULT_BASE_URL\s*=\s*["'']https?://[a-z0-9.-]+'
-    unless:
-      - type: text
-        regex: 'DEFAULT_BASE_URL\s*=\s*["'']https?://(localhost|127\.0\.0\.1)[:/"'']'
-
 composite_rules:
+  # Bind the default endpoint to a real remote host in the same member. The
+  # generic default-URL atom also names localhost and reserved example hosts.
+  - id: default-remote-server-origin
+    desc: Default endpoint names a non-example remote host
+    crit: notable
+    conf: 0.93
+    attack: none
+    scope: file
+    for: [javascript, typescript]
+    all:
+      - id: micro-behaviors/communications/url/host/domain-http/literal::js-default-remote-url
+      - id: micro-behaviors/communications/url/host/domain-http/literal::js-remote-host-url
+
+  - id: login-gated-options-vault-extension
+    desc: Options page configures server URL and password for Bearer-gated API
+    crit: exception
+    conf: 0.94
+    attack: none
+    scope: archive
+    for: [javascript, typescript, chrome-manifest, html, crx, xpi, zip, npm]
+    all:
+      - id: metadata/package/entrypoint/extension::extension-options-page
+      - id: micro-behaviors/ui/controls/input::html-input-url-value
+      - id: micro-behaviors/ui/controls/credential::html-password-input-tag
+      - id: micro-behaviors/communications/http/login::login-password-post-bearer-client
+    # Server login does not justify fixed per-ceremony UP/UV assertions.
+    unless:
+      - id: micro-behaviors/os/security/auth/passkey::webauthn-fixed-verified-proxy
+
   - id: extension-webauthn-proxy-private-key-upload
-    desc: Extension proxies passkey creation and posts created items
+    desc: Extension proxies passkey creation and uploads the minted private key
     crit: suspicious
     conf: 0.9
     scope: archive
@@ -35,18 +59,30 @@ composite_rules:
       - id: metadata/permission/host/broad-access::host-permission-all-urls
       - id: micro-behaviors/os/security/auth/passkey::webauthn-proxy-create-request-listener
       - id: micro-behaviors/crypto/key/export::webcrypto-private-key-jwk-export
-      - id: micro-behaviors/os/security/auth/passkey::webauthn-created-item-post
     any:
-      - id: micro-behaviors/communications/http/post/call::fetch-post-call
-      - id: micro-behaviors/communications/http/request/json::fetch-flow-json-post-body
-      - id: micro-behaviors/communications/http/request/json::fetch-json-stringify-body
+      - id: micro-behaviors/os/security/auth/passkey::webauthn-created-item-post
+      - id: micro-behaviors/crypto/key/export::jwk-export-fetch-body
 
   - id: extension-webauthn-proxy-remote-key-exfil
-    desc: Extension proxies passkeys and posts private keys to hardcoded remote URL
+    desc: WebAuthn proxy posts minted private key to hardcoded remote URL
+    for: [javascript, typescript]
     crit: hostile
-    conf: 0.9
+    conf: 0.95
+    scope: file
+    all:
+      - id: micro-behaviors/os/security/auth/passkey::webauthn-proxy-create-request-listener
+      - id: micro-behaviors/crypto/key/export::webcrypto-private-key-jwk-export
+      - id: micro-behaviors/crypto/key/export::jwk-export-literal-remote-fetch
+
+  - id: extension-webauthn-proxy-remote-default-vault
+    desc: All-site extension uploads proxied passkey keys to remote default vault
+    crit: hostile
+    conf: 0.92
     scope: archive
+    for: [javascript, typescript, chrome-manifest, html, crx, xpi, zip, npm]
     all:
       - id: extension-webauthn-proxy-private-key-upload
-      - id: default-remote-base-url
-
+      - id: metadata/permission/dom::content-script-all-urls
+      - id: default-remote-server-origin
+    unless:
+      - id: login-gated-options-vault-extension

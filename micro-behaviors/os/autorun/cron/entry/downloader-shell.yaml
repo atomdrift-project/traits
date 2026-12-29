@@ -8,7 +8,7 @@ traits:
     conf: 0.97
     if:
       type: text
-      regex: '([0-9*]{1,2}|\*/\d{1,2}) +\* +\* +\* +\*.{0,80}(https?://|curl |wget ).{0,48}\| *(ba)?sh'
+      regex: '([0-9*]{1,2}|\*/\d{1,2}) +\* +\* +\* +\*.{0,80}(https?://|curl |wget ).{0,48}\| *(ba)?sh\b'
     unless:
       - id: metadata/format/security-corpus/labeled::labeled-action-benchmark
   - id: cron-entry-download-execute-shell
@@ -42,18 +42,36 @@ traits:
     for: [shell, systemd, desktop_entry, github-actions, dockerfile, plist]
     if:
       type: text
-      regex: '\bnode\s+-e\b.{1,120}\bfetch\s*\(.{1,80}\beval\b'
-  - id: shell-inline-http-eval-exec
-    desc: Inline script evaluates fetched HTTP body
-    crit: suspicious
-    conf: 0.95
+      regex: '(?m)(^\|[^\n]{0,40})?\bnode\s+-e\b.{1,120}\bfetch\s*\(.{1,80}\beval\b'
+    not:
+      # A Markdown table compares parser results for quoted payloads.
+      - regex: '^\|'
+  # Include shell comment prefixes in evidence so not filters inactive commands
+  # inside YAML block scalars, where the YAML parser sees a string, not a comment.
+  # Require the fetched-body producer to be called. A scanner label such as
+  # "eval (file_get_contents + eval)" does not invoke that producer.
+  # Method .exec(requests.find(...)) is JavaScript regex matching. Inline
+  # interpreter execution has a delimiter before the bare exec/eval name.
+  - id: inline-python-js-http-eval-call
+    desc: Evaluates an HTTP producer call
+    crit: component
     for: [shell, systemd, desktop_entry, github-actions, dockerfile, plist]
-    unless:
-      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
     if:
       type: text
-      # A commented-out debugging hint does not run.
-      regex: '(?m)^[^#\n]{0,99}\b(exec|eval)\s*\(.{0,80}(urlopen|requests\.|_contents|URI\.open|fetch\()'
+      exclude_comments: true
+      regex: '(?m)(^[ \t]*#.{0,160})?[^.\w](exec|eval)\s*\(.{0,80}\b(urlopen|requests\.\w+|fetch)\s*\('
+    not:
+      - regex: '^[ \t]*#'
+  - id: inline-php-ruby-http-eval-call
+    desc: Evaluates a URL reader call
+    crit: component
+    for: [shell, systemd, desktop_entry, github-actions, dockerfile, plist]
+    if:
+      type: text
+      exclude_comments: true
+      regex: '(?m)(^[ \t]*#.{0,160})?\b(exec|eval)\s*\(.{0,80}\b(file_get_contents|URI\.open)\s*\('
+    not:
+      - regex: '^[ \t]*#'
   - id: shell-procsubst-download-exec
     desc: Process substitution executes downloaded script
     crit: notable
@@ -80,3 +98,21 @@ traits:
     if:
       type: text
       regex: '\bmemfd_create\s*\(.{0,160}(execv|fexecve|/proc/self/fd)'
+
+composite_rules:
+  - id: shell-inline-http-eval-exec
+    desc: Inline script evaluates fetched HTTP body
+    crit: suspicious
+    conf: 0.95
+    for: [shell, systemd, desktop_entry, github-actions, dockerfile, plist]
+    unless:
+      - id: well-known/tool/detection/ai-agent/skilltotal::skilltotal-fixture-context
+    # Conformance runners in an emulator archive feed fetched bodies to node
+    # through a heredoc. Archive identity lowers the finding, not the shell file.
+    downgrade:
+      scope: archive
+      any:
+        - id: well-known/tool/development/testing/fireemu::fireemu-emulator-context
+    any:
+      - id: inline-python-js-http-eval-call
+      - id: inline-php-ruby-http-eval-call

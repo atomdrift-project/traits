@@ -1,0 +1,48 @@
+# An injected App-Bound Encryption (ABE) helper DLL runs inside a browser
+# process so Windows COM recognizes the caller's executable path when calling
+# IElevator::DecryptData. Unlike standalone CLI password importers (such as
+# Bitwarden or single-vendor utilities), an injected ABE worker identifies its
+# host browser via GetModuleFileName, logs injection/decryption status, and
+# exchanges binary BSTR payloads through temp files.
+defaults:
+  platforms: [windows]
+  for: [pe, dll]
+  attack: T1555.003
+
+composite_rules:
+  # Hostile when the helper embeds multiple browsers' IElevator COM interfaces
+  # alongside binary BSTR handling, temp-file exchange and injection/decrypt
+  # status diagnostics or atomic temp-to-output file replacement.
+  - id: injected-multi-browser-ielevator-temp-helper
+    desc: Injected multi-browser IElevator helper exchanges decrypted key via temp files
+    crit: hostile
+    conf: 0.96
+    all:
+      - id: objectives/credential-access/browser/app-bound::chromium-ielevator-com-decrypt-helper
+      - id: micro-behaviors/os/com/interface::multi-browser-elevation-service-clsids
+      - id: micro-behaviors/os/com/invoke::chromium-ielevator-file-blob-api-profile
+      - id: micro-behaviors/os/sysinfo/directories::temp-path-api-reference
+      - id: micro-behaviors/process/info/current::get-module-filename
+    any:
+      - id: micro-behaviors/crypto/decrypt/transform/status::injected-into-host-diagnostic
+      - id: micro-behaviors/fs/file/move::move-file-ex
+    unless:
+      - id: metadata/signature/verified/
+      - id: well-known/app/security/bitwarden::verified-bitwarden-windows-binary
+      - id: well-known/app/security/bitwarden::bitwarden-app
+
+  # Source-level counterpart for C/C++ injected IElevator key-recovery DLLs.
+  - id: source-injected-ielevator-temp-key-helper
+    desc: C/C++ injected IElevator helper exchanges decrypted key via temp files
+    crit: hostile
+    conf: 0.95
+    for: [c, cpp]
+    all:
+      - id: micro-behaviors/os/com/instantiation::co-create-instance
+      - id: micro-behaviors/os/com/invoke::co-set-proxy-blanket
+      - id: micro-behaviors/os/sysinfo/directories::win32-temp-path-source-call
+    any:
+      - id: objectives/credential-access/browser/app-bound::ielevator-interface-name-source
+      - id: micro-behaviors/crypto/decrypt/transform/status::com-decrypt-hresult-diagnostic
+      - id: micro-behaviors/crypto/decrypt/transform/status::injected-into-host-diagnostic
+    needs: 2
